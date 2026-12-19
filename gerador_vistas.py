@@ -1,6 +1,9 @@
 import copy
 import hashlib
+import io
 import json
+import re
+import zipfile
 import pandas as pd
 import streamlit as st
 import streamlit.components.v1 as components
@@ -35,6 +38,10 @@ if "historico_ambientes" not in st.session_state:
     st.session_state.historico_ambientes = []
 if "ultimo_cmd_3d_proc" not in st.session_state:
     st.session_state.ultimo_cmd_3d_proc = ""
+if "lote_export_cache" not in st.session_state:
+    st.session_state.lote_export_cache = None
+if "lote_cortes_cache" not in st.session_state:
+    st.session_state.lote_cortes_cache = None
 if "cfg_global" not in st.session_state:
     st.session_state.cfg_global = {}
 
@@ -84,6 +91,161 @@ def _garantir_estrutura_cfg():
 
 
 _garantir_estrutura_cfg()
+
+
+def _limpar_cache_lotes():
+    st.session_state.lote_export_cache = None
+    st.session_state.lote_cortes_cache = None
+
+
+def _nome_seguro_arquivo(texto: str) -> str:
+    limpo = mdxf.normalizar_texto(texto)
+    limpo = re.sub(r"[^A-Za-z0-9]+", "_", limpo).strip("_")
+    return limpo or "VISTA"
+
+
+def _gerar_dxf_ambiente_completo(
+    dados_ativos: dict,
+    cfg_atual: dict,
+    telhado_info: dict,
+    amb_obj: dict,
+    planos_do_amb: list[dict],
+    opc: dict,
+    incluir_planta_chave: bool = True,
+) -> bytes:
+    """Gera um único arquivo DXF contendo todas as 4 vistas internas de um ambiente lado a lado."""
+    vistas_amb = [
+        mvc.gerar_vista_ou_corte(dados_ativos, cfg_atual, telhado_info, p, opcoes_dxf=opc)
+        for p in planos_do_amb
+    ]
+    dados_chave_amb = {**dados_ativos, "ambientes": [amb_obj]}
+    num_ini_amb = planos_do_amb[0].get("numero", cfg_atual["simbolo_vista"]["numero_inicial"]) if planos_do_amb else 1
+    return mvc.exportar_vistas_dxf(
+        vistas_amb,
+        cfg_atual["layers_saida"],
+        dados_planta=dados_chave_amb,
+        incluir_planta_chave=incluir_planta_chave,
+        prefixo_vista=cfg_atual["simbolo_vista"]["prefixo"],
+        num_inicial=num_ini_amb,
+        sequencial_global=False,
+        colunas_grade=4,
+        opcoes_dxf=opc,
+    )
+
+
+def _gerar_pacote_lote_dxf_e_zip(
+    dados_ativos: dict,
+    cfg_atual: dict,
+    telhado_info: dict,
+    opc: dict,
+    nomes_ambientes: list[str],
+    incluir_ambs: bool = True,
+    incluir_fachadas: bool = False,
+    incluir_cortes: bool = False,
+    cortes_salvos: list[dict] | None = None,
+    incluir_planta_chave: bool = True,
+    colunas_grade: int = 4,
+) -> dict:
+    """
+    Gera simultaneamente:
+    1) Um único arquivo DXF com todas as vistas selecionadas em grade (4 vistas por linha por padrão)
+    2) Um pacote .ZIP contendo 1 arquivo DXF por ambiente (com suas 4 vistas) + Fachadas/Cortes
+    """
+    sv = cfg_atual["simbolo_vista"]
+    set_ambs = set(nomes_ambientes)
+    ambs_filtrados = [a for a in dados_ativos.get("ambientes", []) if a["nome"] in set_ambs]
+    dados_filtrados = {**dados_ativos, "ambientes": ambs_filtrados}
+
+    planos_todos_amb = mvc.gerar_planos_ambientes_lote(
+        dados_filtrados,
+        prefixo=sv["prefixo"],
+        num_inicial=sv["numero_inicial"],
+        sequencial_global=sv["sequencial_global"],
+    ) if incluir_ambs else []
+
+    planos_fach = mvc.gerar_planos_fachadas(dados_ativos) if incluir_fachadas else []
+    planos_cort = list(cortes_salvos or []) if incluir_cortes else []
+
+    planos_lote_unico = planos_todos_amb + planos_fach + planos_cort
+    if not planos_lote_unico:
+        return {"qtd_vistas": 0, "qtd_arquivos_zip": 0, "dxf_unico": b"", "zip_separado": b""}
+
+    # 1. Arquivo DXF único completo
+    vistas_unicas = [
+        mvc.gerar_vista_ou_corte(dados_ativos, cfg_atual, telhado_info, p, opcoes_dxf=opc)
+        for p in planos_lote_unico
+    ]
+    dxf_unico = mvc.exportar_vistas_dxf(
+        vistas_unicas,
+        cfg_atual["layers_saida"],
+        dados_planta=dados_filtrados if incluir_ambs else dados_ativos,
+        incluir_planta_chave=incluir_planta_chave,
+        prefixo_vista=sv["prefixo"],
+        num_inicial=sv["numero_inicial"],
+        sequencial_global=sv["sequencial_global"],
+        colunas_grade=colunas_grade,
+        opcoes_dxf=opc,
+    )
+
+    # 2. Pacote .ZIP com 1 DXF por ambiente (+ Fachadas.dxf e Cortes.dxf)
+    buf_zip = io.BytesIO()
+    qtd_arquivos = 0
+    with zipfile.ZipFile(buf_zip, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
+        if incluir_ambs:
+            for idx_a, amb in enumerate(ambs_filtrados, start=1):
+                planos_a = [p for p in planos_todos_amb if p["ambiente_alvo"] == amb["nome"]]
+                if not planos_a:
+                    continue
+                bytes_a = _gerar_dxf_ambiente_completo(
+                    dados_ativos,
+                    cfg_atual,
+                    telhado_info,
+                    amb,
+                    planos_a,
+                    opc,
+                    incluir_planta_chave=incluir_planta_chave,
+                )
+                nome_arq = f"{idx_a:02d}_{_nome_seguro_arquivo(amb['nome'])}_4_VISTAS.dxf"
+                zf.writestr(nome_arq, bytes_a)
+                qtd_arquivos += 1
+
+        if planos_fach:
+            vistas_f = [
+                mvc.gerar_vista_ou_corte(dados_ativos, cfg_atual, telhado_info, p, opcoes_dxf=opc)
+                for p in planos_fach
+            ]
+            bytes_f = mvc.exportar_vistas_dxf(
+                vistas_f,
+                cfg_atual["layers_saida"],
+                incluir_planta_chave=False,
+                colunas_grade=2,
+                opcoes_dxf=opc,
+            )
+            zf.writestr("FACHADAS_EXTERNAS.dxf", bytes_f)
+            qtd_arquivos += 1
+
+        if planos_cort:
+            vistas_c = [
+                mvc.gerar_vista_ou_corte(dados_ativos, cfg_atual, telhado_info, p, opcoes_dxf=opc)
+                for p in planos_cort
+            ]
+            bytes_c = mvc.exportar_vistas_dxf(
+                vistas_c,
+                cfg_atual["layers_saida"],
+                incluir_planta_chave=False,
+                colunas_grade=2,
+                opcoes_dxf=opc,
+            )
+            zf.writestr("CORTES_GERAIS.dxf", bytes_c)
+            qtd_arquivos += 1
+
+    return {
+        "qtd_vistas": len(vistas_unicas),
+        "qtd_ambientes": len(ambs_filtrados) if incluir_ambs else 0,
+        "qtd_arquivos_zip": qtd_arquivos,
+        "dxf_unico": dxf_unico,
+        "zip_separado": buf_zip.getvalue(),
+    }
 
 
 def _salvar_snapshot_ambientes(dados_atual: dict):
@@ -174,6 +336,7 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
 
         st.session_state.versao_editor_esq += 1
         st.session_state.versao_editor_amb += 1
+        _limpar_cache_lotes()
         st.toast(f"{eid} atualizado ({tipo_novo} • Alt {altura_n:.2f}m • {amb_final or 'Sem ambiente'})!", icon="✅")
         return True
 
@@ -193,6 +356,7 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         amb_alvo["altura_gesso"] = round(max(1.80, min(6.00, float(cmd.get("altura_gesso", amb_alvo["altura_gesso"])))), 3)
         st.session_state.versao_editor_amb += 1
         st.session_state.versao_editor_esq += 1
+        _limpar_cache_lotes()
         txt_g = f"Gesso {amb_alvo['altura_gesso']:.2f}m" if amb_alvo["tem_gesso"] else "Sem forro de gesso"
         st.toast(f"Ambiente '{amb_alvo['nome']}' atualizado (Piso {amb_alvo['nivel_piso']:+.2f}m | {txt_g})!", icon="✅")
         return True
@@ -208,6 +372,7 @@ def _carregar_bytes_dxf(conteudo: bytes):
         st.session_state.inspecao = mdxf.inspecionar_dxf(conteudo)
         st.session_state.dados_planta = None
         st.session_state.historico_ambientes = []
+        _limpar_cache_lotes()
 
 
 # ==============================================================================
@@ -244,6 +409,7 @@ with st.sidebar:
                         st.session_state.historico_ambientes = []
                         st.session_state.versao_editor_esq += 1
                         st.session_state.versao_editor_amb += 1
+                        _limpar_cache_lotes()
                         st.rerun()
         else:
             st.info("Configure `DATABASE_URL` nos Secrets para ativar o Neon PostgreSQL.")
@@ -275,6 +441,7 @@ with st.sidebar:
             st.session_state.historico_ambientes = []
             st.session_state.versao_editor_esq += 1
             st.session_state.versao_editor_amb += 1
+            _limpar_cache_lotes()
             st.rerun()
 
     st.divider()
@@ -302,6 +469,7 @@ with st.sidebar:
         st.session_state.historico_ambientes = []
         st.session_state.versao_editor_esq += 1
         st.session_state.versao_editor_amb += 1
+        _limpar_cache_lotes()
         st.rerun()
 
     if st.session_state.inspecao:
@@ -351,6 +519,7 @@ with st.sidebar:
             st.session_state.historico_ambientes = []
             st.session_state.versao_editor_esq += 1
             st.session_state.versao_editor_amb += 1
+            _limpar_cache_lotes()
             st.success("Planta lida com sucesso!")
             st.rerun()
 
@@ -426,6 +595,7 @@ with aba_esq:
                     esq["peitoril"] = float(pe["peitoril_janela"])
                     esq["altura"] = float(pe["altura_janela"])
             st.session_state.versao_editor_esq += 1
+            _limpar_cache_lotes()
             st.success("Padrões globais aplicados!")
             st.rerun()
 
@@ -556,6 +726,7 @@ with aba_param:
                     esq["altura"] = float(a["altura_porta"])
                     esq["soleira"] = float(a["altura_soleira"])
         st.session_state.versao_editor_esq += 1
+        _limpar_cache_lotes()
         st.success("Alturas das esquadrias atualizadas por ambiente!")
         st.rerun()
 
@@ -632,6 +803,7 @@ with aba_param:
                             a_novo.setdefault("tem_gesso", tem_g_orig)
                         st.session_state.versao_editor_amb += 1
                         st.session_state.versao_editor_esq += 1
+                        _limpar_cache_lotes()
                         st.success(msg)
                         st.rerun()
                     else:
@@ -650,6 +822,7 @@ with aba_param:
                     if ok:
                         st.session_state.versao_editor_amb += 1
                         st.session_state.versao_editor_esq += 1
+                        _limpar_cache_lotes()
                         st.success(msg)
                         st.rerun()
                     else:
@@ -662,6 +835,7 @@ with aba_param:
                     mdxf.reassociar_elementos_aos_ambientes(dados)
                     st.session_state.versao_editor_amb += 1
                     st.session_state.versao_editor_esq += 1
+                    _limpar_cache_lotes()
                     st.rerun()
 
         with col_mapa_amb:
@@ -754,11 +928,15 @@ modelo_3d = m3d.construir_modelo_3d(dados_ativos, cfg)
 telhado_info = modelo_3d["telhado_info"]
 
 # ==============================================================================
-# ABA 4: CORTES, VISTAS INTERNAS E FACHADAS
+# ABA 4: CORTES, VISTAS INTERNAS E FACHADAS (COM DOWNLOAD POR AMBIENTE E EM LOTE)
 # ==============================================================================
 with aba_cortes:
     bminx, bminy, bmaxx, bmaxy = dados_ativos["bounds_gerais"]
     col_ctrl, col_planta = st.columns([1.05, 1.35])
+
+    amb_sel = None
+    planos_do_amb = []
+    fachadas = []
 
     with col_ctrl:
         st.subheader("🎯 Controle da Linha de Corte / Vista")
@@ -793,6 +971,7 @@ with aba_cortes:
 
             if st.button("➕ Adicionar este Corte ao Lote DXF", use_container_width=True):
                 st.session_state.cortes_personalizados.append(plano_ativo.copy())
+                _limpar_cache_lotes()
                 st.success(f"'{plano_ativo['nome']}' adicionado ao lote!")
 
         elif modo_selecao == "Vistas Internas por Ambiente":
@@ -816,6 +995,7 @@ with aba_cortes:
             st.caption(f"Cortes no lote: {', '.join(c['nome'] for c in st.session_state.cortes_personalizados)}")
             if st.button("Limpar cortes salvos"):
                 st.session_state.cortes_personalizados = []
+                _limpar_cache_lotes()
                 st.rerun()
 
     with col_planta:
@@ -830,10 +1010,10 @@ with aba_cortes:
 
     st.divider()
     opc = cfg["opcoes_dxf"]
-    c_v1, c_v2, c_v3, c_v4 = st.columns([1.2, 1.2, 1.2, 1.4])
-    fundo_esc = c_v1.toggle("Fundo CAD Escuro", value=True)
-    opc["incluir_hachuras"] = c_v2.toggle("Hachuras em Corte", value=bool(opc["incluir_hachuras"]))
-    opc["incluir_cotas"] = c_v3.toggle("Cotas Verticais", value=bool(opc["incluir_cotas"]))
+    c_t1, c_t2, c_t3 = st.columns(3)
+    fundo_esc = c_t1.toggle("Fundo CAD Escuro", value=True)
+    opc["incluir_hachuras"] = c_t2.toggle("Hachuras em Corte", value=bool(opc["incluir_hachuras"]))
+    opc["incluir_cotas"] = c_t3.toggle("Cotas Verticais", value=bool(opc["incluir_cotas"]))
 
     vista_atual = mvc.gerar_vista_ou_corte(dados_ativos, cfg, telhado_info, plano_ativo, opcoes_dxf=opc)
     dxf_indiv = mvc.exportar_vistas_dxf(
@@ -842,13 +1022,142 @@ with aba_cortes:
         incluir_planta_chave=False,
         opcoes_dxf=opc,
     )
-    c_v4.download_button(
-        f"⬇️ Baixar DXF ({vista_atual['nome']})",
-        data=dxf_indiv,
-        file_name=f"{vista_atual['nome'].replace(' ', '_').replace('/', '-')}.dxf",
-        mime="application/dxf",
-        use_container_width=True,
-    )
+
+    if modo_selecao == "Vistas Internas por Ambiente" and amb_sel and planos_do_amb:
+        amb_obj_atual = next(a for a in dados_ativos["ambientes"] if a["nome"] == amb_sel)
+        dxf_4_vistas_amb = _gerar_dxf_ambiente_completo(
+            dados_ativos,
+            cfg,
+            telhado_info,
+            amb_obj_atual,
+            planos_do_amb,
+            opc,
+            incluir_planta_chave=True,
+        )
+        cd1, cd2, cd3 = st.columns([1.15, 1.35, 1.35])
+        cd1.download_button(
+            f"⬇️ Só esta Vista ({vista_atual['nome']})",
+            data=dxf_indiv,
+            file_name=f"{_nome_seguro_arquivo(vista_atual['nome'])}.dxf",
+            mime="application/dxf",
+            use_container_width=True,
+        )
+        cd2.download_button(
+            f"⬇️ Todas as 4 Vistas: {amb_sel} (1 DXF)",
+            data=dxf_4_vistas_amb,
+            file_name=f"VISTAS_{_nome_seguro_arquivo(amb_sel)}.dxf",
+            mime="application/dxf",
+            type="primary",
+            use_container_width=True,
+        )
+        if cd3.button(
+            f"📦 Gerar Lote: Todos os {len(dados_ativos['ambientes'])} Ambientes",
+            use_container_width=True,
+            key="btn_lote_rapido_cortes",
+        ):
+            st.session_state.lote_cortes_cache = _gerar_pacote_lote_dxf_e_zip(
+                dados_ativos,
+                cfg,
+                telhado_info,
+                opc,
+                nomes_ambientes=[a["nome"] for a in dados_ativos["ambientes"]],
+                incluir_ambs=True,
+                incluir_fachadas=False,
+                incluir_cortes=False,
+                incluir_planta_chave=True,
+                colunas_grade=4,
+            )
+
+        lote_r = st.session_state.lote_cortes_cache
+        if lote_r and lote_r.get("qtd_vistas", 0) > 0:
+            st.success(
+                f"Lote pronto: {lote_r['qtd_ambientes']} ambientes ({lote_r['qtd_vistas']} vistas organizadas em 4 vistas/linha)."
+            )
+            cl_a, cl_b = st.columns(2)
+            cl_a.download_button(
+                "⬇️ Baixar Todos os Ambientes em 1 Único DXF",
+                data=lote_r["dxf_unico"],
+                file_name="TODAS_VISTAS_TODOS_AMBIENTES.dxf",
+                mime="application/dxf",
+                use_container_width=True,
+                key="dl_rapido_dxf_unico",
+            )
+            cl_b.download_button(
+                f"⬇️ Baixar Pacote .ZIP ({lote_r['qtd_arquivos_zip']} arquivos DXF — 1 por Ambiente)",
+                data=lote_r["zip_separado"],
+                file_name="VISTAS_POR_AMBIENTE_LOTE.zip",
+                mime="application/zip",
+                use_container_width=True,
+                key="dl_rapido_zip_ambs",
+            )
+
+    elif modo_selecao == "Fachadas Externas" and fachadas:
+        vistas_4_fach = [
+            mvc.gerar_vista_ou_corte(dados_ativos, cfg, telhado_info, f, opcoes_dxf=opc)
+            for f in fachadas
+        ]
+        dxf_4_fach = mvc.exportar_vistas_dxf(
+            vistas_4_fach,
+            cfg["layers_saida"],
+            incluir_planta_chave=False,
+            colunas_grade=2,
+            opcoes_dxf=opc,
+        )
+        cf1, cf2 = st.columns(2)
+        cf1.download_button(
+            f"⬇️ Baixar DXF ({vista_atual['nome']})",
+            data=dxf_indiv,
+            file_name=f"{_nome_seguro_arquivo(vista_atual['nome'])}.dxf",
+            mime="application/dxf",
+            use_container_width=True,
+        )
+        cf2.download_button(
+            "⬇️ Baixar Todas as 4 Fachadas (1 DXF)",
+            data=dxf_4_fach,
+            file_name="TODAS_4_FACHADAS.dxf",
+            mime="application/dxf",
+            type="primary",
+            use_container_width=True,
+        )
+
+    else:
+        if st.session_state.cortes_personalizados:
+            vistas_cortes_salvos = [
+                mvc.gerar_vista_ou_corte(dados_ativos, cfg, telhado_info, c_p, opcoes_dxf=opc)
+                for c_p in st.session_state.cortes_personalizados
+            ]
+            dxf_cortes_salvos = mvc.exportar_vistas_dxf(
+                vistas_cortes_salvos,
+                cfg["layers_saida"],
+                incluir_planta_chave=False,
+                colunas_grade=2,
+                opcoes_dxf=opc,
+            )
+            cc1, cc2 = st.columns(2)
+            cc1.download_button(
+                f"⬇️ Baixar DXF ({vista_atual['nome']})",
+                data=dxf_indiv,
+                file_name=f"{_nome_seguro_arquivo(vista_atual['nome'])}.dxf",
+                mime="application/dxf",
+                use_container_width=True,
+            )
+            cc2.download_button(
+                f"⬇️ Baixar Todos os {len(st.session_state.cortes_personalizados)} Cortes Salvos (1 DXF)",
+                data=dxf_cortes_salvos,
+                file_name="TODOS_CORTES_SALVOS.dxf",
+                mime="application/dxf",
+                type="primary",
+                use_container_width=True,
+            )
+        else:
+            st.download_button(
+                f"⬇️ Baixar DXF ({vista_atual['nome']})",
+                data=dxf_indiv,
+                file_name=f"{_nome_seguro_arquivo(vista_atual['nome'])}.dxf",
+                mime="application/dxf",
+                use_container_width=True,
+            )
+
     st.plotly_chart(mvc.criar_figura_vista_2d_plotly(vista_atual, fundo_escuro=fundo_esc), use_container_width=True)
 
 # ==============================================================================
@@ -1248,13 +1557,13 @@ with aba_3d:
     components.html(html_modal_3d, height=0)
 
 # ==============================================================================
-# ABA 5: EXPORTAÇÃO EM LOTE DXF (HACHURAS + COTAS + LAYERS) & MAQUETE 3D / IFC4
+# ABA 5: EXPORTAÇÃO EM LOTE DXF (ÚNICO OU ZIP POR AMBIENTE) & MAQUETE 3D / IFC4
 # ==============================================================================
 with aba_export:
     col_lote, col_3d_exp = st.columns([1.35, 1.0])
 
     with col_lote:
-        st.subheader("📑 Exportação em Lote de Vistas, Cortes e Fachadas (.DXF)")
+        st.subheader("📑 Exportação em Lote de Vistas, Cortes e Fachadas (.DXF / .ZIP)")
 
         opc = cfg["opcoes_dxf"]
         with st.expander("🎨 Configurar Hachuras Automáticas e Cotas Verticais no DXF", expanded=True):
@@ -1306,54 +1615,94 @@ with aba_export:
             ls["simbolos"] = cl2.text_input("Layer Símbolos de Vista", ls["simbolos"])
             ls["textos"] = cl1.text_input("Layer Títulos e Níveis", ls["textos"])
 
-        inc_ambs = st.checkbox("Todas as 4 Vistas Internas de cada Ambiente", value=True)
+        todos_nomes_amb = [a["nome"] for a in dados_ativos["ambientes"]]
+        inc_ambs = st.checkbox("Incluir as 4 Vistas Internas dos Ambientes", value=True)
+        ambs_sel_lote = []
+        if inc_ambs:
+            ambs_sel_lote = st.multiselect(
+                "Ambientes a exportar (deixe todos ou selecione apenas os desejados):",
+                todos_nomes_amb,
+                default=todos_nomes_amb,
+                key="ms_ambs_export_lote",
+            )
         inc_fach = st.checkbox("Todas as 4 Fachadas Externas (Norte, Sul, Leste, Oeste)", value=True)
         inc_cortes = st.checkbox(f"Cortes Personalizados Salvos ({len(st.session_state.cortes_personalizados)})", value=True)
         inc_planta_chave = st.checkbox("Incluir Planta-Chave com Símbolos VISTA 1..4", value=True)
-        col_grade = st.slider("Número de colunas na grade do DXF", 1, 6, 4)
+        col_grade = st.slider("Número de colunas na grade do DXF único (4 = 1 ambiente por linha)", 1, 6, 4)
 
-        if st.button("🚀 Gerar Arquivo DXF Completo em Lote", type="primary", use_container_width=True):
-            planos_lote = []
-            if inc_ambs:
-                planos_lote.extend(
-                    mvc.gerar_planos_ambientes_lote(
-                        dados_ativos,
-                        prefixo=cfg["simbolo_vista"]["prefixo"],
-                        num_inicial=cfg["simbolo_vista"]["numero_inicial"],
-                        sequencial_global=cfg["simbolo_vista"]["sequencial_global"],
-                    )
-                )
-            if inc_fach:
-                planos_lote.extend(mvc.gerar_planos_fachadas(dados_ativos))
-            if inc_cortes:
-                planos_lote.extend(st.session_state.cortes_personalizados)
-
-            if not planos_lote:
-                st.warning("Selecione ao menos um grupo de vistas/cortes.")
+        if st.button("🚀 Gerar Lote Completo (DXF Único + Pacote .ZIP por Ambiente)", type="primary", use_container_width=True):
+            pacote = _gerar_pacote_lote_dxf_e_zip(
+                dados_ativos,
+                cfg,
+                telhado_info,
+                opc,
+                nomes_ambientes=ambs_sel_lote,
+                incluir_ambs=inc_ambs,
+                incluir_fachadas=inc_fach,
+                incluir_cortes=inc_cortes,
+                cortes_salvos=st.session_state.cortes_personalizados,
+                incluir_planta_chave=inc_planta_chave,
+                colunas_grade=col_grade,
+            )
+            if pacote["qtd_vistas"] == 0:
+                st.warning("Selecione ao menos um ambiente, fachada ou corte para gerar o lote.")
             else:
-                vistas_geradas = [
-                    mvc.gerar_vista_ou_corte(dados_ativos, cfg, telhado_info, p, opcoes_dxf=opc)
-                    for p in planos_lote
-                ]
-                bytes_lote = mvc.exportar_vistas_dxf(
-                    vistas_geradas,
-                    cfg["layers_saida"],
-                    dados_planta=dados_ativos,
-                    incluir_planta_chave=inc_planta_chave,
-                    prefixo_vista=cfg["simbolo_vista"]["prefixo"],
-                    num_inicial=cfg["simbolo_vista"]["numero_inicial"],
-                    sequencial_global=cfg["simbolo_vista"]["sequencial_global"],
-                    colunas_grade=col_grade,
-                    opcoes_dxf=opc,
-                )
-                st.success(f"{len(vistas_geradas)} vistas/cortes com hachuras e cotas gerados em grade!")
-                st.download_button(
-                    "⬇️ Baixar Lote Completo (.DXF)",
-                    data=bytes_lote,
-                    file_name="executivo_vistas_cortes_fachadas.dxf",
-                    mime="application/dxf",
-                    use_container_width=True,
-                )
+                st.session_state.lote_export_cache = pacote
+
+        lote_exp = st.session_state.lote_export_cache
+        if lote_exp and lote_exp.get("qtd_vistas", 0) > 0:
+            st.success(
+                f"{lote_exp['qtd_vistas']} vistas/cortes prontos! Baixe tudo junto em 1 DXF ou separado em {lote_exp['qtd_arquivos_zip']} arquivos DXF dentro do .ZIP:"
+            )
+            ce1, ce2 = st.columns(2)
+            ce1.download_button(
+                "⬇️ Baixar Tudo em 1 Único DXF",
+                data=lote_exp["dxf_unico"],
+                file_name="executivo_vistas_cortes_fachadas.dxf",
+                mime="application/dxf",
+                use_container_width=True,
+                key="dl_lote_dxf_unico",
+            )
+            ce2.download_button(
+                f"⬇️ Baixar Pacote .ZIP ({lote_exp['qtd_arquivos_zip']} DXFs por Ambiente)",
+                data=lote_exp["zip_separado"],
+                file_name="executivo_vistas_por_ambiente.zip",
+                mime="application/zip",
+                use_container_width=True,
+                key="dl_lote_zip_sep",
+            )
+
+        # Download rápido de um ambiente individual também na aba de exportação
+        if todos_nomes_amb:
+            st.divider()
+            st.markdown("**🎯 Download Rápido de 1 Ambiente Específico (4 Vistas em 1 DXF):**")
+            c_ind1, c_ind2 = st.columns([1.4, 1.0])
+            amb_rapido = c_ind1.selectbox("Escolha o ambiente:", todos_nomes_amb, key="sel_amb_dl_rapido")
+            planos_todos_r = mvc.gerar_planos_ambientes_lote(
+                dados_ativos,
+                prefixo=cfg["simbolo_vista"]["prefixo"],
+                num_inicial=cfg["simbolo_vista"]["numero_inicial"],
+                sequencial_global=cfg["simbolo_vista"]["sequencial_global"],
+            )
+            amb_obj_r = next(a for a in dados_ativos["ambientes"] if a["nome"] == amb_rapido)
+            planos_r = [p for p in planos_todos_r if p["ambiente_alvo"] == amb_rapido]
+            bytes_r = _gerar_dxf_ambiente_completo(
+                dados_ativos,
+                cfg,
+                telhado_info,
+                amb_obj_r,
+                planos_r,
+                opc,
+                incluir_planta_chave=inc_planta_chave,
+            )
+            c_ind2.download_button(
+                f"⬇️ Baixar 4 Vistas ({amb_rapido})",
+                data=bytes_r,
+                file_name=f"VISTAS_{_nome_seguro_arquivo(amb_rapido)}.dxf",
+                mime="application/dxf",
+                use_container_width=True,
+                key="dl_amb_unico_aba_export",
+            )
 
     with col_3d_exp:
         st.subheader("🧊 Exportar Maquete 3D (Vértices Mínimos)")
