@@ -974,6 +974,92 @@ def exportar_vistas_dxf(
         msp.add_line((ox - 0.3, oy - 0.55), (ox + u_max + 0.3, oy - 0.55), dxfattribs={"layer": mapa_real["simbolos"]})
         msp.add_text(vista["nome"], dxfattribs={"layer": mapa_real["textos"], "height": 0.18}).set_placement((ox, oy - 0.90))
 
+def criar_figura_ambientes_2d_plotly(
+dados: dict,
+ambientes_destaque: list[str] | None = None,
+linha_divisoria: tuple[tuple[float, float], tuple[float, float]] | None = None,
+) -> go.Figure:
+"""Mapa 2D dos polígonos dos ambientes com destaque e prévia ao vivo da linha divisória manual."""
+fig = go.Figure()
+destaques = set(ambientes_destaque or [])
+paleta = [
+    "rgba(56, 189, 248, 0.22)",
+    "rgba(52, 211, 153, 0.22)",
+    "rgba(251, 191, 36, 0.22)",
+    "rgba(167, 139, 250, 0.22)",
+    "rgba(244, 114, 182, 0.22)",
+    "rgba(96, 165, 250, 0.22)",
+    "rgba(163, 230, 53, 0.22)",
+]
+
+tx, ty, ttxt = [], [], []
+for idx, amb in enumerate(dados.get("ambientes", [])):
+    poly = amb.get("poligono", [])
+    if len(poly) < 3:
+        continue
+    px = [p[0] for p in poly]
+    py = [p[1] for p in poly]
+    if px[0] != px[-1] or py[0] != py[-1]:
+        px.append(px[0]); py.append(py[0])
+
+    eh_dest = amb["nome"] in destaques
+    cor_fill = "rgba(255, 234, 0, 0.34)" if eh_dest else paleta[idx % len(paleta)]
+    cor_borda = "#ffea00" if eh_dest else "#64748b"
+    larg_borda = 2.6 if eh_dest else 1.2
+
+    fig.add_trace(
+        go.Scatter(
+            x=px, y=py, mode="lines", fill="toself",
+            fillcolor=cor_fill, line=dict(color=cor_borda, width=larg_borda),
+            name=f"{amb['nome']} ({amb['area']:.1f}m²)",
+            hoverinfo="name",
+        )
+    )
+    tx.append(amb["cx"])
+    ty.append(amb["cy"])
+    ttxt.append(f"<b>{amb['nome']}</b><br>{amb['area']:.2f} m²")
+
+# Paredes reais sobre os ambientes
+wx, wy = [], []
+for w in dados.get("paredes", []):
+    wx.extend([w["x1"], w["x2"], None])
+    wy.extend([w["y1"], w["y2"], None])
+if wx:
+    fig.add_trace(go.Scatter(x=wx, y=wy, mode="lines", line=dict(color="#ffffff", width=2.0), name="Paredes", hoverinfo="skip"))
+
+if tx:
+    fig.add_trace(
+        go.Scatter(
+            x=tx, y=ty, mode="text", text=ttxt,
+            textfont=dict(color="#f8fafc", size=10),
+            showlegend=False, hoverinfo="skip",
+        )
+    )
+
+# Prévia ao vivo da linha divisória manual P1 -> P2
+if linha_divisoria:
+    (x1, y1), (x2, y2) = linha_divisoria
+    fig.add_trace(
+        go.Scatter(
+            x=[x1, x2], y=[y1, y2],
+            mode="lines+markers+text",
+            line=dict(color="#ff1744", width=3.5, dash="dash"),
+            marker=dict(size=10, color="#ff1744", symbol="diamond"),
+            text=["P1", "P2"], textposition="top center",
+            textfont=dict(color="#ff8a80", size=11),
+            name="Linha Divisória",
+        )
+    )
+
+fig.update_layout(
+    plot_bgcolor="#263238", paper_bgcolor="#1e272e", font=dict(color="#eceff1"),
+    xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#37474f", title="X (m)"),
+    yaxis=dict(gridcolor="#37474f", title="Y (m)"),
+    margin=dict(l=10, r=10, t=25, b=10), height=480,
+    showlegend=False,
+)
+return fig
+    
     stream = io.StringIO()
     doc.write(stream)
     return stream.getvalue().encode("utf-8")
