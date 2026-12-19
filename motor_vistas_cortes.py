@@ -1439,3 +1439,280 @@ def exportar_vistas_dxf(
     stream = io.StringIO()
     doc.write(stream)
     return stream.getvalue().encode("utf-8")
+
+def _chave_ordenacao_id(codigo: str) -> tuple[str, int, str]:
+    import re
+    m = re.match(r"^([A-Za-z]+)(\d+)$", str(codigo or "").strip())
+    if m:
+        return (m.group(1).upper(), int(m.group(2)), str(codigo))
+    return (str(codigo).upper(), 999999, str(codigo))
+
+
+def montar_dados_quadro_esquadrias(
+    esquadrias: list[dict],
+    tipo: str,
+    agrupar_iguais: bool = False,
+    incluir_obs: bool = True,
+) -> tuple[list[str], list[list[str]], int]:
+    """
+    Prepara cabeçalhos e linhas limpas no padrão de projeto executivo:
+    - Portas: sem soleira, sem peitoril, sem vergas, sem Layer CAD e sem X/Y.
+    - Janelas: sem soleira, sem vergas, sem Layer CAD e sem X/Y.
+    """
+    eh_porta = tipo == "Porta"
+    filtradas = [
+        e for e in esquadrias
+        if e.get("ativa", True) and e.get("tipo") == tipo
+    ]
+    filtradas.sort(key=lambda e: _chave_ordenacao_id(e.get("id", "")))
+    total_un = len(filtradas)
+
+    if agrupar_iguais:
+        grupos = {}
+        for e in filtradas:
+            larg = round(float(e.get("largura", 0.0)), 2)
+            alt = round(float(e.get("altura", 0.0)), 2)
+            peit = 0.0 if eh_porta else round(float(e.get("peitoril", 0.0)), 2)
+            chave = (larg, alt) if eh_porta else (larg, alt, peit)
+            grupos.setdefault(chave, []).append(e)
+
+        if eh_porta:
+            colunas = ["CÓD.", "QTD.", "AMBIENTES", "LARG. (m)", "ALT. (m)"]
+        else:
+            colunas = ["CÓD.", "QTD.", "AMBIENTES", "LARG. (m)", "ALT. (m)", "PEITORIL (m)"]
+        if incluir_obs:
+            colunas.append("MATERIAL / OBS.")
+
+        linhas = []
+        itens_ord = sorted(
+            grupos.items(),
+            key=lambda kv: _chave_ordenacao_id(kv[1][0].get("id", "")),
+        )
+        for chave, itens in itens_ord:
+            cods = ", ".join(str(x.get("id", "")) for x in itens)
+            ambs_unicos = list(dict.fromkeys((str(x.get("ambiente", "")).strip() or "-") for x in itens))
+            ambs_txt = ", ".join(ambs_unicos)
+            if eh_porta:
+                larg, alt = chave
+                row = [cods, str(len(itens)), ambs_txt, f"{larg:.2f}", f"{alt:.2f}"]
+            else:
+                larg, alt, peit = chave
+                row = [cods, str(len(itens)), ambs_txt, f"{larg:.2f}", f"{alt:.2f}", f"{peit:.2f}"]
+            if incluir_obs:
+                row.append("")
+            linhas.append(row)
+        return colunas, linhas, total_un
+
+    if eh_porta:
+        colunas = ["CÓD.", "AMBIENTE", "LARG. (m)", "ALT. (m)"]
+    else:
+        colunas = ["CÓD.", "AMBIENTE", "LARG. (m)", "ALT. (m)", "PEITORIL (m)"]
+    if incluir_obs:
+        colunas.append("MATERIAL / OBS.")
+
+    linhas = []
+    for e in filtradas:
+        amb = str(e.get("ambiente", "")).strip() or "-"
+        larg = float(e.get("largura", 0.0))
+        alt = float(e.get("altura", 0.0))
+        if eh_porta:
+            row = [str(e.get("id", "")), amb, f"{larg:.2f}", f"{alt:.2f}"]
+        else:
+            peit = float(e.get("peitoril", 0.0))
+            row = [str(e.get("id", "")), amb, f"{larg:.2f}", f"{alt:.2f}", f"{peit:.2f}"]
+        if incluir_obs:
+            row.append("")
+        linhas.append(row)
+
+    return colunas, linhas, total_un
+
+
+def _desenhar_quadro_dxf(
+    msp,
+    x0: float,
+    y0: float,
+    titulo: str,
+    colunas: list[str],
+    linhas: list[list[str]],
+    rodape_texto: str,
+    escala: float = 1.0,
+    incluir_fundo: bool = True,
+) -> float:
+    """Desenha uma tabela arquitetônica executiva em DXF e retorna sua largura total."""
+    from ezdxf.enums import TextEntityAlignment
+
+    s = max(0.20, float(escala))
+    mapa_larg = {
+        "CÓD.": 1.15,
+        "QTD.": 0.85,
+        "AMBIENTE": 3.60,
+        "AMBIENTES": 4.40,
+        "LARG. (m)": 1.45,
+        "ALT. (m)": 1.45,
+        "PEITORIL (m)": 1.70,
+        "MATERIAL / OBS.": 3.80,
+    }
+    larguras = [mapa_larg.get(c, 1.80) * s for c in colunas]
+    if "QTD." in colunas and colunas[0] == "CÓD.":
+        larguras[0] = 1.95 * s
+
+    larg_total = sum(larguras)
+    h_titulo = 0.48 * s
+    h_cab = 0.38 * s
+    h_linha = 0.30 * s
+    h_rodape = 0.34 * s
+
+    n_linhas = max(1, len(linhas))
+    alt_total = h_titulo + h_cab + n_linhas * h_linha + h_rodape
+
+    def _add_fill(xa, ya, xb, yb, rgb):
+        if not incluir_fundo:
+            return
+        try:
+            h = msp.add_hatch(dxfattribs={"layer": "ARQ_TABELA_FUNDO"})
+            h.set_solid_fill()
+            h.rgb = rgb
+            h.paths.add_polyline_path([(xa, ya), (xb, ya), (xb, yb), (xa, yb)], is_closed=True)
+        except Exception:
+            pass
+
+    def _add_texto_celula(txt: str, xa: float, xb: float, yc: float, h_txt: float, layer: str, alinhar_esq: bool = False):
+        texto = str(txt or "").strip()
+        if not texto:
+            return
+        col_w = xb - xa
+        marg = 0.12 * s
+        larg_util = max(0.10, col_w - 2.0 * marg)
+        est_larg = len(texto) * h_txt * 0.66
+        fator_w = min(0.90, max(0.48, larg_util / est_larg)) if est_larg > larg_util else 0.90
+
+        ent = msp.add_text(
+            texto,
+            dxfattribs={
+                "layer": layer,
+                "height": h_txt,
+                "width": round(fator_w, 2),
+            },
+        )
+        if alinhar_esq:
+            ent.set_placement((xa + marg, yc), align=TextEntityAlignment.MIDDLE_LEFT)
+        else:
+            ent.set_placement((0.5 * (xa + xb), yc), align=TextEntityAlignment.MIDDLE_CENTER)
+
+    # Fundos sutis em True Color (imprimem cinza claro independente do CTB)
+    _add_fill(x0, y0 - h_titulo, x0 + larg_total, y0, (220, 226, 232))
+    _add_fill(x0, y0 - h_titulo - h_cab, x0 + larg_total, y0 - h_titulo, (238, 241, 245))
+    _add_fill(x0, y0 - alt_total, x0 + larg_total, y0 - alt_total + h_rodape, (238, 241, 245))
+
+    # Moldura externa reforçada e separadores principais
+    msp.add_lwpolyline(
+        [(x0, y0), (x0 + larg_total, y0), (x0 + larg_total, y0 - alt_total), (x0, y0 - alt_total)],
+        close=True,
+        dxfattribs={"layer": "ARQ_TABELA_BORDAS"},
+    )
+    y_cab_top = y0 - h_titulo
+    y_cab_bot = y_cab_top - h_cab
+    y_rod_top = y_cab_bot - n_linhas * h_linha
+
+    msp.add_line((x0, y_cab_top), (x0 + larg_total, y_cab_top), dxfattribs={"layer": "ARQ_TABELA_BORDAS"})
+    msp.add_line((x0, y_cab_bot), (x0 + larg_total, y_cab_bot), dxfattribs={"layer": "ARQ_TABELA_BORDAS"})
+    msp.add_line((x0, y_rod_top), (x0 + larg_total, y_rod_top), dxfattribs={"layer": "ARQ_TABELA_BORDAS"})
+
+    # Título principal
+    _add_texto_celula(titulo, x0, x0 + larg_total, y0 - 0.5 * h_titulo, 0.15 * s, "ARQ_TABELA_TITULO", alinhar_esq=False)
+
+    # Divisórias verticais e cabeçalho das colunas
+    xc = x0
+    xs_cols = [x0]
+    for col_nome, col_w in zip(colunas, larguras):
+        _add_texto_celula(col_nome, xc, xc + col_w, y_cab_top - 0.5 * h_cab, 0.105 * s, "ARQ_TABELA_TITULO", alinhar_esq=False)
+        xc += col_w
+        xs_cols.append(xc)
+        if xc < x0 + larg_total - 1e-4:
+            msp.add_line((xc, y_cab_top), (xc, y_rod_top), dxfattribs={"layer": "ARQ_TABELA_LINHAS"})
+
+    # Linhas de dados
+    linhas_render = linhas if linhas else [["-" for _ in colunas]]
+    for idx_r, row in enumerate(linhas_render):
+        y_top_r = y_cab_bot - idx_r * h_linha
+        y_bot_r = y_top_r - h_linha
+        if idx_r > 0:
+            msp.add_line((x0, y_top_r), (x0 + larg_total, y_top_r), dxfattribs={"layer": "ARQ_TABELA_LINHAS"})
+
+        yc_r = 0.5 * (y_top_r + y_bot_r)
+        for idx_c, val in enumerate(row):
+            col_nome = colunas[idx_c]
+            alinhar_esq = col_nome in ("AMBIENTE", "AMBIENTES", "MATERIAL / OBS.")
+            _add_texto_celula(val, xs_cols[idx_c], xs_cols[idx_c + 1], yc_r, 0.095 * s, "ARQ_TABELA_TEXTO", alinhar_esq=alinhar_esq)
+
+    # Rodapé com totalizador
+    _add_texto_celula(rodape_texto, x0, x0 + larg_total, y_rod_top - 0.5 * h_rodape, 0.105 * s, "ARQ_TABELA_TITULO", alinhar_esq=True)
+
+    return larg_total
+
+
+def exportar_quadro_esquadrias_dxf(
+    esquadrias: list[dict],
+    tipo_quadro: str = "ambos",
+    agrupar_iguais: bool = False,
+    incluir_obs: bool = True,
+    escala_tabela: float = 1.0,
+    incluir_fundo: bool = True,
+) -> bytes:
+    """
+    Gera arquivo DXF com o Quadro de Portas, Quadro de Janelas ou ambos lado a lado,
+    no padrão executivo de arquitetura.
+    tipo_quadro: 'Porta', 'Janela' ou 'ambos'.
+    """
+    doc = ezdxf.new("R2010")
+    msp = doc.modelspace()
+
+    for layer, cor, lw in [
+        ("ARQ_TABELA_BORDAS", 7, 35),
+        ("ARQ_TABELA_LINHAS", 8, 13),
+        ("ARQ_TABELA_TITULO", 2, 25),
+        ("ARQ_TABELA_TEXTO", 7, 18),
+        ("ARQ_TABELA_FUNDO", 253, 9),
+    ]:
+        if layer not in doc.layers:
+            doc.layers.add(layer, color=cor, lineweight=lw)
+
+    x_cursor = 0.0
+    gap = 1.50 * max(0.20, float(escala_tabela))
+
+    if tipo_quadro in ("Porta", "ambos"):
+        cols_p, rows_p, tot_p = montar_dados_quadro_esquadrias(
+            esquadrias, "Porta", agrupar_iguais=agrupar_iguais, incluir_obs=incluir_obs
+        )
+        larg_p = _desenhar_quadro_dxf(
+            msp,
+            x_cursor,
+            0.0,
+            "QUADRO DE PORTAS",
+            cols_p,
+            rows_p,
+            f"TOTAL DE PORTAS: {tot_p} un.",
+            escala=escala_tabela,
+            incluir_fundo=incluir_fundo,
+        )
+        x_cursor += larg_p + gap
+
+    if tipo_quadro in ("Janela", "ambos"):
+        cols_j, rows_j, tot_j = montar_dados_quadro_esquadrias(
+            esquadrias, "Janela", agrupar_iguais=agrupar_iguais, incluir_obs=incluir_obs
+        )
+        _desenhar_quadro_dxf(
+            msp,
+            x_cursor,
+            0.0,
+            "QUADRO DE JANELAS",
+            cols_j,
+            rows_j,
+            f"TOTAL DE JANELAS: {tot_j} un.",
+            escala=escala_tabela,
+            incluir_fundo=incluir_fundo,
+        )
+
+    stream = io.StringIO()
+    doc.write(stream)
+    return stream.getvalue().encode("utf-8")
