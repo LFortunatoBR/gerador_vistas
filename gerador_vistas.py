@@ -55,6 +55,7 @@ if "cfg_global" not in st.session_state:
             "sequencial_global": False,
         },
         "layers_saida": {k: v[0] for k, v in mvc.LAYERS_PADRAO_SAIDA.items()},
+        "opcoes_dxf": dict(mvc.OPCOES_DXF_PADRAO),
     }
 
 
@@ -204,9 +205,12 @@ if st.session_state.dados_planta is None:
 
 dados = st.session_state.dados_planta
 cfg = st.session_state.cfg_global
-# Garante chaves novas em projetos carregados de versões anteriores
 cfg.setdefault("padrao_esquadrias", {"soleira_porta": 0.02, "altura_porta": 2.10, "peitoril_janela": 1.00, "altura_janela": 1.20, "altura_verga": 0.10, "extensao_verga": 0.30})
-cfg["layers_saida"].setdefault("vergas_corte", "EST_VERGA_CORTE")
+cfg.setdefault("opcoes_dxf", dict(mvc.OPCOES_DXF_PADRAO))
+for k_op, v_op in mvc.OPCOES_DXF_PADRAO.items():
+    cfg["opcoes_dxf"].setdefault(k_op, v_op)
+for k_ly, (v_ly, _) in mvc.LAYERS_PADRAO_SAIDA.items():
+    cfg["layers_saida"].setdefault(k_ly, v_ly)
 
 m1, m2, m3, m4, m5, m6 = st.columns(6)
 m1.metric("Faces de Paredes", len(dados["paredes"]))
@@ -227,11 +231,11 @@ aba_3d, aba_esq, aba_param, aba_cortes, aba_export = st.tabs(
 )
 
 # ==============================================================================
-# ABA 2: EDIÇÃO INDIVIDUAL DE CADA PORTA E JANELA (PEITORIL, ALTURA, SOLEIRA E VERGA)
+# ABA 2: EDIÇÃO INDIVIDUAL DE PORTAS E JANELAS
 # ==============================================================================
 with aba_esq:
     st.subheader("🚪🪟 Ajuste Individual de Portas, Janelas, Peitoris e Vergas")
-    st.caption("Passe o mouse sobre os vãos no 3D ou veja os códigos `P01`, `J01`... na Planta 2D para identificar cada esquadria e alterar sua altura/peitoril individualmente.")
+    st.caption("Passe o mouse sobre os vãos no 3D ou veja os códigos `P01`, `J01`... na Planta 2D para ajustar cada esquadria individualmente.")
 
     pe = cfg["padrao_esquadrias"]
     with st.expander("📐 Padrões Globais (Aplicar em Lote se desejar)", expanded=False):
@@ -301,7 +305,6 @@ with aba_esq:
             },
         )
 
-        # Salva imediatamente todas as edições individuais na maquete e vistas
         for i, row in ed_esq.iterrows():
             dados["esquadrias"][i]["tipo"] = row["tipo"]
             dados["esquadrias"][i]["ambiente"] = row["ambiente"]
@@ -312,7 +315,7 @@ with aba_esq:
             dados["esquadrias"][i]["alt_verga"] = float(row["alt_verga"])
             dados["esquadrias"][i]["ext_verga"] = float(row["ext_verga"])
     else:
-        st.warning("Nenhuma porta ou janela foi detectada nas layers de Esquadrias selecionadas. Verifique o mapeamento na barra lateral.")
+        st.warning("Nenhuma porta ou janela foi detectada nas layers de Esquadrias selecionadas.")
 
 
 # ==============================================================================
@@ -453,7 +456,6 @@ with aba_param:
             tcfg["altura_cumeeira"] = ct1.number_input("Altura da Cumeeira (m)", 0.20, 5.00, float(tcfg["altura_cumeeira"]), 0.10)
         tcfg["beiral"] = ct2.number_input("Beiral (m)", 0.0, 2.0, float(tcfg["beiral"]), 0.10)
 
-# Constrói modelo 3D após todas as edições individuais acima
 modelo_3d = m3d.construir_modelo_3d(dados, cfg)
 telhado_info = modelo_3d["telhado_info"]
 
@@ -533,11 +535,20 @@ with aba_cortes:
         st.plotly_chart(fig_2d, use_container_width=True)
 
     st.divider()
-    vista_atual = mvc.gerar_vista_ou_corte(dados, cfg, telhado_info, plano_ativo)
-    c_v1, c_v2 = st.columns([3, 1])
+    opc = cfg["opcoes_dxf"]
+    c_v1, c_v2, c_v3, c_v4 = st.columns([1.2, 1.2, 1.2, 1.4])
     fundo_esc = c_v1.toggle("Fundo CAD Escuro", value=True)
-    dxf_indiv = mvc.exportar_vistas_dxf([vista_atual], cfg["layers_saida"], incluir_planta_chave=False)
-    c_v2.download_button(
+    opc["incluir_hachuras"] = c_v2.toggle("Hachuras em Corte", value=bool(opc["incluir_hachuras"]))
+    opc["incluir_cotas"] = c_v3.toggle("Cotas Verticais", value=bool(opc["incluir_cotas"]))
+
+    vista_atual = mvc.gerar_vista_ou_corte(dados, cfg, telhado_info, plano_ativo, opcoes_dxf=opc)
+    dxf_indiv = mvc.exportar_vistas_dxf(
+        [vista_atual],
+        cfg["layers_saida"],
+        incluir_planta_chave=False,
+        opcoes_dxf=opc,
+    )
+    c_v4.download_button(
         f"⬇️ Baixar DXF ({vista_atual['nome']})",
         data=dxf_indiv,
         file_name=f"{vista_atual['nome'].replace(' ', '_').replace('/', '-')}.dxf",
@@ -555,28 +566,63 @@ with aba_3d:
     st.plotly_chart(fig_3d, use_container_width=True)
 
 # ==============================================================================
-# ABA 5: EXPORTAÇÃO EM LOTE DXF & MAQUETE 3D (DXF / IFC4)
+# ABA 5: EXPORTAÇÃO EM LOTE DXF (HACHURAS + COTAS + LAYERS) & MAQUETE 3D / IFC4
 # ==============================================================================
 with aba_export:
-    col_lote, col_3d_exp = st.columns([1.3, 1.0])
+    col_lote, col_3d_exp = st.columns([1.35, 1.0])
 
     with col_lote:
         st.subheader("📑 Exportação em Lote de Vistas, Cortes e Fachadas (.DXF)")
-        ls = cfg["layers_saida"]
-        cl1, cl2 = st.columns(2)
-        ls["paredes_corte"] = cl1.text_input("Layer Paredes em Corte", ls["paredes_corte"])
-        ls["paredes_vista"] = cl2.text_input("Layer Paredes em Vista", ls["paredes_vista"])
-        ls["esquadrias_corte"] = cl1.text_input("Layer Esquadrias em Corte", ls["esquadrias_corte"])
-        ls["esquadrias_vista"] = cl2.text_input("Layer Esquadrias em Vista", ls["esquadrias_vista"])
-        ls["vergas_corte"] = cl1.text_input("Layer Vergas / Contravergas em Corte", ls["vergas_corte"])
-        ls["gesso_corte"] = cl2.text_input("Layer Gesso em Corte (1,5cm)", ls["gesso_corte"])
-        ls["pilares_corte"] = cl1.text_input("Layer Pilares em Corte", ls["pilares_corte"])
-        ls["vigas_corte"] = cl2.text_input("Layer Vigas em Corte", ls["vigas_corte"])
-        ls["lajes_corte"] = cl1.text_input("Layer Lajes / Piso em Corte", ls["lajes_corte"])
-        ls["telhado"] = cl2.text_input("Layer Telhado", ls["telhado"])
-        ls["eletrica"] = cl1.text_input("Layer Caixas Elétricas (4x2/4x4)", ls["eletrica"])
-        ls["simbolos"] = cl2.text_input("Layer Símbolos de Vista", ls["simbolos"])
-        ls["textos"] = cl1.text_input("Layer Títulos e Cotas", ls["textos"])
+
+        opc = cfg["opcoes_dxf"]
+        with st.expander("🎨 Configurar Hachuras Automáticas e Cotas Verticais no DXF", expanded=True):
+            ch1, ch2, ch3 = st.columns(3)
+            opc["incluir_hachuras"] = ch1.checkbox("Exportar Hachuras em Corte", value=bool(opc["incluir_hachuras"]))
+            opc["incluir_cotas"] = ch2.checkbox("Exportar Cotas Verticais", value=bool(opc["incluir_cotas"]))
+            opc["cotar_eletrica"] = ch3.checkbox("Cotar Altura Elétrica (Vistas)", value=bool(opc["cotar_eletrica"]))
+
+            p1, p2, p3 = st.columns(3)
+            op_alv = ["ANSI31", "ANSI32", "ANSI37", "SOLID"]
+            op_conc = ["AR-CONC", "ANSI37", "ANSI31", "SOLID"]
+            op_gess = ["SOLID", "DOTS", "ANSI31"]
+
+            opc["padrao_alvenaria"] = p1.selectbox("Hachura Alvenaria", op_alv, index=op_alv.index(opc["padrao_alvenaria"]) if opc["padrao_alvenaria"] in op_alv else 0)
+            opc["escala_alvenaria"] = p1.number_input("Escala Alvenaria", 0.01, 5.0, float(opc["escala_alvenaria"]), 0.05)
+
+            opc["padrao_concreto"] = p2.selectbox("Hachura Concreto", op_conc, index=op_conc.index(opc["padrao_concreto"]) if opc["padrao_concreto"] in op_conc else 0)
+            opc["escala_concreto"] = p2.number_input("Escala Concreto", 0.005, 2.0, float(opc["escala_concreto"]), 0.01, format="%.3f")
+
+            opc["padrao_gesso"] = p3.selectbox("Hachura Gesso (1,5cm)", op_gess, index=op_gess.index(opc["padrao_gesso"]) if opc["padrao_gesso"] in op_gess else 0)
+            opc["escala_gesso"] = p3.number_input("Escala Gesso", 0.01, 2.0, float(opc["escala_gesso"]), 0.02)
+
+            op_modo_cota = ["Cota Nativa AutoCAD (DIMENSION)", "Cota Vetorial (Traço 45° + Texto)"]
+            opc["modo_cota_dxf"] = st.radio(
+                "Tipo de Cota Vertical no DXF:",
+                op_modo_cota,
+                index=op_modo_cota.index(opc["modo_cota_dxf"]) if opc["modo_cota_dxf"] in op_modo_cota else 0,
+                horizontal=True,
+            )
+
+        with st.expander("🗂️ Layers de Saída no DXF", expanded=False):
+            ls = cfg["layers_saida"]
+            cl1, cl2 = st.columns(2)
+            ls["paredes_corte"] = cl1.text_input("Layer Paredes em Corte", ls["paredes_corte"])
+            ls["paredes_vista"] = cl2.text_input("Layer Paredes em Vista", ls["paredes_vista"])
+            ls["esquadrias_corte"] = cl1.text_input("Layer Esquadrias em Corte", ls["esquadrias_corte"])
+            ls["esquadrias_vista"] = cl2.text_input("Layer Esquadrias em Vista", ls["esquadrias_vista"])
+            ls["vergas_corte"] = cl1.text_input("Layer Vergas / Contravergas", ls["vergas_corte"])
+            ls["gesso_corte"] = cl2.text_input("Layer Gesso em Corte", ls["gesso_corte"])
+            ls["pilares_corte"] = cl1.text_input("Layer Pilares em Corte", ls["pilares_corte"])
+            ls["vigas_corte"] = cl2.text_input("Layer Vigas em Corte", ls["vigas_corte"])
+            ls["lajes_corte"] = cl1.text_input("Layer Lajes / Piso em Corte", ls["lajes_corte"])
+            ls["telhado"] = cl2.text_input("Layer Telhado", ls["telhado"])
+            ls["eletrica"] = cl1.text_input("Layer Caixas Elétricas (4x2/4x4)", ls["eletrica"])
+            ls["cotas"] = cl2.text_input("Layer Cotas Verticais", ls["cotas"])
+            ls["hachura_alvenaria"] = cl1.text_input("Layer Hachura Alvenaria", ls["hachura_alvenaria"])
+            ls["hachura_concreto"] = cl2.text_input("Layer Hachura Concreto", ls["hachura_concreto"])
+            ls["hachura_gesso"] = cl1.text_input("Layer Hachura Gesso", ls["hachura_gesso"])
+            ls["simbolos"] = cl2.text_input("Layer Símbolos de Vista", ls["simbolos"])
+            ls["textos"] = cl1.text_input("Layer Títulos e Níveis", ls["textos"])
 
         inc_ambs = st.checkbox("Todas as 4 Vistas Internas de cada Ambiente", value=True)
         inc_fach = st.checkbox("Todas as 4 Fachadas Externas (Norte, Sul, Leste, Oeste)", value=True)
@@ -603,18 +649,22 @@ with aba_export:
             if not planos_lote:
                 st.warning("Selecione ao menos um grupo de vistas/cortes.")
             else:
-                vistas_geradas = [mvc.gerar_vista_ou_corte(dados, cfg, telhado_info, p) for p in planos_lote]
+                vistas_geradas = [
+                    mvc.gerar_vista_ou_corte(dados, cfg, telhado_info, p, opcoes_dxf=opc)
+                    for p in planos_lote
+                ]
                 bytes_lote = mvc.exportar_vistas_dxf(
                     vistas_geradas,
-                    ls,
+                    cfg["layers_saida"],
                     dados_planta=dados,
                     incluir_planta_chave=inc_planta_chave,
                     prefixo_vista=cfg["simbolo_vista"]["prefixo"],
                     num_inicial=cfg["simbolo_vista"]["numero_inicial"],
                     sequencial_global=cfg["simbolo_vista"]["sequencial_global"],
                     colunas_grade=col_grade,
+                    opcoes_dxf=opc,
                 )
-                st.success(f"{len(vistas_geradas)} vistas/cortes gerados em grade!")
+                st.success(f"{len(vistas_geradas)} vistas/cortes com hachuras e cotas gerados em grade!")
                 st.download_button(
                     "⬇️ Baixar Lote Completo (.DXF)",
                     data=bytes_lote,
