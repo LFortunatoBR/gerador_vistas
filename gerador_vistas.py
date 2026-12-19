@@ -989,7 +989,22 @@ with aba_cortes:
         else:
             fachadas = mvc.gerar_planos_fachadas(dados_ativos)
             fach_sel = st.selectbox("Selecione a Fachada", [f["nome"] for f in fachadas])
-            plano_ativo = next(f for f in fachadas if f["nome"] == fach_sel)
+            plano_base = next(f for f in fachadas if f["nome"] == fach_sel).copy()
+            max_avanco = float(max(bmaxx - bminx, bmaxy - bminy))
+            avanco_fach = st.slider(
+                "Avançar plano da fachada (m) — pule muros na frente:",
+                0.0,
+                round(max_avanco * 0.8, 1),
+                0.0,
+                0.25,
+                key=f"avanco_fach_{fach_sel}",
+            )
+            if avanco_fach > 0.0:
+                plano_base["x1"] += plano_base["nx"] * avanco_fach
+                plano_base["y1"] += plano_base["ny"] * avanco_fach
+                plano_base["x2"] += plano_base["nx"] * avanco_fach
+                plano_base["y2"] += plano_base["ny"] * avanco_fach
+            plano_ativo = plano_base
 
         if st.session_state.cortes_personalizados:
             st.caption(f"Cortes no lote: {', '.join(c['nome'] for c in st.session_state.cortes_personalizados)}")
@@ -1010,10 +1025,11 @@ with aba_cortes:
 
     st.divider()
     opc = cfg["opcoes_dxf"]
-    c_t1, c_t2, c_t3 = st.columns(3)
+    c_t1, c_t2, c_t3, c_t4 = st.columns(4)
     fundo_esc = c_t1.toggle("Fundo CAD Escuro", value=True)
-    opc["incluir_hachuras"] = c_t2.toggle("Hachuras em Corte", value=bool(opc["incluir_hachuras"]))
-    opc["incluir_cotas"] = c_t3.toggle("Cotas Verticais", value=bool(opc["incluir_cotas"]))
+    opc["ocultar_linhas_ocultas"] = c_t2.toggle("Ocultar Linhas Atrás", value=bool(opc.get("ocultar_linhas_ocultas", True)))
+    opc["incluir_hachuras"] = c_t3.toggle("Hachuras em Corte", value=bool(opc["incluir_hachuras"]))
+    opc["incluir_cotas"] = c_t4.toggle("Cotas Verticais", value=bool(opc["incluir_cotas"]))
 
     vista_atual = mvc.gerar_vista_ou_corte(dados_ativos, cfg, telhado_info, plano_ativo, opcoes_dxf=opc)
     dxf_indiv = mvc.exportar_vistas_dxf(
