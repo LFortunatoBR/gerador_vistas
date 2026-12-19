@@ -1163,3 +1163,166 @@ def gerar_dxf_exemplo() -> bytes:
     stream = io.StringIO()
     doc.write(stream)
     return stream.getvalue().encode("utf-8")
+
+    def _garantir_nome_unico(nome_base: str, existentes: set[str]) -> str:
+    nome = (nome_base or "Ambiente").strip()[:32]
+    if nome not in existentes:
+        return nome
+    n = 2
+    while f"{nome[:28]} {n}" in existentes:
+        n += 1
+    return f"{nome[:28]} {n}"
+
+
+def _construir_dict_ambiente(poly: Polygon, nome: str, referencia: dict | None = None, idx: int = 1) -> dict:
+    ref = referencia or {}
+    eh_molhada = any(k in normalizar_texto(nome) for k in ["BANH", "LAV", "WC", "COZ", "AREA", "SERV", "VARAND", "SACAD"])
+    eh_banh = any(k in normalizar_texto(nome) for k in ["BANH", "WC", "LAVABO"])
+    minx, miny, maxx, maxy = poly.bounds
+    pt_interno = poly.representative_point()
+    coords = [(round(c[0], 4), round(c[1], 4)) for c in list(poly.exterior.coords)]
+
+    return {
+        "id": f"AMB_{idx:02d}",
+        "nome": nome,
+        "area": round(float(poly.area), 2),
+        "cx": round(float(pt_interno.x), 4),
+        "cy": round(float(pt_interno.y), 4),
+        "bounds": [round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)],
+        "poligono": coords,
+        "nivel_piso": float(ref.get("nivel_piso", -0.02 if eh_molhada else 0.00)),
+        "altura_gesso": float(ref.get("altura_gesso", 2.55 if eh_molhada else 2.70)),
+        "espessura_gesso": float(ref.get("espessura_gesso", 0.015)),
+        "peitoril_janela": float(ref.get("peitoril_janela", 1.60 if eh_banh else 1.00)),
+        "altura_janela": float(ref.get("altura_janela", 0.60 if eh_banh else 1.20)),
+        "altura_porta": float(ref.get("altura_porta", 2.10)),
+        "altura_soleira": float(ref.get("altura_soleira", 0.02)),
+    }
+
+
+def reassociar_elementos_aos_ambientes(dados: dict) -> None:
+    """Reassocia automaticamente esquadrias e pontos elétricos aos ambientes após dividir ou unir."""
+    amb_polys = []
+    for a in dados.get("ambientes", []):
+        if len(a.get("poligono", [])) >= 4:
+            amb_polys.append((a["nome"], Polygon(a["poligono"]).buffer(0)))
+
+    for esq in dados.get("esquadrias", []):
+        pt = Point(esq["cx"], esq["cy"])
+        esq["ambiente"] = ""
+        for nome, poly in amb_polys:
+            if poly.buffer(0.28).contains(pt):
+                esq["ambiente"] = nome
+                break
+
+    for el in dados.get("eletrica", []):
+        pt = Point(el["x"], el["y"])
+        el["ambiente"] = ""
+        for nome, poly in amb_polys:
+            if poly.buffer(0.25).contains(pt):
+                el["ambiente"] = nome
+                break
+
+
+def dividir_ambiente_por_linha(
+    dados: dict,
+    nome_ambiente: str,
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    nome_parte_1: str = "",
+    nome_parte_2: str = "",
+) -> tuple[bool, str]:
+    """Divide um ambiente aberto ao longo da linha manual P1 -> P2 (com extensão de 8 cm nas pontas)."""
+    ambs = dados.get("ambientes", [])
+    idx_alvo = next((i for i, a in enumerate(ambs) if a["nome"] == nome_ambiente), None)
+    if idx_alvo is None:
+        return False, f"Ambiente '{nome_ambiente}' não encontrado."
+
+    L = dist_2d(p1, p2)
+    if L < 0.05:
+        return False, "Os pontos P1 e P2 da linha divisória precisam estar separados."
+
+    amb_orig = ambs[idx_alvo]
+    poly = Polygon(amb_orig["poligono"]).buffer(0)
+    if poly.is_empty:
+        return False, "Polígono do ambiente inválido."
+
+    # Prolonga 8 cm em cada ponta para atravessar a borda sem invadir outra asa de cômodos em L
+    ux, uy = (p2[0] - p1[0]) / L, (p2[1] - p1[1]) / L
+    ext = 0.08
+    linha = LineString([(p1[0] - ux * ext, p1[1] - uy * ext), (p2[0] + ux * ext, p2[1] + uy * ext)])
+
+    try:
+        resultado = split(poly, linha)
+    except Exception as exc:
+        return False, f"Não foi possível dividir o polígono: {exc}"
+
+    partes = [p for p in _iterar_poligonos(resultado) if p.area >= 0.30]
+    if len(partes) < 2:
+        return False, "A linha divisória não cruzou o ambiente de ponta a ponta. Ajuste a posição ou extensão da linha."
+
+    # Ordena de cima para baixo e da esquerda para a direita
+    partes.sort(key=lambda g: (-round(g.representative_point().y, 1), round(g.representative_point().x, 1)))
+
+    nomes_usados = {a["nome"] for i, a in enumerate(ambs) if i != idx_alvo}
+    novos_ambs = []
+    sugestoes_nome = [
+        (nome_parte_1 or f"{nome_ambiente} A").strip(),
+        (nome_parte_2 or f"{nome_ambiente} B").strip(),
+    ]
+
+    for k, p_sub in enumerate(partes):
+        base_n = sugestoes_nome[k] if k < len(sugestoes_nome) else f"{nome_ambiente} {k + 1}"
+        nome_final = _garantir_nome_unico(base_n, nomes_usados)
+        nomes_usados.add(nome_final)
+        novos_ambs.append(_construir_dict_ambiente(p_sub, nome_final, referencia=amb_orig))
+
+    dados["ambientes"] = ambs[:idx_alvo] + novos_ambs + ambs[idx_alvo + 1 :]
+    for k, a in enumerate(dados["ambientes"], start=1):
+        a["id"] = f"AMB_{k:02d}"
+
+    reassociar_elementos_aos_ambientes(dados)
+    nomes_criados = ", ".join(a["nome"] for a in novos_ambs)
+    return True, f"'{nome_ambiente}' dividido em {len(novos_ambs)} ambientes: {nomes_criados}."
+
+
+def unir_ambientes(dados: dict, nomes_ambientes: list[str], novo_nome: str) -> tuple[bool, str]:
+    """Une dois ou mais ambientes adjacentes (fechando automaticamente frestas de soleira/parede até 40 cm)."""
+    if len(nomes_ambientes) < 2:
+        return False, "Selecione pelo menos 2 ambientes para unir."
+
+    set_alvo = set(nomes_ambientes)
+    ambs = dados.get("ambientes", [])
+    selecionados = [a for a in ambs if a["nome"] in set_alvo]
+    restantes = [a for a in ambs if a["nome"] not in set_alvo]
+
+    if len(selecionados) < 2:
+        return False, "Não foi possível localizar todos os ambientes selecionados."
+
+    polys = [Polygon(a["poligono"]).buffer(0) for a in selecionados if len(a.get("poligono", [])) >= 4]
+    uniao = unary_union(polys)
+
+    # Se estiverem separados por soleira ou parede fina (até ~40 cm), fecha a fresta mantendo cantos retos
+    if uniao.geom_type != "Polygon":
+        for raio_ponte in (0.08, 0.14, 0.22):
+            fechado = unary_union([p.buffer(raio_ponte, join_style=2, mitre_limit=2.0) for p in polys]).buffer(
+                -raio_ponte, join_style=2, mitre_limit=2.0
+            )
+            if fechado.geom_type == "Polygon" and not fechado.is_empty:
+                uniao = fechado.simplify(0.015, preserve_topology=True)
+                break
+
+    if uniao.geom_type != "Polygon" or uniao.is_empty:
+        return False, "Os ambientes selecionados não são adjacentes (estão muito distantes para formar um único cômodo)."
+
+    nomes_usados = {a["nome"] for a in restantes}
+    nome_final = _garantir_nome_unico(novo_nome or f"{selecionados[0]['nome']} + {selecionados[1]['nome']}", nomes_usados)
+    amb_unido = _construir_dict_ambiente(uniao, nome_final, referencia=selecionados[0])
+
+    dados["ambientes"] = restantes + [amb_unido]
+    dados["ambientes"].sort(key=lambda a: (-round(a["cy"], 1), round(a["cx"], 1)))
+    for k, a in enumerate(dados["ambientes"], start=1):
+        a["id"] = f"AMB_{k:02d}"
+
+    reassociar_elementos_aos_ambientes(dados)
+    return True, f"{len(selecionados)} ambientes unidos em '{nome_final}' ({amb_unido['area']:.2f} m²)."
