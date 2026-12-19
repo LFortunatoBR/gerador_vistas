@@ -9,7 +9,7 @@ import ezdxf
 import ezdxf.math
 import ezdxf.path
 from shapely.geometry import LineString, Point, Polygon, box
-from shapely.ops import polygonize, unary_union
+from shapely.ops import unary_union
 
 
 def normalizar_texto(txt: str) -> str:
@@ -82,10 +82,11 @@ def inspecionar_dxf(dxf_bytes: bytes) -> dict:
         "sugestoes": {
             "paredes": _sugerir(
                 ["ALVENARIA", "PAREDE", "MURO", "WALL", "ARQ"],
-                ["ESQUADRIA", "PORTA", "JANELA", "COTA", "TEXT", "PISO", "FORRO", "TELHA", "PROJ", "MOBIL", "VEGET"],
+                ["ESQUADRIA", "PORTA", "JANELA", "COTA", "TEXT", "PISO", "FORRO", "TELHA", "PROJ", "MOBIL", "VEGET", "SOLEIR"],
             ),
             "portas": sug_portas,
             "janelas": sug_janelas,
+            "soleiras": _sugerir(["SOLEIR", "DESNIV", "DIVIS", "LIMITE", "PEITOR"], ["COTA", "TEXT", "HACH"]),
             "pilares": _sugerir(["PILAR", "COLUN", "ESTR P"], ["COTA", "TEXT"]),
             "vigas": _sugerir(["VIGA", "BEAM", "ESTR V"], ["COTA", "TEXT"]),
             "eletrica": _sugerir(["ELE", "TOMAD", "INTERR", "PONTO", "CAIXA", "LUZ"], ["COTA", "TEXT", "DIM", "LEGENDA"]),
@@ -95,10 +96,6 @@ def inspecionar_dxf(dxf_bytes: bytes) -> dict:
 
 
 def _extrair_arcos_porta_de_entidade(ent, escala: float) -> list[tuple[tuple[float, float], float, tuple[float, float], tuple[float, float]]]:
-    """
-    Extrai arcos de giro de porta (~90°) de entidades ARC ou segmentos curvos (bulge) de LWPOLYLINE.
-    Retorna lista de (centro, raio, p_ini, p_fim).
-    """
     arcos = []
     if ent is None:
         return arcos
@@ -140,10 +137,6 @@ def _extrair_arcos_porta_de_entidade(ent, escala: float) -> list[tuple[tuple[flo
 
 
 def extrair_segmentos_entidade_dxf(ent, escala: float = 1.0, modo: str = "parede") -> list[tuple[tuple[float, float], tuple[float, float]]]:
-    """
-    Extrai segmentos 2D reais das entidades do AutoCAD preservando cantos, batentes e faces exatas.
-    Em modo='esquadria', ignora trechos curvos (bulge) para não transformar arcos de porta em linhas diagonais.
-    """
     segs = []
     if ent is None:
         return segs
@@ -255,10 +248,6 @@ def extrair_segmentos_entidade_dxf(ent, escala: float = 1.0, modo: str = "parede
 
 
 def verificar_parede_continua_no_trecho(pa, pb, paredes_segs: list) -> bool:
-    """
-    Retorna True se as 2 faces de uma alvenaria cega atravessarem continuamente o terço central
-    do trecho (pa, pb), impedindo criar porta/janela sobre parede maciça ou folha aberta encostada.
-    """
     vx, vy = pb[0] - pa[0], pb[1] - pa[1]
     comp = math.hypot(vx, vy)
     if comp < 0.20:
@@ -292,12 +281,6 @@ def centralizar_segmento_na_espessura_da_parede(
     exigir_abertura: bool = True,
     exigir_hospedeira: bool = True,
 ):
-    """
-    Valida se (p1_in, p2_in) é um vão real em parede e centraliza na espessura exata da alvenaria:
-    - Aceita apoio em parede colinear, boneca/batente curto OU parede perpendicular longa (portas de canto/T).
-    - Com exigir_hospedeira=True, exige que exista parede colinear em pelo menos um lado ou batentes
-      nas duas pontas, eliminando falsas janelas atravessando vãos livres (ex.: área de serviço/corredor).
-    """
     vx, vy = p2_in[0] - p1_in[0], p2_in[1] - p1_in[1]
     comp = math.hypot(vx, vy)
     if comp < 0.38 or comp > 4.20 or not paredes_segs:
@@ -325,7 +308,6 @@ def centralizar_segmento_na_espessura_da_parede(
         wux, wuy = (w2[0] - w1[0]) / w_len, (w2[1] - w1[1]) / w_len
         alinhamento = abs(ux * wux + uy * wuy)
 
-        # Parede/batente perpendicular ao vão (aceita batente curto OU parede perpendicular longa de canto!)
         if alinhamento <= 0.25:
             d1 = distancia_ponto_segmento_2d(p1_in[0], p1_in[1], w1[0], w1[1], w2[0], w2[1])
             d2 = distancia_ponto_segmento_2d(p2_in[0], p2_in[1], w1[0], w1[1], w2[0], w2[1])
@@ -346,7 +328,6 @@ def centralizar_segmento_na_espessura_da_parede(
                     deslocamentos_n.append((bmx - p2_in[0]) * nx + (bmy - p2_in[1]) * ny)
                     espessuras.append(w_len)
 
-        # Parede colinear chegando às extremidades do vão
         elif alinhamento >= 0.88:
             dist_n = (w1[0] - p1_in[0]) * nx + (w1[1] - p1_in[1]) * ny
             if abs(dist_n) <= 0.26:
@@ -405,10 +386,6 @@ def _segmento_tem_folha(p_ini, p_fim, segs_folhas: list) -> bool:
 
 
 def extrair_vao_porta_por_arco_tuple(arco_info, paredes_segs: list, segs_folhas_porta: list):
-    """
-    A partir de (centro, raio, e1, e2) de um arco de ~90°, escolhe o raio que representa
-    o vão real aberto na parede (suportando portas de canto/T) e identifica a folha aberta.
-    """
     centro, r, e1, e2 = arco_info
     candidatos = [(centro, e1, e2), (centro, e2, e1)]
     melhor_cand = None
@@ -495,10 +472,10 @@ def _extrair_esquadrias_separadas(
     set_portas = set(layers_portas)
     set_janelas = set(layers_janelas)
 
-    arcos_portas = []             # (arco_tuple, nome, layer)
-    segs_folhas_porta = []        # [(p1, p2), ...]
-    candidatos_porta_sem_arco = []  # (s1, s2, nome, layer)
-    candidatos_janela = []        # (s1, s2, nome, layer)
+    arcos_portas = []
+    segs_folhas_porta = []
+    candidatos_porta_sem_arco = []
+    candidatos_janela = []
 
     def _coletar_entidade_porta(ent, nome_ref: str, ly: str, prof: int = 0):
         if prof > 2 or ent is None:
@@ -531,7 +508,6 @@ def _extrair_esquadrias_separadas(
         dxft = ent.dxftype()
         if dxft == "INSERT":
             nb = str(ent.dxf.name)
-            # Se o bloco tem arco de giro de porta (ex.: layer compartilhada), não trata como janela
             arcos_b = []
             segs_b = []
             try:
@@ -549,14 +525,11 @@ def _extrair_esquadrias_separadas(
             for s1, s2 in extrair_segmentos_entidade_dxf(ent, escala=escala, modo="esquadria"):
                 candidatos_janela.append((s1, s2, nome_ref, ly))
 
-    # 1. Varre layers de PORTAS
     for lp in layers_portas:
         for ent in msp.query(f'*[layer=="{lp}"]'):
             _coletar_entidade_porta(ent, f"Porta ({lp})", lp)
 
-    # 1.B Busca arcos de giro cinzas/externos (fora de layers_portas) que toquem qualquer folha de porta
     if segs_folhas_porta:
-        # Pré-coleta pontas das folhas com comprimento típico de porta (0.45m..1.60m)
         pontas_folhas = []
         for f1, f2 in segs_folhas_porta:
             if 0.42 <= dist_2d(f1, f2) <= 1.65:
@@ -578,7 +551,6 @@ def _extrair_esquadrias_separadas(
                         ):
                             arcos_portas.append((arc, f"Porta ({ly_ref_p})", ly_ref_p))
 
-    # 2. Varre layers de JANELAS
     for lj in layers_janelas:
         for ent in msp.query(f'*[layer=="{lj}"]'):
             _coletar_entidade_janela(ent, f"Janela ({lj})", lj)
@@ -644,7 +616,6 @@ def _extrair_esquadrias_separadas(
             }
         )
 
-    # 3. Processa PORTAS com arco de giro (prioridade máxima)
     for arc_tuple, nome_p, ly_p in arcos_portas:
         res_p = extrair_vao_porta_por_arco_tuple(arc_tuple, paredes_segs, segs_folhas_porta)
         if res_p is not None:
@@ -653,8 +624,6 @@ def _extrair_esquadrias_separadas(
             if not vao_ja_existe(p1_v, p2_v):
                 _adicionar_esquadria("Porta", p1_v, p2_v, larg_r, off_n, esp_w, nome_p, ly_p)
 
-    # 4. Processa PORTAS sem arco (portas de correr / pivô / vãos na layer de Portas)
-    # Apenas se NÃO for a folha de uma porta já detectada e estiver em abertura real de parede hospedeira
     candidatos_porta_sem_arco.sort(key=lambda item: dist_2d(item[0], item[1]), reverse=True)
     for s1, s2, nome_p, ly_p in candidatos_porta_sem_arco:
         comp_p = dist_2d(s1, s2)
@@ -662,7 +631,6 @@ def _extrair_esquadrias_separadas(
             continue
         if _segmento_tem_folha(s1, s2, folhas_portas_confirmadas):
             continue
-        # Se a mesma layer foi selecionada em Portas e Janelas, não cria porta sem arco genérica em cima de janelas curtas
         if ly_p in set_janelas and comp_p < 1.55:
             continue
         p1_v, p2_v, larg_r, off_n, esp_w, ok_w, _ = centralizar_segmento_na_espessura_da_parede(
@@ -671,7 +639,6 @@ def _extrair_esquadrias_separadas(
         if ok_w and not vao_ja_existe(p1_v, p2_v):
             _adicionar_esquadria("Porta", p1_v, p2_v, larg_r, off_n, esp_w, nome_p, ly_p)
 
-    # 5. Processa JANELAS (exclusivo de layers_janelas, nunca sobre folhas de porta ou vãos sem parede hospedeira)
     candidatos_janela.sort(key=lambda item: dist_2d(item[0], item[1]), reverse=True)
     for s1, s2, nome_j, ly_j in candidatos_janela:
         comp_j = dist_2d(s1, s2)
@@ -710,56 +677,120 @@ def _extrair_textos(msp, layers_textos: list[str], escala: float) -> list[dict]:
     return textos
 
 
-def _detectar_ambientes(paredes_segs: list, esquadrias: list[dict], textos: list[dict]) -> list[dict]:
+def _iterar_poligonos(geom):
+    if geom is None or geom.is_empty:
+        return
+    gt = geom.geom_type
+    if gt == "Polygon":
+        yield geom
+    elif gt in ("MultiPolygon", "GeometryCollection"):
+        for g in geom.geoms:
+            yield from _iterar_poligonos(g)
+
+
+def _detectar_ambientes(
+    paredes_segs: list,
+    esquadrias: list[dict],
+    textos: list[dict],
+    soleiras_segs: list | None = None,
+) -> list[dict]:
+    """
+    Reconhece cada ambiente fechado por barreira morfológica (paredes + vãos de esquadrias
+    prolongados até as bonecas + linhas de soleira/divisores), imune a micro-frestas do CAD
+    e eliminando automaticamente o exterior e o miolo interno das alvenarias.
+    """
     if not paredes_segs:
         return []
 
-    linhas = []
+    r_barreira = 0.055  # 5,5 cm -> sela frestas de até 11 cm entre linhas CAD
+    barreiras = []
+
+    # 1. Faces de paredes (com pequeno prolongamento de 3 cm nos cantos)
     for p1, p2 in paredes_segs:
         L = dist_2d(p1, p2)
         if L < 0.04:
             continue
         ux, uy = (p2[0] - p1[0]) / L, (p2[1] - p1[1]) / L
-        linhas.append(LineString([(p1[0] - ux * 0.02, p1[1] - uy * 0.02), (p2[0] + ux * 0.02, p2[1] + uy * 0.02)]))
+        seg = LineString([(p1[0] - ux * 0.03, p1[1] - uy * 0.03), (p2[0] + ux * 0.03, p2[1] + uy * 0.03)])
+        barreiras.append(seg.buffer(r_barreira, quad_segs=4))
 
+    # 2. Esquadrias detectadas (prolongadas 25 cm nas pontas para encaixar com folga nas paredes)
     for esq in esquadrias:
         p1, p2 = esq["p1_vao"], esq["p2_vao"]
-        ox, oy = esq["offset_norm"]
-        for sgn in (1.0, -1.0):
-            linhas.append(LineString([(p1[0] + ox * sgn, p1[1] + oy * sgn), (p2[0] + ox * sgn, p2[1] + oy * sgn)]))
+        L = dist_2d(p1, p2)
+        if L < 0.15:
+            continue
+        ux, uy = (p2[0] - p1[0]) / L, (p2[1] - p1[1]) / L
+        ext = 0.25
+        r_esq = max(r_barreira, float(esq.get("espessura", 0.15)) / 2.0 + r_barreira)
+        seg = LineString([(p1[0] - ux * ext, p1[1] - uy * ext), (p2[0] + ux * ext, p2[1] + uy * ext)])
+        barreiras.append(seg.buffer(r_esq, quad_segs=4))
 
-    noded = unary_union(linhas)
-    polys = list(polygonize(noded))
+    # 3. Linhas de soleira / divisores de ambiente (prolongadas 15 cm para encostar nas paredes)
+    for p1, p2 in (soleiras_segs or []):
+        L = dist_2d(p1, p2)
+        if L < 0.10:
+            continue
+        ux, uy = (p2[0] - p1[0]) / L, (p2[1] - p1[1]) / L
+        seg = LineString([(p1[0] - ux * 0.15, p1[1] - uy * 0.15), (p2[0] + ux * 0.15, p2[1] + uy * 0.15)])
+        barreiras.append(seg.buffer(r_barreira, quad_segs=4))
+
+    xs = [p[0] for s in paredes_segs for p in s]
+    ys = [p[1] for s in paredes_segs for p in s]
+    minx_g, maxx_g, miny_g, maxy_g = min(xs), max(xs), min(ys), max(ys)
+
+    envelope = box(minx_g - 2.0, miny_g - 2.0, maxx_g + 2.0, maxy_g + 2.0)
+    barreira_total = unary_union(barreiras)
+    espacos_livres = envelope.difference(barreira_total)
 
     ambientes = []
     idx = 0
-    for p in polys:
-        area = p.area
-        perim = p.length
-        if perim < 1e-4 or not (0.9 <= area <= 220.0):
+
+    for p_encolhido in _iterar_poligonos(espacos_livres):
+        # Descarta a região externa (tudo que vaza para fora da edificação toca a borda do envelope)
+        if p_encolhido.intersects(envelope.exterior):
             continue
-        if (2.0 * area) / perim < 0.35:
+
+        area_s = p_encolhido.area
+        perim_s = p_encolhido.length
+        # Descarta o miolo interno das paredes duplas (15..30 cm) e frestas residuais
+        if perim_s < 1e-4 or area_s < 0.35 or (2.0 * area_s) / perim_s < 0.25:
+            continue
+
+        # Expande de volta os 5,5 cm para coincidir com a face interna real das paredes
+        p_real = p_encolhido.buffer(r_barreira, join_style=2, mitre_limit=2.0).simplify(0.02, preserve_topology=True)
+        if p_real.is_empty:
+            continue
+        if p_real.geom_type != "Polygon":
+            candidatos_p = list(_iterar_poligonos(p_real))
+            if not candidatos_p:
+                continue
+            p_real = max(candidatos_p, key=lambda g: g.area)
+
+        area = p_real.area
+        if not (0.70 <= area <= 250.0):
             continue
 
         idx += 1
         nome = f"Ambiente {idx:02d}"
-        candidatos = [t["texto"] for t in textos if p.contains(Point(t["x"], t["y"]))]
+        candidatos = [t["texto"] for t in textos if p_real.contains(Point(t["x"], t["y"]))]
         if candidatos:
             filtrados = [c for c in candidatos if "VISTA" not in c.upper() and "PD" not in c.upper()]
             nome = (filtrados[0] if filtrados else candidatos[0])[:32]
 
         eh_molhada = any(k in normalizar_texto(nome) for k in ["BANH", "LAV", "WC", "COZ", "AREA", "SERV", "VARAND", "SACAD"])
         eh_banh = any(k in normalizar_texto(nome) for k in ["BANH", "WC", "LAVABO"])
-        minx, miny, maxx, maxy = p.bounds
-        coords = [(round(c[0], 4), round(c[1], 4)) for c in list(p.exterior.coords)]
+        minx, miny, maxx, maxy = p_real.bounds
+        pt_interno = p_real.representative_point()
+        coords = [(round(c[0], 4), round(c[1], 4)) for c in list(p_real.exterior.coords)]
 
         ambientes.append(
             {
                 "id": f"AMB_{idx:02d}",
                 "nome": nome,
                 "area": round(area, 2),
-                "cx": round(p.centroid.x, 4),
-                "cy": round(p.centroid.y, 4),
+                "cx": round(pt_interno.x, 4),
+                "cy": round(pt_interno.y, 4),
                 "bounds": [round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)],
                 "poligono": coords,
                 "nivel_piso": -0.02 if eh_molhada else 0.00,
@@ -772,19 +803,23 @@ def _detectar_ambientes(paredes_segs: list, esquadrias: list[dict], textos: list
             }
         )
 
+    # Ordena do topo para baixo / esquerda para direita para ficar organizado na tabela
+    ambientes.sort(key=lambda a: (-round(a["cy"], 1), round(a["cx"], 1)))
+    for k, a in enumerate(ambientes, start=1):
+        a["id"] = f"AMB_{k:02d}"
+        if a["nome"].startswith("Ambiente "):
+            a["nome"] = f"Ambiente {k:02d}"
+
     if not ambientes:
-        xs = [p[0] for s in paredes_segs for p in s]
-        ys = [p[1] for s in paredes_segs for p in s]
-        minx, maxx, miny, maxy = min(xs), max(xs), min(ys), max(ys)
         ambientes.append(
             {
                 "id": "AMB_01",
                 "nome": "Planta Geral",
-                "area": round((maxx - minx) * (maxy - miny), 2),
-                "cx": round(0.5 * (minx + maxx), 4),
-                "cy": round(0.5 * (miny + maxy), 4),
-                "bounds": [round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)],
-                "poligono": [(minx, miny), (maxx, miny), (maxx, maxy), (minx, maxy), (minx, miny)],
+                "area": round((maxx_g - minx_g) * (maxy_g - miny_g), 2),
+                "cx": round(0.5 * (minx_g + maxx_g), 4),
+                "cy": round(0.5 * (miny_g + maxy_g), 4),
+                "bounds": [round(minx_g, 4), round(miny_g, 4), round(maxx_g, 4), round(maxy_g, 4)],
+                "poligono": [(minx_g, miny_g), (maxx_g, miny_g), (maxx_g, maxy_g), (minx_g, maxy_g), (minx_g, miny_g)],
                 "nivel_piso": 0.00,
                 "altura_gesso": 2.70,
                 "espessura_gesso": 0.015,
@@ -969,6 +1004,14 @@ def processar_planta_dxf(
             vistos.add(chave)
             paredes_limpas.append((p1, p2))
 
+    # Linhas de soleira / divisores de ambiente (para fechar passagens sem porta)
+    soleiras_segs = []
+    for ls in mapa_layers.get("soleiras", []):
+        for ent in msp.query(f'*[layer=="{ls}"]'):
+            for p1, p2 in extrair_segmentos_entidade_dxf(ent, escala=escala, modo="parede"):
+                if dist_2d(p1, p2) >= 0.10:
+                    soleiras_segs.append((p1, p2))
+
     layers_portas = mapa_layers.get("portas", [])
     layers_janelas = mapa_layers.get("janelas", [])
 
@@ -988,7 +1031,7 @@ def processar_planta_dxf(
     )
 
     textos = _extrair_textos(msp, mapa_layers.get("textos", []), escala)
-    ambientes = _detectar_ambientes(paredes_limpas, esquadrias, textos)
+    ambientes = _detectar_ambientes(paredes_limpas, esquadrias, textos, soleiras_segs=soleiras_segs)
 
     amb_polys = [(a, Polygon(a["poligono"])) for a in ambientes if len(a["poligono"]) >= 4]
     for esq in esquadrias:
@@ -1072,7 +1115,6 @@ def gerar_dxf_exemplo() -> bytes:
     trecho_parede(0.0, 0.0, 0.0, 6.5)
     trecho_parede(4.2, 0.0, 4.2, 1.2)
     trecho_parede(4.2, 2.0, 4.2, 6.5)
-    # Porta do banheiro encostada no canto direito (x=3.5..4.2) para testar porta em canto
     trecho_parede(0.0, 3.6, 3.5, 3.6)
 
     def add_porta(cx, cy, r, ang1, ang2, folha_ang):
