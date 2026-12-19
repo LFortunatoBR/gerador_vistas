@@ -310,13 +310,16 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         _prisma_eixo_alinhado(bminx - 0.15, bminy - 0.15, bmaxx + 0.15, bmaxy + 0.15, z_laje_sup, z_laje_sup + esp_laje_sup)
     )
 
-    # 6. Forro de gesso (1,5 cm) e marcadores clicáveis de ambientes
+    # 6. Forro de gesso (1,5 cm) opcional e marcadores clicáveis de ambientes
     rotulos_ambientes = []
     for amb in dados.get("ambientes", []):
         z_p_amb = float(amb.get("nivel_piso", 0.0))
-        z_g0 = z_p_amb + float(amb.get("altura_gesso", 2.60))
-        esp_g = float(amb.get("espessura_gesso", 0.015))
-        malhas["gesso"].append(_poligono_extrusao_quads(amb["poligono"], z_g0, z_g0 + esp_g))
+        tem_gesso = bool(amb.get("tem_gesso", True))
+        alt_gesso = float(amb.get("altura_gesso", 2.60))
+        if tem_gesso:
+            z_g0 = z_p_amb + alt_gesso
+            esp_g = float(amb.get("espessura_gesso", 0.015))
+            malhas["gesso"].append(_poligono_extrusao_quads(amb["poligono"], z_g0, z_g0 + esp_g))
         rotulos_ambientes.append(
             {
                 "id": amb["id"],
@@ -326,7 +329,8 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
                 "z": z_p_amb + 0.05,
                 "area": float(amb.get("area", 0.0)),
                 "nivel_piso": z_p_amb,
-                "altura_gesso": float(amb.get("altura_gesso", 2.70)),
+                "tem_gesso": tem_gesso,
+                "altura_gesso": alt_gesso,
             }
         )
 
@@ -527,7 +531,8 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
                 customdata=[f"AMB:{a['id']}" for a in rots_amb],
                 hovertext=[
                     f"<b>{a['nome']}</b> ({a['area']:.2f} m²)<br>"
-                    f"Piso: {a['nivel_piso']:+.2f}m | Forro Gesso: {a['altura_gesso']:.2f}m<br>"
+                    f"Piso: {a['nivel_piso']:+.2f}m | "
+                    f"{'Forro Gesso: ' + format(a['altura_gesso'], '.2f') + 'm' if a.get('tem_gesso', True) else 'Sem forro de gesso'}<br>"
                     f"<i>Clique para renomear/editar ambiente</i>"
                     for a in rots_amb
                 ],
@@ -835,6 +840,8 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
     elementos.append(add(f"IFCSLAB('{_ifc_guid()}',#{owner},'Laje_Superior',$,$,#{pl_ls},#{pds_ls},$,.ROOF.)"))
 
     for amb in dados.get("ambientes", []):
+        if not amb.get("tem_gesso", True):
+            continue
         bx0, by0, bx1, by1 = amb["bounds"]
         z_g = float(amb["nivel_piso"]) + float(amb["altura_gesso"])
         pl_g, pds_g = criar_extrusao_retangular(0.5 * (bx0 + bx1), 0.5 * (by0 + by1), z_g, bx1 - bx0, by1 - by0, float(amb["espessura_gesso"]), 0.0)
