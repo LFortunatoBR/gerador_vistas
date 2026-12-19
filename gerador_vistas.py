@@ -656,6 +656,93 @@ with aba_esq:
     else:
         st.warning("Nenhuma porta ou janela foi detectada nas layers selecionadas.")
 
+    st.divider()
+    st.subheader("📋 Quadros de Esquadrias em DXF (Padrão Projeto Executivo)")
+    st.caption(
+        "Exporta somente as esquadrias ativas. **Portas:** Código, Ambiente, Largura e Altura (sem soleira, peitoril, vergas, Layer CAD ou X/Y). "
+        "**Janelas:** Código, Ambiente, Largura, Altura e Peitoril (sem soleira, vergas, Layer CAD ou X/Y)."
+    )
+
+    cq1, cq2, cq3, cq4 = st.columns([1.3, 1.3, 1.1, 1.0])
+    agrupar_quadro = cq1.checkbox("Agrupar medidas iguais (com Qtd.)", value=False, key="chk_agrupar_quadro_esq")
+    incluir_obs_quadro = cq2.checkbox("Incluir coluna 'Material / Obs.'", value=True, key="chk_obs_quadro_esq")
+    incluir_fundo_quadro = cq3.checkbox("Fundo cinza no cabeçalho", value=True, key="chk_fundo_quadro_esq")
+    escala_quadro = cq4.number_input("Escala da Tabela", 0.25, 5.0, 1.0, 0.25, key="num_escala_quadro_esq")
+
+    cols_p, rows_p, tot_p = mvc.montar_dados_quadro_esquadrias(
+        dados["esquadrias"], "Porta", agrupar_iguais=agrupar_quadro, incluir_obs=incluir_obs_quadro
+    )
+    cols_j, rows_j, tot_j = mvc.montar_dados_quadro_esquadrias(
+        dados["esquadrias"], "Janela", agrupar_iguais=agrupar_quadro, incluir_obs=incluir_obs_quadro
+    )
+
+    cp_prev, cj_prev = st.columns(2)
+    with cp_prev:
+        st.markdown(f"**🚪 Prévia — Quadro de Portas ({tot_p} un.)**")
+        st.dataframe(pd.DataFrame(rows_p, columns=cols_p), use_container_width=True, hide_index=True)
+    with cj_prev:
+        st.markdown(f"**🪟 Prévia — Quadro de Janelas ({tot_j} un.)**")
+        st.dataframe(pd.DataFrame(rows_j, columns=cols_j), use_container_width=True, hide_index=True)
+
+    b_dl1, b_dl2, b_dl3 = st.columns(3)
+    if tot_p > 0:
+        dxf_q_portas = mvc.exportar_quadro_esquadrias_dxf(
+            dados["esquadrias"],
+            tipo_quadro="Porta",
+            agrupar_iguais=agrupar_quadro,
+            incluir_obs=incluir_obs_quadro,
+            escala_tabela=escala_quadro,
+            incluir_fundo=incluir_fundo_quadro,
+        )
+        b_dl1.download_button(
+            f"⬇️ Baixar Tabela de Portas (.DXF)",
+            data=dxf_q_portas,
+            file_name="QUADRO_DE_PORTAS.dxf",
+            mime="application/dxf",
+            type="primary",
+            use_container_width=True,
+        )
+    else:
+        b_dl1.button("⬇️ Baixar Tabela de Portas (.DXF)", disabled=True, use_container_width=True)
+
+    if tot_j > 0:
+        dxf_q_janelas = mvc.exportar_quadro_esquadrias_dxf(
+            dados["esquadrias"],
+            tipo_quadro="Janela",
+            agrupar_iguais=agrupar_quadro,
+            incluir_obs=incluir_obs_quadro,
+            escala_tabela=escala_quadro,
+            incluir_fundo=incluir_fundo_quadro,
+        )
+        b_dl2.download_button(
+            f"⬇️ Baixar Tabela de Janelas (.DXF)",
+            data=dxf_q_janelas,
+            file_name="QUADRO_DE_JANELAS.dxf",
+            mime="application/dxf",
+            type="primary",
+            use_container_width=True,
+        )
+    else:
+        b_dl2.button("⬇️ Baixar Tabela de Janelas (.DXF)", disabled=True, use_container_width=True)
+
+    if (tot_p + tot_j) > 0:
+        dxf_q_ambos = mvc.exportar_quadro_esquadrias_dxf(
+            dados["esquadrias"],
+            tipo_quadro="ambos",
+            agrupar_iguais=agrupar_quadro,
+            incluir_obs=incluir_obs_quadro,
+            escala_tabela=escala_quadro,
+            incluir_fundo=incluir_fundo_quadro,
+        )
+        b_dl3.download_button(
+            "⬇️ Baixar Portas + Janelas (1 DXF)",
+            data=dxf_q_ambos,
+            file_name="QUADRO_DE_ESQUADRIAS_COMPLETO.dxf",
+            mime="application/dxf",
+            use_container_width=True,
+        )
+    else:
+        b_dl3.button("⬇️ Baixar Portas + Janelas (1 DXF)", disabled=True, use_container_width=True)
 
 # ==============================================================================
 # ABA 3: AMBIENTES (COM OPÇÃO DE TER/NÃO TER FORRO DE GESSO), ELÉTRICA, VIGAS E TELHADO
