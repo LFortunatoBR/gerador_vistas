@@ -1,0 +1,586 @@
+import hashlib
+import json
+import pandas as pd
+import streamlit as st
+
+import motor_3d_ifc as m3d
+import motor_db_neon as db
+import motor_dxf as mdxf
+import motor_vistas_cortes as mvc
+
+st.set_page_config(
+    page_title="Gerador BIM 3D, Vistas, Cortes & Fachadas (DXF/IFC)",
+    page_icon="🏛️",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
+# Inicialização de Estado
+if "dxf_bytes" not in st.session_state:
+    st.session_state.dxf_bytes = None
+if "dxf_hash" not in st.session_state:
+    st.session_state.dxf_hash = ""
+if "inspecao" not in st.session_state:
+    st.session_state.inspecao = None
+if "dados_planta" not in st.session_state:
+    st.session_state.dados_planta = None
+if "cortes_personalizados" not in st.session_state:
+    st.session_state.cortes_personalizados = []
+if "cfg_global" not in st.session_state:
+    st.session_state.cfg_global = {
+        "nivel_piso_base": 0.00,
+        "espessura_laje_piso": 0.12,
+        "nivel_laje_sup": 2.90,
+        "espessura_laje_sup": 0.12,
+        "telhado": {
+            "tipo_geometria": "2 Águas (Cumeeira X)",
+            "tipo_telha": "Telha Colonial",
+            "modo_altura": "Por Inclinação (%)",
+            "inclinacao_pct": 32.0,
+            "altura_cumeeira": 1.30,
+            "beiral": 0.60,
+        },
+        "simbolo_vista": {
+            "prefixo": "VISTA",
+            "numero_inicial": 1,
+            "sequencial_global": False,
+        },
+        "layers_saida": {k: v[0] for k, v in mvc.LAYERS_PADRAO_SAIDA.items()},
+    }
+
+
+def _carregar_bytes_dxf(conteudo: bytes):
+    h = hashlib.md5(conteudo).hexdigest()[:10]
+    if h != st.session_state.dxf_hash:
+        st.session_state.dxf_bytes = conteudo
+        st.session_state.dxf_hash = h
+        st.session_state.inspecao = mdxf.inspecionar_dxf(conteudo)
+        st.session_state.dados_planta = None
+
+
+# ==============================================================================
+# SIDEBAR: PROJETO (NEON / JSON), UPLOAD DXF E MAPEAMENTO DE LAYERS
+# ==============================================================================
+with st.sidebar:
+    st.title("🏛️ Gerador BIM & Vistas")
+
+    # Bloco 1: Banco Neon PostgreSQL ou JSON
+    with st.expander("💾 Projeto (Neon DB / Arquivo Local)", expanded=False):
+        neon_ok = db.db_disponivel()
+        if neon_ok:
+            st.success("Neon PostgreSQL conectado.")
+            nome_proj = st.text_input("Nome do Projeto no Neon", value="Residencial_Executivo")
+            c_s1, c_s2 = st.columns(2)
+            if c_s1.button("Salvar no Neon", use_container_width=True, disabled=st.session_state.dados_planta is None):
+                payload = {
+                    "dados_planta": st.session_state.dados_planta,
+                    "cfg_global": st.session_state.cfg_global,
+                    "cortes_personalizados": st.session_state.cortes_personalizados,
+                }
+                ok, msg = db.salvar_projeto_neon(nome_proj, payload)
+                st.toast(msg)
+                if ok:
+                    st.success(msg)
+                else:
+                    st.error(msg)
+
+            projs = db.listar_projetos_neon()
+            if projs:
+                escolhido = st.selectbox("Projetos salvos", [p["nome"] for p in projs])
+                if c_s2.button("Carregar Neon", use_container_width=True):
+                    carregado = db.carregar_projeto_neon(escolhido)
+                    if carregado:
+                        st.session_state.dados_planta = carregado.get("dados_planta")
+                        st.session_state.cfg_global = carregado.get("cfg_global", st.session_state.cfg_global)
+                        st.session_state.cortes_personalizados = carregado.get("cortes_personalizados", [])
+                        st.success(f"Projeto '{escolhido}' carregado!")
+                        st.rerun()
+        else:
+            st.info("Configure `DATABASE_URL` nos Secrets para ativar o Neon PostgreSQL.")
+
+        # Backup/Restore JSON local sempre disponível
+        if st.session_state.dados_planta:
+            json_bytes = json.dumps(
+                {
+                    "dados_planta": st.session_state.dados_planta,
+                    "cfg_global": st.session_state.cfg_global,
+                    "cortes_personalizados": st.session_state.cortes_personalizados,
+                },
+                ensure_ascii=False,
+                indent=2,
+            ).encode("utf-8")
+            st.download_button(
+                "⬇️ Salvar Projeto (.bim.json)",
+                data=json_bytes,
+                file_name="projeto_vistas.bim.json",
+                mime="application/json",
+                use_container_width=True,
+            )
+        up_json = st.file_uploader("Abrir Projeto (.bim.json)", type=["json"], key="up_json_proj")
+        if up_json and st.button("Carregar JSON", use_container_width=True):
+            pacote = json.loads(up_json.read().decode("utf-8"))
+            st.session_state.dados_planta = pacote["dados_planta"]
+            st.session_state.cfg_global = pacote["cfg_global"]
+            st.session_state.cortes_personalizados = pacote.get("cortes_personalizados", [])
+            st.rerun()
+
+    st.divider()
+
+    # Bloco 2: Upload DXF ou Exemplo
+    st.subheader("📐 Planta Baixa AutoCAD (.DXF)")
+    up_dxf = st.file_uploader("Upload do arquivo .dxf", type=["dxf"])
+    if up_dxf is not None:
+        _carregar_bytes_dxf(up_dxf.read())
+
+    if st.button("⚡ Carregar Planta Exemplo (Teste Rápido)", use_container_width=True):
+        _carregar_bytes_dxf(mdxf.gerar_dxf_exemplo())
+        insp = st.session_state.inspecao
+        st.session_state.dados_planta = mdxf.processar_planta_dxf(
+            st.session_state.dxf_bytes,
+            insp["sugestoes"],
+            escala=1.0,
+        )
+        st.rerun()
+
+    if st.session_state.inspecao:
+        insp = st.session_state.inspecao
+        layers_disp = insp["layers"]
+        sug = insp["sugestoes"]
+
+        st.caption(f"DXF em memória (`{st.session_state.dxf_hash}`) • {len(layers_disp)} layers detectadas")
+        unidade = st.selectbox("Unidade do desenho DXF", ["Metros (1.0)", "Centímetros (0.01)", "Milímetros (0.001)"])
+        escala = 1.0 if "Metros" in unidade else (0.01 if "Centímetros" in unidade else 0.001)
+
+        st.markdown("**Mapeamento de Layers de Entrada:**")
+        l_paredes = st.multiselect("Paredes", layers_disp, default=sug["paredes"] or layers_disp[:1])
+        l_portas = st.multiselect("Portas", layers_disp, default=sug["portas"])
+        l_janelas = st.multiselect("Janelas", layers_disp, default=sug["janelas"])
+        l_pilares = st.multiselect("Pilares (Opcional)", layers_disp, default=sug["pilares"])
+        l_vigas = st.multiselect("Vigas (Opcional)", layers_disp, default=sug["vigas"])
+        l_eletrica = st.multiselect("Blocos Elétricos (4x2/4x4)", layers_disp, default=sug["eletrica"])
+        l_textos = st.multiselect("Textos de Ambientes", layers_disp, default=sug["textos"])
+
+        esp_pad = st.number_input("Espessura padrão parede simples (m)", 0.08, 0.40, 0.15, 0.01)
+
+        if st.button("🔄 Processar / Re-ler DXF", type="primary", use_container_width=True):
+            mapa = {
+                "paredes": l_paredes,
+                "portas": l_portas,
+                "janelas": l_janelas,
+                "pilares": l_pilares,
+                "vigas": l_vigas,
+                "eletrica": l_eletrica,
+                "textos": l_textos,
+            }
+            st.session_state.dados_planta = mdxf.processar_planta_dxf(
+                st.session_state.dxf_bytes,
+                mapa,
+                escala=escala,
+                espessura_parede_padrao=esp_pad,
+            )
+            st.success("Planta processada com sucesso!")
+            st.rerun()
+
+
+# ==============================================================================
+# ÁREA PRINCIPAL
+# ==============================================================================
+if st.session_state.dados_planta is None:
+    st.info("👈 Faça upload do seu arquivo **.DXF** na barra lateral (ou clique em **Carregar Planta Exemplo**) e clique em **Processar / Re-ler DXF** para gerar a maquete 3D e as vistas executivas.")
+    st.stop()
+
+dados = st.session_state.dados_planta
+cfg = st.session_state.cfg_global
+
+# Métricas Rápidas
+m1, m2, m3, m4, m5, m6 = st.columns(6)
+m1.metric("Paredes (eixos)", len(dados["paredes"]))
+m2.metric("Ambientes", len(dados["ambientes"]))
+m3.metric("Esquadrias", len(dados["esquadrias"]))
+m4.metric("Pilares", len(dados["pilares"]))
+m5.metric("Vigas", len(dados["vigas"]))
+m6.metric("Pontos Elétricos", len(dados["eletrica"]))
+
+aba_3d, aba_param, aba_cortes, aba_export = st.tabs(
+    [
+        "🧊 Maquete 3D (Raio-X BIM)",
+        "⚙️ Ambientes, Elétrica, Estrutura & Telhado",
+        "✂️ Cortes, Vistas Internas & Fachadas",
+        "📦 Exportar Lote DXF & Maquete 3D / IFC",
+    ]
+)
+
+# Constrói modelo 3D atualizado
+modelo_3d = m3d.construir_modelo_3d(dados, cfg)
+telhado_info = modelo_3d["telhado_info"]
+
+# ==============================================================================
+# ABA 2: PARÂMETROS ARQUITETÔNICOS, AMBIENTES, ELÉTRICA, ESTRUTURA E TELHADO
+# ==============================================================================
+with aba_param:
+    st.subheader("1. Lajes e Níveis Estruturais")
+    c1, c2, c3, c4 = st.columns(4)
+    cfg["nivel_piso_base"] = c1.number_input("Nível Piso Base (m)", -5.0, 20.0, float(cfg["nivel_piso_base"]), 0.05)
+    cfg["espessura_laje_piso"] = c2.number_input("Espessura Laje Piso (m)", 0.05, 0.50, float(cfg["espessura_laje_piso"]), 0.01)
+    cfg["nivel_laje_sup"] = c3.number_input("Nível Fundo Laje Superior (m)", 2.0, 10.0, float(cfg["nivel_laje_sup"]), 0.05)
+    cfg["espessura_laje_sup"] = c4.number_input("Espessura Laje Superior (m)", 0.05, 0.50, float(cfg["espessura_laje_sup"]), 0.01)
+
+    st.divider()
+    st.subheader("2. Ambientes Reconhecidos (Gesso 1,5 cm, Peitoris, Portas, Pisos e Soleiras)")
+    df_amb = pd.DataFrame(
+        [
+            {
+                "nome": a["nome"],
+                "area": a["area"],
+                "nivel_piso": a["nivel_piso"],
+                "altura_gesso": a["altura_gesso"],
+                "espessura_gesso": a["espessura_gesso"],
+                "peitoril_janela": a["peitoril_janela"],
+                "altura_janela": a["altura_janela"],
+                "altura_porta": a["altura_porta"],
+                "altura_soleira": a["altura_soleira"],
+            }
+            for a in dados["ambientes"]
+        ]
+    )
+    ed_amb = st.data_editor(
+        df_amb,
+        use_container_width=True,
+        hide_index=True,
+        key="ed_ambientes",
+        column_config={
+            "nome": st.column_config.TextColumn("Ambiente"),
+            "area": st.column_config.NumberColumn("Área (m²)", disabled=True, format="%.2f"),
+            "nivel_piso": st.column_config.NumberColumn("Nível Piso (m)", step=0.01, format="%.2f"),
+            "altura_gesso": st.column_config.NumberColumn("Alt. Gesso (m)", step=0.05, format="%.2f"),
+            "espessura_gesso": st.column_config.NumberColumn("Esp. Gesso (m)", step=0.005, format="%.3f"),
+            "peitoril_janela": st.column_config.NumberColumn("Peitoril Jan. (m)", step=0.05, format="%.2f"),
+            "altura_janela": st.column_config.NumberColumn("Alt. Janela (m)", step=0.05, format="%.2f"),
+            "altura_porta": st.column_config.NumberColumn("Alt. Porta (m)", step=0.05, format="%.2f"),
+            "altura_soleira": st.column_config.NumberColumn("Soleira (m)", step=0.005, format="%.3f"),
+        },
+    )
+    if st.button("Aplicar alterações dos Ambientes às Esquadrias"):
+        mapa_amb_novo = {}
+        for i, row in ed_amb.iterrows():
+            for col in ["nome", "nivel_piso", "altura_gesso", "espessura_gesso", "peitoril_janela", "altura_janela", "altura_porta", "altura_soleira"]:
+                dados["ambientes"][i][col] = row[col]
+            mapa_amb_novo[row["nome"]] = dados["ambientes"][i]
+        for esq in dados["esquadrias"]:
+            if esq["ambiente"] in mapa_amb_novo:
+                a = mapa_amb_novo[esq["ambiente"]]
+                if esq["tipo"] == "janela":
+                    esq["peitoril"] = float(a["peitoril_janela"])
+                    esq["altura"] = float(a["altura_janela"])
+                else:
+                    esq["altura"] = float(a["altura_porta"])
+                    esq["soleira"] = float(a["altura_soleira"])
+        st.success("Parâmetros aplicados à maquete 3D e às vistas!")
+        st.rerun()
+
+    st.divider()
+    st.subheader("3. Pontos Elétricos nas Vistas (Caixas 4x2 e 4x4)")
+    if dados["eletrica"]:
+        df_el = pd.DataFrame(dados["eletrica"])
+        ed_el = st.data_editor(
+            df_el[["id", "bloco_dxf", "ambiente", "caixa", "funcao", "altura_m"]],
+            use_container_width=True,
+            hide_index=True,
+            key="ed_eletrica",
+            column_config={
+                "id": st.column_config.TextColumn("ID", disabled=True),
+                "bloco_dxf": st.column_config.TextColumn("Bloco DXF", disabled=True),
+                "ambiente": st.column_config.TextColumn("Ambiente"),
+                "caixa": st.column_config.SelectboxColumn("Caixa", options=["4x2", "4x4"]),
+                "funcao": st.column_config.SelectboxColumn(
+                    "Função / Módulos",
+                    options=[
+                        "Tomada Simples",
+                        "Tomada Dupla",
+                        "Tomada Tripla",
+                        "Interruptor Simples",
+                        "Interruptor Duplo",
+                        "Interruptor + Tomada",
+                        "Interruptor Duplo + Tomada",
+                    ],
+                ),
+                "altura_m": st.column_config.NumberColumn("Altura do Piso (m)", min_value=0.10, max_value=2.80, step=0.05, format="%.2f"),
+            },
+        )
+        for i, row in ed_el.iterrows():
+            dados["eletrica"][i]["ambiente"] = row["ambiente"]
+            dados["eletrica"][i]["caixa"] = row["caixa"]
+            dados["eletrica"][i]["funcao"] = row["funcao"]
+            dados["eletrica"][i]["altura_m"] = float(row["altura_m"])
+    else:
+        st.caption("Nenhum bloco elétrico detectado nas layers selecionadas.")
+
+    st.divider()
+    col_vig, col_tel = st.columns(2)
+
+    with col_vig:
+        st.subheader("4. Vigas Estruturais")
+        if dados["vigas"]:
+            df_v = pd.DataFrame(dados["vigas"])
+            ed_v = st.data_editor(
+                df_v[["id", "largura", "altura", "altura_fundo_piso"]],
+                use_container_width=True,
+                hide_index=True,
+                key="ed_vigas",
+                column_config={
+                    "id": st.column_config.TextColumn("Viga", disabled=True),
+                    "largura": st.column_config.NumberColumn("Largura (m)", step=0.01, format="%.2f"),
+                    "altura": st.column_config.NumberColumn("Altura (m)", step=0.05, format="%.2f"),
+                    "altura_fundo_piso": st.column_config.NumberColumn("Fundo frente ao Piso (m)", step=0.05, format="%.2f"),
+                },
+            )
+            for i, row in ed_v.iterrows():
+                dados["vigas"][i]["largura"] = float(row["largura"])
+                dados["vigas"][i]["altura"] = float(row["altura"])
+                dados["vigas"][i]["altura_fundo_piso"] = float(row["altura_fundo_piso"])
+        else:
+            st.caption("Nenhuma viga detectada (você pode mapear a layer de vigas no menu lateral).")
+
+    with col_tel:
+        st.subheader("5. Configuração do Telhado")
+        tcfg = cfg["telhado"]
+        tcfg["tipo_geometria"] = st.selectbox(
+            "Geometria do Telhado",
+            ["Sem Telhado", "1 Água", "2 Águas (Cumeeira X)", "2 Águas (Cumeeira Y)", "4 Águas"],
+            index=["Sem Telhado", "1 Água", "2 Águas (Cumeeira X)", "2 Águas (Cumeeira Y)", "4 Águas"].index(tcfg["tipo_geometria"]),
+        )
+        tcfg["tipo_telha"] = st.selectbox(
+            "Tipo de Telha",
+            ["Telha Colonial", "Telha Metálica Trapezoidal", "Telha Sanduíche"],
+            index=["Telha Colonial", "Telha Metálica Trapezoidal", "Telha Sanduíche"].index(tcfg["tipo_telha"]),
+        )
+        tcfg["modo_altura"] = st.radio("Definir Cumeeira por:", ["Por Inclinação (%)", "Por Altura Fixa (m)"], horizontal=True)
+        ct1, ct2 = st.columns(2)
+        if tcfg["modo_altura"] == "Por Inclinação (%)":
+            tcfg["inclinacao_pct"] = ct1.number_input("Inclinação (%)", 3.0, 60.0, float(tcfg["inclinacao_pct"]), 1.0)
+        else:
+            tcfg["altura_cumeeira"] = ct1.number_input("Altura da Cumeeira (m)", 0.20, 5.00, float(tcfg["altura_cumeeira"]), 0.10)
+        tcfg["beiral"] = ct2.number_input("Beiral (m)", 0.0, 2.0, float(tcfg["beiral"]), 0.10)
+        st.caption(f"Cota resultante da cumeeira: **+{telhado_info['z_cumeeira']:.2f} m** (altura livre do telhado: {telhado_info.get('h_cumeeira', 0):.2f} m)")
+
+
+# ==============================================================================
+# ABA 3: TRAÇAR CORTE / VISTA INTERATIVO (HORIZONTAL/VERTICAL) E SÍMBOLO EXECUTIVO
+# ==============================================================================
+with aba_cortes:
+    bminx, bminy, bmaxx, bmaxy = dados["bounds_gerais"]
+
+    col_ctrl, col_planta = st.columns([1.05, 1.35])
+    with col_ctrl:
+        st.subheader("🎯 Controle da Linha de Corte / Vista")
+        modo_selecao = st.radio(
+            "Escopo da Vista/Corte:",
+            ["Corte Horizontal / Vertical (Maquete Inteira)", "Vistas Internas por Ambiente", "Fachadas Externas"],
+        )
+
+        # Opções do Símbolo de Vista (padrão executivo)
+        with st.expander("🧭 Símbolo de Indicação de Vista (VISTA 1..4)", expanded=False):
+            sv = cfg["simbolo_vista"]
+            sv["prefixo"] = st.text_input("Nome / Prefixo", value=sv["prefixo"])
+            sv["numero_inicial"] = st.number_input("Número Inicial da Ordem", 1, 99, int(sv["numero_inicial"]), 1)
+            sv["sequencial_global"] = st.checkbox("Numeração contínua entre ambientes (1..4, 5..8...)", value=sv["sequencial_global"])
+
+        plano_ativo = None
+
+        if modo_selecao == "Corte Horizontal / Vertical (Maquete Inteira)":
+            orientacao = st.radio("Orientação da Linha:", ["Horizontal (Eixo X)", "Vertical (Eixo Y)"], horizontal=True)
+            nome_corte = st.text_input("Identificação do Corte", value="CORTE AA")
+
+            if orientacao == "Horizontal (Eixo X)":
+                pos_y = st.slider("Posição Y da Linha de Corte (m)", float(bminy), float(bmaxy), float(0.5 * (bminy + bmaxy)), 0.05)
+                sentido = st.radio("Olhando para:", ["Cima (Norte +Y)", "Baixo (Sul -Y)"], horizontal=True)
+                ny = 1.0 if "Cima" in sentido else -1.0
+                prof = st.slider("Profundidade da Vista (m)", 0.5, float(max(bmaxy - bminy, 4.0) + 2.0), float(bmaxy - bminy), 0.25)
+                plano_ativo = {
+                    "nome": nome_corte,
+                    "tipo": "corte",
+                    "x1": bminx - 0.6,
+                    "y1": pos_y,
+                    "x2": bmaxx + 0.6,
+                    "y2": pos_y,
+                    "nx": 0.0,
+                    "ny": ny,
+                    "profundidade": prof,
+                }
+            else:
+                pos_x = st.slider("Posição X da Linha de Corte (m)", float(bminx), float(bmaxx), float(0.5 * (bminx + bmaxx)), 0.05)
+                sentido = st.radio("Olhando para:", ["Direita (Leste +X)", "Esquerda (Oeste -X)"], horizontal=True)
+                nx = 1.0 if "Direita" in sentido else -1.0
+                prof = st.slider("Profundidade da Vista (m)", 0.5, float(max(bmaxx - bminx, 4.0) + 2.0), float(bmaxx - bminx), 0.25)
+                plano_ativo = {
+                    "nome": nome_corte,
+                    "tipo": "corte",
+                    "x1": pos_x,
+                    "y1": bminy - 0.6,
+                    "x2": pos_x,
+                    "y2": bmaxy + 0.6,
+                    "nx": nx,
+                    "ny": 0.0,
+                    "profundidade": prof,
+                }
+
+            if st.button("➕ Adicionar este Corte à Lista de Exportação em Lote", use_container_width=True):
+                st.session_state.cortes_personalizados.append(plano_ativo.copy())
+                st.success(f"'{plano_ativo['nome']}' salvo para o lote DXF!")
+
+        elif modo_selecao == "Vistas Internas por Ambiente":
+            planos_amb = mvc.gerar_planos_ambientes_lote(
+                dados,
+                prefixo=cfg["simbolo_vista"]["prefixo"],
+                num_inicial=cfg["simbolo_vista"]["numero_inicial"],
+                sequencial_global=cfg["simbolo_vista"]["sequencial_global"],
+            )
+            nomes_amb = [a["nome"] for a in dados["ambientes"]]
+            amb_sel = st.selectbox("Selecione o Ambiente", nomes_amb)
+            planos_do_amb = [p for p in planos_amb if p["ambiente_alvo"] == amb_sel]
+            vista_sel = st.selectbox("Direção da Vista (conforme símbolo verde)", [p["nome"] for p in planos_do_amb])
+            plano_ativo = next(p for p in planos_do_amb if p["nome"] == vista_sel)
+
+        else:
+            fachadas = mvc.gerar_planos_fachadas(dados)
+            fach_sel = st.selectbox("Selecione a Fachada", [f["nome"] for f in fachadas])
+            plano_ativo = next(f for f in fachadas if f["nome"] == fach_sel)
+
+        if st.session_state.cortes_personalizados:
+            st.caption(f"Cortes salvos para o lote: {', '.join(c['nome'] for c in st.session_state.cortes_personalizados)}")
+            if st.button("Limpar cortes salvos"):
+                st.session_state.cortes_personalizados = []
+                st.rerun()
+
+    with col_planta:
+        fig_2d = mvc.criar_figura_planta_2d_plotly(
+            dados,
+            plano_ativo=plano_ativo,
+            prefixo_vista=cfg["simbolo_vista"]["prefixo"],
+            num_inicial=cfg["simbolo_vista"]["numero_inicial"],
+            sequencial_global=cfg["simbolo_vista"]["sequencial_global"],
+        )
+        st.plotly_chart(fig_2d, use_container_width=True)
+
+    st.divider()
+    # Pré-visualização imediata da elevação/corte gerado
+    vista_atual = mvc.gerar_vista_ou_corte(dados, cfg, telhado_info, plano_ativo)
+    c_v1, c_v2 = st.columns([3, 1])
+    fundo_esc = c_v1.toggle("Fundo CAD Escuro", value=True)
+    dxf_indiv = mvc.exportar_vistas_dxf([vista_atual], cfg["layers_saida"], incluir_planta_chave=False)
+    c_v2.download_button(
+        f"⬇️ Baixar DXF ({vista_atual['nome']})",
+        data=dxf_indiv,
+        file_name=f"{vista_atual['nome'].replace(' ', '_').replace('/', '-')}.dxf",
+        mime="application/dxf",
+        use_container_width=True,
+    )
+    st.plotly_chart(mvc.criar_figura_vista_2d_plotly(vista_atual, fundo_escuro=fundo_esc), use_container_width=True)
+
+
+# ==============================================================================
+# ABA 1: MAQUETE 3D INTERATIVA (COM PLANO DE CORTE ATIVO)
+# ==============================================================================
+with aba_3d:
+    st.caption("Arraste para orbitar • Scroll para zoom • Clique na legenda à direita para ocultar/exibir camadas 3D.")
+    fig_3d = m3d.criar_figura_3d_plotly(modelo_3d, plano_corte=plano_ativo)
+    st.plotly_chart(fig_3d, use_container_width=True)
+
+
+# ==============================================================================
+# ABA 4: EXPORTAÇÃO EM LOTE (DXF ORDENADO + LAYERS) E MAQUETE 3D (DXF & IFC4)
+# ==============================================================================
+with aba_export:
+    col_lote, col_3d_exp = st.columns([1.3, 1.0])
+
+    with col_lote:
+        st.subheader("📑 Exportação em Lote de Vistas, Cortes e Fachadas (.DXF)")
+        st.markdown("**Configuração das Layers de Saída no DXF:**")
+
+        ls = cfg["layers_saida"]
+        cl1, cl2 = st.columns(2)
+        ls["paredes_corte"] = cl1.text_input("Layer Paredes em Corte", ls["paredes_corte"])
+        ls["paredes_vista"] = cl2.text_input("Layer Paredes em Vista", ls["paredes_vista"])
+        ls["esquadrias_corte"] = cl1.text_input("Layer Esquadrias em Corte", ls["esquadrias_corte"])
+        ls["esquadrias_vista"] = cl2.text_input("Layer Esquadrias em Vista", ls["esquadrias_vista"])
+        ls["gesso_corte"] = cl1.text_input("Layer Gesso em Corte (1,5cm)", ls["gesso_corte"])
+        ls["pilares_corte"] = cl2.text_input("Layer Pilares em Corte", ls["pilares_corte"])
+        ls["vigas_corte"] = cl1.text_input("Layer Vigas em Corte", ls["vigas_corte"])
+        ls["lajes_corte"] = cl2.text_input("Layer Lajes / Piso em Corte", ls["lajes_corte"])
+        ls["telhado"] = cl1.text_input("Layer Telhado", ls["telhado"])
+        ls["eletrica"] = cl2.text_input("Layer Caixas Elétricas (4x2/4x4)", ls["eletrica"])
+        ls["simbolos"] = cl1.text_input("Layer Símbolos de Vista", ls["simbolos"])
+        ls["textos"] = cl2.text_input("Layer Títulos e Cotas", ls["textos"])
+
+        st.markdown("**Itens a incluir no arquivo DXF em lote:**")
+        inc_ambs = st.checkbox("Todas as 4 Vistas Internas de cada Ambiente", value=True)
+        inc_fach = st.checkbox("Todas as 4 Fachadas Externas (Norte, Sul, Leste, Oeste)", value=True)
+        inc_cortes = st.checkbox(f"Cortes Personalizados Salvos ({len(st.session_state.cortes_personalizados)})", value=True)
+        inc_planta_chave = st.checkbox("Incluir Planta-Chave com Símbolos VISTA 1..4", value=True)
+        col_grade = st.slider("Número de colunas na grade do DXF", 1, 6, 4)
+
+        if st.button("🚀 Gerar Arquivo DXF Completo em Lote", type="primary", use_container_width=True):
+            planos_lote = []
+            if inc_ambs:
+                planos_lote.extend(
+                    mvc.gerar_planos_ambientes_lote(
+                        dados,
+                        prefixo=cfg["simbolo_vista"]["prefixo"],
+                        num_inicial=cfg["simbolo_vista"]["numero_inicial"],
+                        sequencial_global=cfg["simbolo_vista"]["sequencial_global"],
+                    )
+                )
+            if inc_fach:
+                planos_lote.extend(mvc.gerar_planos_fachadas(dados))
+            if inc_cortes:
+                planos_lote.extend(st.session_state.cortes_personalizados)
+
+            if not planos_lote:
+                st.warning("Selecione ao menos um grupo de vistas/cortes.")
+            else:
+                vistas_geradas = [mvc.gerar_vista_ou_corte(dados, cfg, telhado_info, p) for p in planos_lote]
+                bytes_lote = mvc.exportar_vistas_dxf(
+                    vistas_geradas,
+                    ls,
+                    dados_planta=dados,
+                    incluir_planta_chave=inc_planta_chave,
+                    prefixo_vista=cfg["simbolo_vista"]["prefixo"],
+                    num_inicial=cfg["simbolo_vista"]["numero_inicial"],
+                    sequencial_global=cfg["simbolo_vista"]["sequencial_global"],
+                    colunas_grade=col_grade,
+                )
+                st.success(f"{len(vistas_geradas)} pranchas/vistas organizadas em grade com sucesso!")
+                st.download_button(
+                    "⬇️ Baixar Lote Completo (.DXF)",
+                    data=bytes_lote,
+                    file_name="executivo_vistas_cortes_fachadas.dxf",
+                    mime="application/dxf",
+                    use_container_width=True,
+                )
+
+    with col_3d_exp:
+        st.subheader("🧊 Exportar Maquete 3D (Vértices Mínimos)")
+        st.markdown(
+            """
+            * **DXF 3D (`3DFACE` Quadrilátero):** Paredes recortadas exatamente nos vãos das esquadrias com mínimo de vértices (sem triangulação excessiva), ideal para **SketchUp**, **AutoCAD** e **Ingetrazo**.
+            * **IFC4 Paramétrico (`IfcWall` + `IfcOpeningElement`):** Paredes inteiras com subtração booleana nativa das portas e janelas, abrindo limpo no **Blender (Bonsai)**, **SketchUp** e demais softwares BIM.
+            """
+        )
+
+        dxf_3d_bytes = m3d.exportar_maquete_3d_dxf(modelo_3d)
+        st.download_button(
+            "⬇️ Baixar Maquete 3D (.DXF)",
+            data=dxf_3d_bytes,
+            file_name="maquete_3d_vertices_minimos.dxf",
+            mime="application/dxf",
+            use_container_width=True,
+        )
+
+        ifc_bytes = m3d.exportar_maquete_ifc4(dados, cfg, modelo_3d)
+        st.download_button(
+            "⬇️ Baixar Maquete BIM (.IFC4)",
+            data=ifc_bytes,
+            file_name="maquete_3d_arquitetura.ifc",
+            mime="application/octet-stream",
+            use_container_width=True,
+        )
