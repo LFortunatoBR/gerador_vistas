@@ -3,6 +3,7 @@ import hashlib
 import json
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 import motor_3d_ifc as m3d
 import motor_db_neon as db
@@ -32,6 +33,8 @@ if "versao_editor_amb" not in st.session_state:
     st.session_state.versao_editor_amb = 0
 if "historico_ambientes" not in st.session_state:
     st.session_state.historico_ambientes = []
+if "ultimo_cmd_3d_proc" not in st.session_state:
+    st.session_state.ultimo_cmd_3d_proc = ""
 if "cfg_global" not in st.session_state:
     st.session_state.cfg_global = {}
 
@@ -88,6 +91,114 @@ def _salvar_snapshot_ambientes(dados_atual: dict):
     hist.append(copy.deepcopy(dados_atual["ambientes"]))
     if len(hist) > 10:
         hist.pop(0)
+
+
+def _renomear_ambiente_em_todo_projeto(dados_atual: dict, nome_antigo: str, nome_novo: str) -> str:
+    """Renomeia o ambiente e propaga o novo nome para todas as esquadrias e pontos elétricos."""
+    novo = (nome_novo or "").strip()[:32]
+    if not novo or not nome_antigo or novo == nome_antigo:
+        return nome_antigo
+
+    nomes_outros = {a["nome"] for a in dados_atual.get("ambientes", []) if a["nome"] != nome_antigo}
+    if novo in nomes_outros:
+        # Evita sobrescrever outro ambiente existente acidentalmente
+        base = novo
+        n = 2
+        while f"{base[:28]} {n}" in nomes_outros:
+            n += 1
+        novo = f"{base[:28]} {n}"
+
+    for a in dados_atual.get("ambientes", []):
+        if a["nome"] == nome_antigo:
+            a["nome"] = novo
+    for e in dados_atual.get("esquadrias", []):
+        if e.get("ambiente") == nome_antigo:
+            e["ambiente"] = novo
+    for el in dados_atual.get("eletrica", []):
+        if el.get("ambiente") == nome_antigo:
+            el["ambiente"] = novo
+    return novo
+
+
+def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
+    """Processa o payload JSON enviado pelo modal flutuante no gráfico 3D."""
+    raw = st.session_state.get("bridge_3d_edit_input", "")
+    if not raw or raw == st.session_state.get("ultimo_cmd_3d_proc", ""):
+        return False
+
+    st.session_state.ultimo_cmd_3d_proc = raw
+    try:
+        cmd = json.loads(raw)
+    except Exception:
+        return False
+
+    acao = cmd.get("action")
+    if acao == "EDIT_ESQ":
+        eid = str(cmd.get("id", ""))
+        esq_alvo = next((e for e in dados_atual.get("esquadrias", []) if e["id"] == eid), None)
+        if not esq_alvo:
+            return False
+
+        tipo_novo = "Porta" if cmd.get("tipo") == "Porta" else "Janela"
+        amb_sel = str(cmd.get("ambiente_sel", "")).strip()
+        novo_nome_amb = str(cmd.get("novo_nome_amb", "")).strip()
+        altura_n = max(0.30, min(4.00, float(cmd.get("altura", esq_alvo["altura"]))))
+        larg_n = max(0.35, min(5.00, float(cmd.get("largura", esq_alvo["largura"]))))
+        peit_sol_n = max(0.0, min(3.00, float(cmd.get("peit_sol", 0.0))))
+        ativa_n = bool(cmd.get("ativa", True))
+        aplicar_amb = bool(cmd.get("aplicar_ambiente", False))
+
+        # Renomeia o ambiente selecionado se o usuário digitou um novo nome
+        amb_final = amb_sel
+        if amb_sel and novo_nome_amb and novo_nome_amb != amb_sel:
+            amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
+
+        esq_alvo["tipo"] = tipo_novo
+        esq_alvo["ambiente"] = amb_final
+        esq_alvo["altura"] = round(altura_n, 3)
+        esq_alvo["largura"] = round(larg_n, 3)
+        esq_alvo["ativa"] = ativa_n
+        if tipo_novo == "Porta":
+            esq_alvo["soleira"] = round(peit_sol_n, 3)
+            esq_alvo["peitoril"] = 0.0
+        else:
+            esq_alvo["peitoril"] = round(peit_sol_n, 3)
+            esq_alvo["soleira"] = 0.0
+
+        # Opcional: aplica a mesma altura e peitoril/soleira a todas as esquadrias do mesmo tipo neste ambiente
+        if aplicar_amb and amb_final:
+            for e in dados_atual.get("esquadrias", []):
+                if e.get("ambiente") == amb_final and e.get("tipo") == tipo_novo:
+                    e["altura"] = round(altura_n, 3)
+                    if tipo_novo == "Porta":
+                        e["soleira"] = round(peit_sol_n, 3)
+                    else:
+                        e["peitoril"] = round(peit_sol_n, 3)
+
+        st.session_state.versao_editor_esq += 1
+        st.session_state.versao_editor_amb += 1
+        st.toast(f"{eid} atualizado ({tipo_novo} • Alt {altura_n:.2f}m • {amb_final or 'Sem ambiente'})!", icon="✅")
+        return True
+
+    if acao == "EDIT_AMB":
+        aid = str(cmd.get("id", ""))
+        amb_alvo = next((a for a in dados_atual.get("ambientes", []) if a["id"] == aid), None)
+        if not amb_alvo:
+            return False
+
+        nome_antigo = amb_alvo["nome"]
+        nome_novo = str(cmd.get("nome", nome_antigo)).strip()
+        if nome_novo and nome_novo != nome_antigo:
+            _renomear_ambiente_em_todo_projeto(dados_atual, nome_antigo, nome_novo)
+
+        amb_alvo["nivel_piso"] = round(float(cmd.get("nivel_piso", amb_alvo["nivel_piso"])), 3)
+        amb_alvo["altura_gesso"] = round(max(1.80, min(6.00, float(cmd.get("altura_gesso", amb_alvo["altura_gesso"])))), 3)
+        st.session_state.versao_editor_amb += 1
+        st.session_state.versao_editor_esq += 1
+        st.toast(f"Ambiente '{amb_alvo['nome']}' atualizado (Piso {amb_alvo['nivel_piso']:+.2f}m | Gesso {amb_alvo['altura_gesso']:.2f}m)!", icon="✅")
+        return True
+
+    return False
 
 
 def _carregar_bytes_dxf(conteudo: bytes):
@@ -258,6 +369,10 @@ cfg = st.session_state.cfg_global
 for e_chk in dados.get("esquadrias", []):
     e_chk.setdefault("ativa", True)
 
+# Aplica imediatamente qualquer edição enviada pelo clique no gráfico 3D
+if _processar_comando_edicao_3d(dados):
+    st.rerun()
+
 esq_ativas = [e for e in dados.get("esquadrias", []) if e.get("ativa", True)]
 m1, m2, m3, m4, m5, m6 = st.columns(6)
 m1.metric("Faces de Paredes", len(dados["paredes"]))
@@ -282,7 +397,7 @@ aba_3d, aba_esq, aba_param, aba_cortes, aba_export = st.tabs(
 # ==============================================================================
 with aba_esq:
     st.subheader("🚪🪟 Ajuste Individual de Portas, Janelas, Peitoris e Vergas")
-    st.caption("Passe o mouse sobre os vãos no 3D ou veja os códigos `P01`, `J01`... na Planta 2D. Ajuste peitoril/altura individualmente ou desmarque **Ativa** para remover qualquer vão indevido.")
+    st.caption("Você pode editar diretamente clicando nas linhas laranjas (Portas) e azuis (Janelas) no gráfico 3D ou usar a tabela completa abaixo.")
 
     pe = cfg["padrao_esquadrias"]
     with st.expander("📐 Padrões Globais (Aplicar em Lote se desejar)", expanded=False):
@@ -415,8 +530,12 @@ with aba_param:
         },
     )
     for i, row in ed_amb.iterrows():
-        for col in ["nome", "nivel_piso", "altura_gesso", "espessura_gesso", "peitoril_janela", "altura_janela", "altura_porta", "altura_soleira"]:
-            dados["ambientes"][i][col] = row[col]
+        nome_ant = dados["ambientes"][i]["nome"]
+        nome_nv = str(row["nome"]).strip()
+        if nome_nv and nome_nv != nome_ant:
+            _renomear_ambiente_em_todo_projeto(dados, nome_ant, nome_nv)
+        for col in ["nivel_piso", "altura_gesso", "espessura_gesso", "peitoril_janela", "altura_janela", "altura_porta", "altura_soleira"]:
+            dados["ambientes"][i][col] = float(row[col])
 
     if st.button("Copiar Peitoris/Alturas dos Ambientes para as Esquadrias daquele Ambiente"):
         mapa_amb = {a["nome"]: a for a in dados["ambientes"]}
@@ -448,7 +567,6 @@ with aba_param:
                 amb_div = next(a for a in dados["ambientes"] if a["nome"] == amb_div_nome)
                 destaques_mapa = [amb_div_nome]
                 ax0, ay0, ax1, ay1 = amb_div["bounds"]
-                dx_a = max(0.20, ax1 - ax0)
                 dy_a = max(0.20, ay1 - ay0)
 
                 modo_linha = st.radio(
@@ -724,12 +842,382 @@ with aba_cortes:
     st.plotly_chart(mvc.criar_figura_vista_2d_plotly(vista_atual, fundo_escuro=fundo_esc), use_container_width=True)
 
 # ==============================================================================
-# ABA 1: MAQUETE 3D RAIO-X BIM
+# ABA 1: MAQUETE 3D RAIO-X BIM COM EDIÇÃO DIRETA POR CLIQUE (MODAL FLUTUANTE)
 # ==============================================================================
 with aba_3d:
-    st.caption("Arraste para orbitar • Scroll para zoom • Passe o mouse nos vãos laranjas (Portas) e azuis (Janelas) para ver o ID (`P01`, `J01`...) e ajustar individualmente na aba **Portas & Janelas**.")
+    st.caption(
+        "Arraste para orbitar • Scroll para zoom • **Clique em qualquer linha azul (Janela), laranja (Porta) ou no marcador do Ambiente** para editar nome do ambiente, altura e peitoril/soleira direto na tela."
+    )
     fig_3d = m3d.criar_figura_3d_plotly(modelo_3d, plano_corte=plano_ativo)
-    st.plotly_chart(fig_3d, use_container_width=True)
+    st.plotly_chart(fig_3d, use_container_width=True, key="grafico_3d_vistas_bim")
+
+    # Ponte invisível JS -> Streamlit (mesma técnica do app_bim_master.py)
+    st.markdown(
+        """
+        <style>
+        div[data-testid="stTextInput"]:has(input[aria-label="BRIDGE_3D_EDIT_INPUT"]) {
+            opacity: 0.01 !important;
+            height: 1px !important;
+            width: 1px !important;
+            overflow: hidden !important;
+            position: fixed !important;
+            bottom: 0px !important;
+            right: 0px !important;
+            pointer-events: none !important;
+            z-index: -10 !important;
+        }
+        </style>
+        """,
+        unsafe_allow_html=True,
+    )
+    st.text_input("BRIDGE_3D_EDIT_INPUT", key="bridge_3d_edit_input", label_visibility="collapsed")
+
+    meta_esq_3d = {
+        e["id"]: {
+            "id": e["id"],
+            "tipo": e["tipo"],
+            "ambiente": e.get("ambiente", ""),
+            "largura": round(float(e["largura"]), 3),
+            "altura": round(float(e["altura"]), 3),
+            "peitoril": round(float(e.get("peitoril", 0.0)), 3),
+            "soleira": round(float(e.get("soleira", 0.0)), 3),
+            "ativa": bool(e.get("ativa", True)),
+            "layer": e.get("layer", ""),
+        }
+        for e in dados.get("esquadrias", [])
+    }
+    meta_amb_3d = {
+        a["id"]: {
+            "id": a["id"],
+            "nome": a["nome"],
+            "area": round(float(a.get("area", 0.0)), 2),
+            "nivel_piso": round(float(a.get("nivel_piso", 0.0)), 3),
+            "altura_gesso": round(float(a.get("altura_gesso", 2.70)), 3),
+        }
+        for a in dados.get("ambientes", [])
+    }
+    lista_nomes_amb = [a["nome"] for a in dados.get("ambientes", [])]
+
+    html_modal_3d = """
+    <script>
+    (function() {
+        const parentWin = window.parent;
+        const parentDoc = parentWin.document;
+
+        parentWin.__gvMetaEsq = __JSON_ESQ__;
+        parentWin.__gvMetaAmb = __JSON_AMB__;
+        parentWin.__gvListaAmbs = __JSON_LISTA_AMBS__;
+
+        function obterPlot3D() {
+            const plots = parentDoc.querySelectorAll('.js-plotly-plot');
+            for (const p of plots) {
+                if (p.querySelector('.gl-container canvas')) return p;
+            }
+            return null;
+        }
+
+        function enviarParaStreamlit(obj) {
+            const inputBridge = parentDoc.querySelector('input[aria-label="BRIDGE_3D_EDIT_INPUT"]');
+            if (!inputBridge) return;
+            obj.ts = Date.now();
+            const payload = JSON.stringify(obj);
+            const setter = Object.getOwnPropertyDescriptor(parentWin.HTMLInputElement.prototype, 'value').set;
+            inputBridge.focus();
+            setter.call(inputBridge, payload);
+            inputBridge.dispatchEvent(new parentWin.Event('input', { bubbles: true }));
+            inputBridge.dispatchEvent(new parentWin.Event('change', { bubbles: true }));
+            inputBridge.dispatchEvent(new parentWin.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+            inputBridge.blur();
+        }
+
+        function escHtml(str) {
+            return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+        }
+
+        let modal = parentDoc.getElementById('gv-modal-edit-3d');
+        if (!modal) {
+            modal = parentDoc.createElement('div');
+            modal.id = 'gv-modal-edit-3d';
+            modal.style.cssText = 'display:none; position:fixed; top:50%; left:50%; transform:translate(-50%, -50%); width:440px; max-width:94vw; background:#0f172a; color:#f8fafc; border:2px solid #38bdf8; border-radius:12px; padding:18px 20px; z-index:999999; box-shadow:0 22px 55px rgba(0,0,0,0.78); font-family:sans-serif; font-size:13px;';
+            parentDoc.body.appendChild(modal);
+        }
+
+        parentWin.__gvFecharModal = function() {
+            modal.style.display = 'none';
+        };
+
+        parentWin.__gvStepInput = function(idInput, delta, minVal) {
+            const el = parentDoc.getElementById(idInput);
+            if (!el) return;
+            let v = parseFloat(String(el.value || '0').replace(',', '.'));
+            if (isNaN(v)) v = 0;
+            v = Math.max(minVal, v + delta);
+            el.value = v.toFixed(2);
+        };
+
+        parentWin.__gvSyncAmbInput = function() {
+            const sel = parentDoc.getElementById('gv-esq-amb-sel');
+            const inp = parentDoc.getElementById('gv-esq-amb-rename');
+            if (sel && inp) inp.value = sel.value;
+        };
+
+        parentWin.__gvSyncTipoLabel = function() {
+            const selTipo = parentDoc.getElementById('gv-esq-tipo');
+            const lbl = parentDoc.getElementById('gv-lbl-peitsol');
+            if (selTipo && lbl) {
+                lbl.textContent = selTipo.value === 'Porta' ? 'Soleira da Porta (m):' : 'Peitoril da Janela (m):';
+            }
+        };
+
+        parentWin.__gvSalvarEsq = function(eid) {
+            const tipo = parentDoc.getElementById('gv-esq-tipo').value;
+            const ambSel = parentDoc.getElementById('gv-esq-amb-sel').value;
+            const novoNomeAmb = parentDoc.getElementById('gv-esq-amb-rename').value;
+            const peitSol = parseFloat(String(parentDoc.getElementById('gv-esq-peitsol').value).replace(',', '.'));
+            const altura = parseFloat(String(parentDoc.getElementById('gv-esq-alt').value).replace(',', '.'));
+            const largura = parseFloat(String(parentDoc.getElementById('gv-esq-larg').value).replace(',', '.'));
+            const ativa = parentDoc.getElementById('gv-esq-ativa').checked;
+            const aplicarAmb = parentDoc.getElementById('gv-esq-all-amb').checked;
+
+            enviarParaStreamlit({
+                action: 'EDIT_ESQ',
+                id: eid,
+                tipo: tipo,
+                ambiente_sel: ambSel,
+                novo_nome_amb: novoNomeAmb,
+                peit_sol: isNaN(peitSol) ? 0.0 : peitSol,
+                altura: isNaN(altura) ? 1.20 : altura,
+                largura: isNaN(largura) ? 0.80 : largura,
+                ativa: ativa,
+                aplicar_ambiente: aplicarAmb
+            });
+            modal.style.display = 'none';
+        };
+
+        parentWin.__gvSalvarAmb = function(aid) {
+            const nome = parentDoc.getElementById('gv-amb-nome').value;
+            const nivelPiso = parseFloat(String(parentDoc.getElementById('gv-amb-piso').value).replace(',', '.'));
+            const altGesso = parseFloat(String(parentDoc.getElementById('gv-amb-gesso').value).replace(',', '.'));
+
+            enviarParaStreamlit({
+                action: 'EDIT_AMB',
+                id: aid,
+                nome: nome,
+                nivel_piso: isNaN(nivelPiso) ? 0.0 : nivelPiso,
+                altura_gesso: isNaN(altGesso) ? 2.70 : altGesso
+            });
+            modal.style.display = 'none';
+        };
+
+        function abrirModalEsq(eid) {
+            const info = parentWin.__gvMetaEsq[eid];
+            if (!info) return;
+            const ehPorta = info.tipo === 'Porta';
+            const valPeitSol = ehPorta ? info.soleira : info.peitoril;
+            const ambs = parentWin.__gvListaAmbs || [];
+            let optsAmb = '<option value="">(Sem ambiente)</option>';
+            for (const a of ambs) {
+                const sel = (a === info.ambiente) ? ' selected' : '';
+                optsAmb += '<option value="' + escHtml(a) + '"' + sel + '>' + escHtml(a) + '</option>';
+            }
+
+            modal.innerHTML = `
+                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:12px;">
+                    <span style="font-size:16px; font-weight:bold; color:${ehPorta ? '#fb923c' : '#38bdf8'};">${ehPorta ? '🚪' : '🪟'} Editar ${escHtml(info.id)} (${escHtml(info.tipo)})</span>
+                    <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px;">
+                    <div>
+                        <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Tipo de Vão:</label>
+                        <select id="gv-esq-tipo" onchange="window.__gvSyncTipoLabel()" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px;">
+                            <option value="Porta"${ehPorta ? ' selected' : ''}>Porta</option>
+                            <option value="Janela"${!ehPorta ? ' selected' : ''}>Janela</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Largura (m):</label>
+                        <input id="gv-esq-larg" type="number" step="0.05" value="${Number(info.largura).toFixed(2)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px; font-weight:bold; text-align:center;" />
+                    </div>
+                </div>
+
+                <div style="background:#1e293b; padding:10px 12px; border-radius:8px; margin-bottom:12px;">
+                    <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Ambiente Associado:</label>
+                    <select id="gv-esq-amb-sel" onchange="window.__gvSyncAmbInput()" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px; margin-bottom:8px;">
+                        ${optsAmb}
+                    </select>
+                    <label style="display:block; font-size:12px; color:#fde047; margin-bottom:4px;">Nome do Ambiente (edite para renomear no projeto):</label>
+                    <input id="gv-esq-amb-rename" type="text" value="${escHtml(info.ambiente)}" placeholder="Ex: Quarto Casal, Banheiro Suíte..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px 10px;" />
+                </div>
+
+                <div style="margin-bottom:10px;">
+                    <label id="gv-lbl-peitsol" style="display:block; font-size:12px; font-weight:bold; color:#e2e8f0; margin-bottom:5px;">${ehPorta ? 'Soleira da Porta (m):' : 'Peitoril da Janela (m):'}</label>
+                    <div style="display:flex; gap:6px;">
+                        <button onclick="window.__gvStepInput('gv-esq-peitsol', -0.05, 0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
+                        <input id="gv-esq-peitsol" type="number" step="0.05" value="${Number(valPeitSol).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
+                        <button onclick="window.__gvStepInput('gv-esq-peitsol', 0.05, 0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                    </div>
+                </div>
+
+                <div style="margin-bottom:12px;">
+                    <label style="display:block; font-size:12px; font-weight:bold; color:#e2e8f0; margin-bottom:5px;">Altura do Vão (m):</label>
+                    <div style="display:flex; gap:6px;">
+                        <button onclick="window.__gvStepInput('gv-esq-alt', -0.05, 0.30)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
+                        <input id="gv-esq-alt" type="number" step="0.05" value="${Number(info.altura).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
+                        <button onclick="window.__gvStepInput('gv-esq-alt', 0.05, 0.30)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                    </div>
+                </div>
+
+                <div style="margin-bottom:14px; display:flex; flex-direction:column; gap:6px; font-size:12px; color:#cbd5e1;">
+                    <label style="cursor:pointer;"><input id="gv-esq-all-amb" type="checkbox" /> Aplicar altura e peitoril/soleira a todas as ${ehPorta ? 'Portas' : 'Janelas'} deste ambiente</label>
+                    <label style="cursor:pointer;"><input id="gv-esq-ativa" type="checkbox" ${info.ativa ? 'checked' : ''} /> Esquadria ativa no 3D e nas vistas (desmarque para remover)</label>
+                </div>
+
+                <div style="display:flex; gap:8px;">
+                    <button onclick="window.__gvSalvarEsq('${escHtml(info.id)}')" style="flex:2; background:#0284c7; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar e Atualizar 3D</button>
+                    <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
+                </div>
+            `;
+            modal.style.display = 'block';
+        }
+
+        function abrirModalAmb(aid) {
+            const info = parentWin.__gvMetaAmb[aid];
+            if (!info) return;
+            modal.innerHTML = `
+                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:12px;">
+                    <span style="font-size:16px; font-weight:bold; color:#38bdf8;">🏷️ Editar Ambiente (${Number(info.area).toFixed(2)} m²)</span>
+                    <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
+                </div>
+
+                <div style="margin-bottom:12px;">
+                    <label style="display:block; font-size:12px; color:#fde047; margin-bottom:4px;">Nome do Ambiente:</label>
+                    <input id="gv-amb-nome" type="text" value="${escHtml(info.nome)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:8px 10px; font-size:14px;" />
+                </div>
+
+                <div style="margin-bottom:10px;">
+                    <label style="display:block; font-size:12px; font-weight:bold; color:#e2e8f0; margin-bottom:5px;">Nível do Piso (m):</label>
+                    <div style="display:flex; gap:6px;">
+                        <button onclick="window.__gvStepInput('gv-amb-piso', -0.01, -2.0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.01</button>
+                        <input id="gv-amb-piso" type="number" step="0.01" value="${Number(info.nivel_piso).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
+                        <button onclick="window.__gvStepInput('gv-amb-piso', 0.01, -2.0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.01</button>
+                    </div>
+                </div>
+
+                <div style="margin-bottom:14px;">
+                    <label style="display:block; font-size:12px; font-weight:bold; color:#e2e8f0; margin-bottom:5px;">Altura do Forro de Gesso (m):</label>
+                    <div style="display:flex; gap:6px;">
+                        <button onclick="window.__gvStepInput('gv-amb-gesso', -0.05, 1.80)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
+                        <input id="gv-amb-gesso" type="number" step="0.05" value="${Number(info.altura_gesso).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
+                        <button onclick="window.__gvStepInput('gv-amb-gesso', 0.05, 1.80)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                    </div>
+                </div>
+
+                <div style="display:flex; gap:8px;">
+                    <button onclick="window.__gvSalvarAmb('${escHtml(info.id)}')" style="flex:2; background:#0284c7; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar Ambiente</button>
+                    <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
+                </div>
+            `;
+            modal.style.display = 'block';
+        }
+
+        function abrirPorCodigo(cod) {
+            if (!cod) return;
+            const s = String(cod);
+            if (s.startsWith('ESQ:')) abrirModalEsq(s.slice(4));
+            else if (s.startsWith('AMB:')) abrirModalAmb(s.slice(4));
+        }
+
+        if (!parentWin.__gvEscListener) {
+            parentWin.__gvEscListener = true;
+            parentWin.addEventListener('keydown', function(e) {
+                if (e.key === 'Escape') {
+                    const m = parentDoc.getElementById('gv-modal-edit-3d');
+                    if (m) m.style.display = 'none';
+                }
+            });
+        }
+
+        function vincularEventos3D() {
+            const plot3d = obterPlot3D();
+            if (!plot3d) {
+                setTimeout(vincularEventos3D, 350);
+                return;
+            }
+            if (plot3d.__gvClickBound) return;
+            plot3d.__gvClickBound = true;
+
+            let ultimoHoverCod = null;
+            let clearTimer = null;
+            let downPos = null;
+            let ultimoCliqueTs = 0;
+
+            function extrairCod(pt) {
+                if (!pt || !pt.customdata) return null;
+                const cd = Array.isArray(pt.customdata) ? String(pt.customdata[0]) : String(pt.customdata);
+                if (cd.startsWith('ESQ:') || cd.startsWith('AMB:')) return cd;
+                return null;
+            }
+
+            if (typeof plot3d.on === 'function') {
+                plot3d.on('plotly_hover', function(data) {
+                    if (data && data.points && data.points.length > 0) {
+                        const cod = extrairCod(data.points[0]);
+                        if (cod) {
+                            if (clearTimer) { clearTimeout(clearTimer); clearTimer = null; }
+                            ultimoHoverCod = cod;
+                        }
+                    }
+                });
+                plot3d.on('plotly_unhover', function() {
+                    if (clearTimer) clearTimeout(clearTimer);
+                    clearTimer = setTimeout(function() { ultimoHoverCod = null; }, 160);
+                });
+                plot3d.on('plotly_click', function(data) {
+                    if (data && data.points && data.points.length > 0) {
+                        const cod = extrairCod(data.points[0]) || ultimoHoverCod;
+                        if (cod && (Date.now() - ultimoCliqueTs > 220)) {
+                            ultimoCliqueTs = Date.now();
+                            abrirPorCodigo(cod);
+                        }
+                    }
+                });
+            }
+
+            const glContainer = plot3d.querySelector('.gl-container');
+            if (glContainer) {
+                glContainer.addEventListener('mousedown', function(e) {
+                    if (e.button === 0) downPos = { x: e.clientX, y: e.clientY };
+                }, true);
+                glContainer.addEventListener('mouseup', function(e) {
+                    if (e.button === 0 && downPos) {
+                        const d = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+                        downPos = null;
+                        if (d < 6 && ultimoHoverCod && (Date.now() - ultimoCliqueTs > 220)) {
+                            const alvo = ultimoHoverCod;
+                            setTimeout(function() {
+                                if (Date.now() - ultimoCliqueTs > 220) {
+                                    ultimoCliqueTs = Date.now();
+                                    abrirPorCodigo(alvo);
+                                }
+                            }, 40);
+                        }
+                    }
+                }, true);
+            }
+        }
+
+        vincularEventos3D();
+    })();
+    </script>
+    """
+
+    html_modal_3d = (
+        html_modal_3d.replace("__JSON_ESQ__", json.dumps(meta_esq_3d, ensure_ascii=False))
+        .replace("__JSON_AMB__", json.dumps(meta_amb_3d, ensure_ascii=False))
+        .replace("__JSON_LISTA_AMBS__", json.dumps(lista_nomes_amb, ensure_ascii=False))
+    )
+    components.html(html_modal_3d, height=0)
 
 # ==============================================================================
 # ABA 5: EXPORTAÇÃO EM LOTE DXF (HACHURAS + COTAS + LAYERS) & MAQUETE 3D / IFC4
