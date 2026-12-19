@@ -28,44 +28,8 @@ if "cortes_personalizados" not in st.session_state:
 if "versao_editor_esq" not in st.session_state:
     st.session_state.versao_editor_esq = 0
 if "cfg_global" not in st.session_state:
-    st.session_state.cfg_global = {
-        "nivel_piso_base": 0.00,
-        "espessura_laje_piso": 0.12,
-        "nivel_laje_sup": 2.90,
-        "espessura_laje_sup": 0.12,
-        "padrao_esquadrias": {
-            "soleira_porta": 0.02,
-            "altura_porta": 2.10,
-            "peitoril_janela": 1.00,
-            "altura_janela": 1.20,
-            "altura_verga": 0.10,
-            "extensao_verga": 0.30,
-        },
-        "telhado": {
-            "tipo_geometria": "2 Águas (Cumeeira X)",
-            "tipo_telha": "Telha Colonial",
-            "modo_altura": "Por Inclinação (%)",
-            "inclinacao_pct": 32.0,
-            "altura_cumeeira": 1.30,
-            "beiral": 0.60,
-        },
-        "simbolo_vista": {
-            "prefixo": "VISTA",
-            "numero_inicial": 1,
-            "sequencial_global": False,
-        },
-        "layers_saida": {k: v[0] for k, v in mvc.LAYERS_PADRAO_SAIDA.items()},
-        "opcoes_dxf": dict(mvc.OPCOES_DXF_PADRAO),
-    }
+    st.session_state.cfg_global = {}
 
-
-def _carregar_bytes_dxf(conteudo: bytes):
-    h = hashlib.md5(conteudo).hexdigest()[:10]
-    if h != st.session_state.dxf_hash:
-        st.session_state.dxf_bytes = conteudo
-        st.session_state.dxf_hash = h
-        st.session_state.inspecao = mdxf.inspecionar_dxf(conteudo)
-        st.session_state.dados_planta = None
 
 def _garantir_estrutura_cfg():
     cfg_atual = st.session_state.cfg_global
@@ -113,8 +77,18 @@ def _garantir_estrutura_cfg():
 
 _garantir_estrutura_cfg()
 
+
+def _carregar_bytes_dxf(conteudo: bytes):
+    h = hashlib.md5(conteudo).hexdigest()[:10]
+    if h != st.session_state.dxf_hash:
+        st.session_state.dxf_bytes = conteudo
+        st.session_state.dxf_hash = h
+        st.session_state.inspecao = mdxf.inspecionar_dxf(conteudo)
+        st.session_state.dados_planta = None
+
+
 # ==============================================================================
-# SIDEBAR: NEON / JSON + UPLOAD DXF + MAPEAMENTO DE LAYERS
+# SIDEBAR: NEON / JSON + UPLOAD DXF + MAPEAMENTO SEPARADO DE PORTAS E JANELAS
 # ==============================================================================
 with st.sidebar:
     st.title("🏛️ Gerador BIM & Vistas")
@@ -141,7 +115,8 @@ with st.sidebar:
                     carregado = db.carregar_projeto_neon(escolhido)
                     if carregado:
                         st.session_state.dados_planta = carregado.get("dados_planta")
-                        st.session_state.cfg_global = carregado.get("cfg_global", st.session_state.cfg_global)
+                        st.session_state.cfg_global = carregado.get("cfg_global", {})
+                        _garantir_estrutura_cfg()
                         st.session_state.cortes_personalizados = carregado.get("cortes_personalizados", [])
                         st.session_state.versao_editor_esq += 1
                         st.rerun()
@@ -169,7 +144,8 @@ with st.sidebar:
         if up_json and st.button("Carregar JSON", use_container_width=True):
             pacote = json.loads(up_json.read().decode("utf-8"))
             st.session_state.dados_planta = pacote["dados_planta"]
-            st.session_state.cfg_global = pacote["cfg_global"]
+            st.session_state.cfg_global = pacote.get("cfg_global", {})
+            _garantir_estrutura_cfg()
             st.session_state.cortes_personalizados = pacote.get("cortes_personalizados", [])
             st.session_state.versao_editor_esq += 1
             st.rerun()
@@ -188,6 +164,7 @@ with st.sidebar:
             st.session_state.dxf_bytes,
             insp["sugestoes"],
             escala=1.0,
+            exigir_vao_aberto_janelas=True,
             soleira_padrao=pe["soleira_porta"],
             alt_porta_padrao=pe["altura_porta"],
             peitoril_padrao=pe["peitoril_janela"],
@@ -207,19 +184,22 @@ with st.sidebar:
         unidade = st.selectbox("Unidade do desenho DXF", ["Metros (1.0)", "Centímetros (0.01)", "Milímetros (0.001)"])
         escala = 1.0 if "Metros" in unidade else (0.01 if "Centímetros" in unidade else 0.001)
 
-        st.markdown("**Mapeamento de Layers (padrão app_bim_master):**")
-        l_paredes = st.multiselect("Paredes (Faces da Alvenaria)", layers_disp, default=sug["paredes"] or layers_disp[:1])
-        l_esquadrias = st.multiselect("Esquadrias (Portas e Janelas)", layers_disp, default=sug["esquadrias"])
-        l_pilares = st.multiselect("Pilares (Opcional)", layers_disp, default=sug["pilares"])
-        l_vigas = st.multiselect("Vigas (Opcional)", layers_disp, default=sug["vigas"])
-        l_eletrica = st.multiselect("Blocos Elétricos (4x2/4x4)", layers_disp, default=sug["eletrica"])
-        l_textos = st.multiselect("Textos de Ambientes", layers_disp, default=sug["textos"])
+        st.markdown("**Mapeamento de Layers:**")
+        l_paredes = st.multiselect("Paredes (Faces da Alvenaria)", layers_disp, default=sug.get("paredes") or layers_disp[:1])
+        l_portas = st.multiselect("Portas (Layers de Portas / Arcos)", layers_disp, default=sug.get("portas", []))
+        l_janelas = st.multiselect("Janelas (Layers de Janelas)", layers_disp, default=sug.get("janelas", []))
+        exigir_vao_jan = st.checkbox("Exigir vão aberto na parede p/ Janelas (evita falsas janelas)", value=True)
+        l_pilares = st.multiselect("Pilares (Opcional)", layers_disp, default=sug.get("pilares", []))
+        l_vigas = st.multiselect("Vigas (Opcional)", layers_disp, default=sug.get("vigas", []))
+        l_eletrica = st.multiselect("Blocos Elétricos (4x2/4x4)", layers_disp, default=sug.get("eletrica", []))
+        l_textos = st.multiselect("Textos de Ambientes", layers_disp, default=sug.get("textos", []))
 
         if st.button("🔄 Processar / Re-ler DXF", type="primary", use_container_width=True):
             pe = st.session_state.cfg_global["padrao_esquadrias"]
             mapa = {
                 "paredes": l_paredes,
-                "esquadrias": l_esquadrias,
+                "portas": l_portas,
+                "janelas": l_janelas,
                 "pilares": l_pilares,
                 "vigas": l_vigas,
                 "eletrica": l_eletrica,
@@ -229,6 +209,7 @@ with st.sidebar:
                 st.session_state.dxf_bytes,
                 mapa,
                 escala=escala,
+                exigir_vao_aberto_janelas=exigir_vao_jan,
                 soleira_padrao=pe["soleira_porta"],
                 alt_porta_padrao=pe["altura_porta"],
                 peitoril_padrao=pe["peitoril_janela"],
@@ -245,22 +226,21 @@ with st.sidebar:
 # ÁREA PRINCIPAL
 # ==============================================================================
 if st.session_state.dados_planta is None:
-    st.info("👈 Suba o arquivo **.DXF** na barra lateral, confira as layers de **Paredes** e **Esquadrias** e clique em **Processar / Re-ler DXF**.")
+    st.info("👈 Suba o arquivo **.DXF** na barra lateral, escolha separadamente as layers de **Paredes**, **Portas** e **Janelas** e clique em **Processar / Re-ler DXF**.")
     st.stop()
 
 dados = st.session_state.dados_planta
 cfg = st.session_state.cfg_global
-cfg.setdefault("padrao_esquadrias", {"soleira_porta": 0.02, "altura_porta": 2.10, "peitoril_janela": 1.00, "altura_janela": 1.20, "altura_verga": 0.10, "extensao_verga": 0.30})
-cfg.setdefault("opcoes_dxf", dict(mvc.OPCOES_DXF_PADRAO))
-for k_op, v_op in mvc.OPCOES_DXF_PADRAO.items():
-    cfg["opcoes_dxf"].setdefault(k_op, v_op)
-for k_ly, (v_ly, _) in mvc.LAYERS_PADRAO_SAIDA.items():
-    cfg["layers_saida"].setdefault(k_ly, v_ly)
 
+# Garante campo 'ativa' em esquadrias de projetos antigos
+for e_chk in dados.get("esquadrias", []):
+    e_chk.setdefault("ativa", True)
+
+esq_ativas = [e for e in dados.get("esquadrias", []) if e.get("ativa", True)]
 m1, m2, m3, m4, m5, m6 = st.columns(6)
 m1.metric("Faces de Paredes", len(dados["paredes"]))
-m2.metric("Portas", sum(1 for e in dados["esquadrias"] if e["tipo"] == "Porta"))
-m3.metric("Janelas", sum(1 for e in dados["esquadrias"] if e["tipo"] == "Janela"))
+m2.metric("Portas Ativas", sum(1 for e in esq_ativas if e["tipo"] == "Porta"))
+m3.metric("Janelas Ativas", sum(1 for e in esq_ativas if e["tipo"] == "Janela"))
 m4.metric("Ambientes", len(dados["ambientes"]))
 m5.metric("Pilares / Vigas", f"{len(dados['pilares'])} / {len(dados['vigas'])}")
 m6.metric("Pontos Elétricos", len(dados["eletrica"]))
@@ -276,11 +256,11 @@ aba_3d, aba_esq, aba_param, aba_cortes, aba_export = st.tabs(
 )
 
 # ==============================================================================
-# ABA 2: EDIÇÃO INDIVIDUAL DE PORTAS E JANELAS
+# ABA 2: EDIÇÃO INDIVIDUAL DE PORTAS E JANELAS (COM ATIVA/DESATIVAR)
 # ==============================================================================
 with aba_esq:
     st.subheader("🚪🪟 Ajuste Individual de Portas, Janelas, Peitoris e Vergas")
-    st.caption("Passe o mouse sobre os vãos no 3D ou veja os códigos `P01`, `J01`... na Planta 2D para ajustar cada esquadria individualmente.")
+    st.caption("Passe o mouse sobre os vãos no 3D ou veja os códigos `P01`, `J01`... na Planta 2D. Você pode ajustar peitoril/altura individualmente, alternar Porta/Janela ou desmarcar **Ativa** para remover qualquer vão indevido.")
 
     pe = cfg["padrao_esquadrias"]
     with st.expander("📐 Padrões Globais (Aplicar em Lote se desejar)", expanded=False):
@@ -312,6 +292,7 @@ with aba_esq:
         df_esq = pd.DataFrame(
             [
                 {
+                    "ativa": bool(e.get("ativa", True)),
                     "id": e["id"],
                     "tipo": e["tipo"],
                     "ambiente": e.get("ambiente", ""),
@@ -335,6 +316,7 @@ with aba_esq:
             hide_index=True,
             key=f"editor_esquadrias_v{st.session_state.versao_editor_esq}",
             column_config={
+                "ativa": st.column_config.CheckboxColumn("Ativa"),
                 "id": st.column_config.TextColumn("ID", disabled=True),
                 "tipo": st.column_config.SelectboxColumn("Tipo", options=["Porta", "Janela"]),
                 "ambiente": st.column_config.TextColumn("Ambiente"),
@@ -351,6 +333,7 @@ with aba_esq:
         )
 
         for i, row in ed_esq.iterrows():
+            dados["esquadrias"][i]["ativa"] = bool(row["ativa"])
             dados["esquadrias"][i]["tipo"] = row["tipo"]
             dados["esquadrias"][i]["ambiente"] = row["ambiente"]
             dados["esquadrias"][i]["largura"] = float(row["largura"])
@@ -360,7 +343,7 @@ with aba_esq:
             dados["esquadrias"][i]["alt_verga"] = float(row["alt_verga"])
             dados["esquadrias"][i]["ext_verga"] = float(row["ext_verga"])
     else:
-        st.warning("Nenhuma porta ou janela foi detectada nas layers de Esquadrias selecionadas.")
+        st.warning("Nenhuma porta ou janela foi detectada nas layers selecionadas.")
 
 
 # ==============================================================================
@@ -501,14 +484,20 @@ with aba_param:
             tcfg["altura_cumeeira"] = ct1.number_input("Altura da Cumeeira (m)", 0.20, 5.00, float(tcfg["altura_cumeeira"]), 0.10)
         tcfg["beiral"] = ct2.number_input("Beiral (m)", 0.0, 2.0, float(tcfg["beiral"]), 0.10)
 
-modelo_3d = m3d.construir_modelo_3d(dados, cfg)
+# Filtra apenas esquadrias marcadas como ativas para 3D, vistas, cortes e exportações
+dados_ativos = {
+    **dados,
+    "esquadrias": [e for e in dados.get("esquadrias", []) if e.get("ativa", True)],
+}
+
+modelo_3d = m3d.construir_modelo_3d(dados_ativos, cfg)
 telhado_info = modelo_3d["telhado_info"]
 
 # ==============================================================================
 # ABA 4: CORTES, VISTAS INTERNAS E FACHADAS
 # ==============================================================================
 with aba_cortes:
-    bminx, bminy, bmaxx, bmaxy = dados["bounds_gerais"]
+    bminx, bminy, bmaxx, bmaxy = dados_ativos["bounds_gerais"]
     col_ctrl, col_planta = st.columns([1.05, 1.35])
 
     with col_ctrl:
@@ -548,18 +537,18 @@ with aba_cortes:
 
         elif modo_selecao == "Vistas Internas por Ambiente":
             planos_amb = mvc.gerar_planos_ambientes_lote(
-                dados,
+                dados_ativos,
                 prefixo=cfg["simbolo_vista"]["prefixo"],
                 num_inicial=cfg["simbolo_vista"]["numero_inicial"],
                 sequencial_global=cfg["simbolo_vista"]["sequencial_global"],
             )
-            nomes_amb = [a["nome"] for a in dados["ambientes"]]
+            nomes_amb = [a["nome"] for a in dados_ativos["ambientes"]]
             amb_sel = st.selectbox("Selecione o Ambiente", nomes_amb)
             planos_do_amb = [p for p in planos_amb if p["ambiente_alvo"] == amb_sel]
             vista_sel = st.selectbox("Direção da Vista", [p["nome"] for p in planos_do_amb])
             plano_ativo = next(p for p in planos_do_amb if p["nome"] == vista_sel)
         else:
-            fachadas = mvc.gerar_planos_fachadas(dados)
+            fachadas = mvc.gerar_planos_fachadas(dados_ativos)
             fach_sel = st.selectbox("Selecione a Fachada", [f["nome"] for f in fachadas])
             plano_ativo = next(f for f in fachadas if f["nome"] == fach_sel)
 
@@ -571,7 +560,7 @@ with aba_cortes:
 
     with col_planta:
         fig_2d = mvc.criar_figura_planta_2d_plotly(
-            dados,
+            dados_ativos,
             plano_ativo=plano_ativo,
             prefixo_vista=cfg["simbolo_vista"]["prefixo"],
             num_inicial=cfg["simbolo_vista"]["numero_inicial"],
@@ -586,7 +575,7 @@ with aba_cortes:
     opc["incluir_hachuras"] = c_v2.toggle("Hachuras em Corte", value=bool(opc["incluir_hachuras"]))
     opc["incluir_cotas"] = c_v3.toggle("Cotas Verticais", value=bool(opc["incluir_cotas"]))
 
-    vista_atual = mvc.gerar_vista_ou_corte(dados, cfg, telhado_info, plano_ativo, opcoes_dxf=opc)
+    vista_atual = mvc.gerar_vista_ou_corte(dados_ativos, cfg, telhado_info, plano_ativo, opcoes_dxf=opc)
     dxf_indiv = mvc.exportar_vistas_dxf(
         [vista_atual],
         cfg["layers_saida"],
@@ -680,14 +669,14 @@ with aba_export:
             if inc_ambs:
                 planos_lote.extend(
                     mvc.gerar_planos_ambientes_lote(
-                        dados,
+                        dados_ativos,
                         prefixo=cfg["simbolo_vista"]["prefixo"],
                         num_inicial=cfg["simbolo_vista"]["numero_inicial"],
                         sequencial_global=cfg["simbolo_vista"]["sequencial_global"],
                     )
                 )
             if inc_fach:
-                planos_lote.extend(mvc.gerar_planos_fachadas(dados))
+                planos_lote.extend(mvc.gerar_planos_fachadas(dados_ativos))
             if inc_cortes:
                 planos_lote.extend(st.session_state.cortes_personalizados)
 
@@ -695,13 +684,13 @@ with aba_export:
                 st.warning("Selecione ao menos um grupo de vistas/cortes.")
             else:
                 vistas_geradas = [
-                    mvc.gerar_vista_ou_corte(dados, cfg, telhado_info, p, opcoes_dxf=opc)
+                    mvc.gerar_vista_ou_corte(dados_ativos, cfg, telhado_info, p, opcoes_dxf=opc)
                     for p in planos_lote
                 ]
                 bytes_lote = mvc.exportar_vistas_dxf(
                     vistas_geradas,
                     cfg["layers_saida"],
-                    dados_planta=dados,
+                    dados_planta=dados_ativos,
                     incluir_planta_chave=inc_planta_chave,
                     prefixo_vista=cfg["simbolo_vista"]["prefixo"],
                     num_inicial=cfg["simbolo_vista"]["numero_inicial"],
@@ -736,7 +725,7 @@ with aba_export:
         )
         st.download_button(
             "⬇️ Baixar Maquete BIM (.IFC4)",
-            data=m3d.exportar_maquete_ifc4(dados, cfg, modelo_3d),
+            data=m3d.exportar_maquete_ifc4(dados_ativos, cfg, modelo_3d),
             file_name="maquete_3d_arquitetura.ifc",
             mime="application/octet-stream",
             use_container_width=True,
