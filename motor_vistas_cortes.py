@@ -263,8 +263,8 @@ def gerar_vista_ou_corte(
         add_hachura(0.0, z_piso_base - esp_piso, L_plano, z_piso_base, "concreto")
         add_hachura(0.0, z_laje_sup, L_plano, z_laje_sup + esp_laje_sup, "concreto")
 
-    # 2. Forro de gesso (1,5 cm) por ambiente + hachura de gesso + registro de pé-direito
-    gesso_por_trecho = []
+    # 2. Forro de gesso (1,5 cm) opcional por ambiente + registro de trechos de pé-direito
+    trechos_ambientes = []  # (ua, ub, z_p, z_teto, z_g1, tem_gesso, nome)
     for amb in dados.get("ambientes", []):
         if eh_vista_interna and amb_alvo and amb["nome"] != amb_alvo:
             continue
@@ -279,23 +279,38 @@ def gerar_vista_ou_corte(
         if ub - ua < 0.1:
             continue
         z_p = float(amb["nivel_piso"])
-        z_g0 = z_p + float(amb["altura_gesso"])
-        esp_g = float(amb["espessura_gesso"])
-        z_g1 = z_g0 + esp_g
+        tem_gesso = bool(amb.get("tem_gesso", True))
         if abs(z_p - z_piso_base) > 0.002:
             segmentos.append({"camada": "lajes_corte", "pts": [(ua, z_p), (ub, z_p)]})
-        segmentos.extend(_retangulo_linhas(ua, z_g0, ub, z_g1, "gesso_corte"))
-        add_hachura(ua, z_g0, ub, z_g1, "gesso")
-        gesso_por_trecho.append((ua, ub, z_p, z_g0, z_g1, amb["nome"]))
-        textos.append(
-            {
-                "camada": "textos",
-                "u": 0.5 * (ua + ub),
-                "z": z_g0 - 0.14,
-                "texto": f"{amb['nome']} (PD={amb['altura_gesso']:.2f}m)",
-                "h": 0.09,
-            }
-        )
+
+        if tem_gesso:
+            z_g0 = z_p + float(amb["altura_gesso"])
+            esp_g = float(amb["espessura_gesso"])
+            z_g1 = z_g0 + esp_g
+            segmentos.extend(_retangulo_linhas(ua, z_g0, ub, z_g1, "gesso_corte"))
+            add_hachura(ua, z_g0, ub, z_g1, "gesso")
+            trechos_ambientes.append((ua, ub, z_p, z_g0, z_g1, True, amb["nome"]))
+            textos.append(
+                {
+                    "camada": "textos",
+                    "u": 0.5 * (ua + ub),
+                    "z": z_g0 - 0.14,
+                    "texto": f"{amb['nome']} (PD={amb['altura_gesso']:.2f}m)",
+                    "h": 0.09,
+                }
+            )
+        else:
+            pd_laje = max(0.10, z_laje_sup - z_p)
+            trechos_ambientes.append((ua, ub, z_p, z_laje_sup, z_laje_sup, False, amb["nome"]))
+            textos.append(
+                {
+                    "camada": "textos",
+                    "u": 0.5 * (ua + ub),
+                    "z": z_laje_sup - 0.14,
+                    "texto": f"{amb['nome']} (PD={pd_laje:.2f}m - sem gesso)",
+                    "h": 0.09,
+                }
+            )
 
     # 3. Esquadrias cortadas (para subtrair vãos da alvenaria) e esquadrias em vista
     esquadrias_cortadas = []
@@ -320,7 +335,6 @@ def gerar_vista_ou_corte(
         z_inf = z_ref + (sol if eh_porta else peit)
         z_sup = min(z_laje_sup, z_inf + alt)
 
-        # Caso A: Esquadria cortada pelo plano de corte
         cruza = (v1 <= 0.08 and v2 >= -0.08) or (v2 <= 0.08 and v1 >= -0.08)
         if not eh_fachada and cruza and abs(v2 - v1) > 0.10:
             t_int = (0.0 - v1) / (v2 - v1)
@@ -342,7 +356,6 @@ def gerar_vista_ou_corte(
 
                     esquadrias_cortadas.append((uc, hw, z_bcv, z_tvg))
 
-        # Caso B: Esquadria em vista frontal
         if max(v1, v2) > 0.02 and min(v1, v2) <= profundidade and abs(u2 - u1) > 0.15:
             e_min, e_max = max(0.0, min(u1, u2)), min(L_plano, max(u1, u2))
             if e_max - e_min < 0.10:
@@ -495,9 +508,9 @@ def gerar_vista_ou_corte(
     for e_min, e_max, z_ref, z_inf, z_sup, eh_porta, esq in sorted(esquadrias_em_vista, key=lambda x: x[0]):
         u_mid = 0.5 * (e_min + e_max)
         z_teto_ref = z_laje_sup
-        for ua_g, ub_g, _, z_g0, _, _ in gesso_por_trecho:
+        for ua_g, ub_g, _, z_teto_a, _, _, _ in trechos_ambientes:
             if ua_g - 0.15 <= u_mid <= ub_g + 0.15:
-                z_teto_ref = z_g0
+                z_teto_ref = z_teto_a
                 break
 
         u_cota = e_max + 0.12 if (e_max + 0.25) <= L_plano else (e_min - 0.12 if e_min >= 0.25 else e_min + 0.16)
@@ -519,20 +532,21 @@ def gerar_vista_ou_corte(
         if z_teto_ref - z_sup >= 0.08:
             add_cota_v(u_cota, u_ref, z_sup, z_teto_ref, "")
 
-    # 9.B Cadeia Principal à Direita: Lajes + Pé-Direito Livre (PD) + Entre-forro + Cumeeira
+    # 9.B Cadeia Principal à Direita: Lajes + Pé-Direito Livre (PD) + Entre-forro (se houver gesso) + Cumeeira
     u_cad1 = L_plano + 0.38
     u_cad2 = L_plano + 0.78
 
-    if gesso_por_trecho:
-        _, _, z_p_ref, z_g0_ref, z_g1_ref, _ = gesso_por_trecho[0]
+    if trechos_ambientes:
+        _, _, z_p_ref, z_teto_ref, z_g1_ref, tem_g_ref, _ = trechos_ambientes[0]
         if not eh_fachada:
             add_cota_v(u_cad1, L_plano, z_piso_base - esp_piso, z_piso_base, "")
-        add_cota_v(u_cad1, L_plano, z_p_ref, z_g0_ref, "PD")
-        if z_laje_sup - z_g1_ref >= 0.04:
+        add_cota_v(u_cad1, L_plano, z_p_ref, z_teto_ref, "PD")
+        if tem_g_ref and (z_laje_sup - z_g1_ref) >= 0.04:
             add_cota_v(u_cad1, L_plano, z_g1_ref, z_laje_sup, "")
         if not eh_fachada:
             add_cota_v(u_cad1, L_plano, z_laje_sup, z_laje_sup + esp_laje_sup, "")
-        add_cota_v(u_cad2, L_plano, z_piso_base, z_laje_sup, "P-LAJE")
+        if tem_g_ref:
+            add_cota_v(u_cad2, L_plano, z_piso_base, z_laje_sup, "P-LAJE")
     else:
         if not eh_fachada:
             add_cota_v(u_cad1, L_plano, z_piso_base - esp_piso, z_piso_base, "")
@@ -548,11 +562,11 @@ def gerar_vista_ou_corte(
             add_cota_v(u_cad2, L_plano, z_piso_base, z_cm, "TOTAL")
 
     # 9.C Cortes atravessando múltiplos ambientes: cota PD interno de cada ambiente
-    if len(gesso_por_trecho) > 1:
-        for ua_g, ub_g, z_p, z_g0, _, _ in gesso_por_trecho:
+    if len(trechos_ambientes) > 1:
+        for ua_g, ub_g, z_p, z_teto_a, _, _, _ in trechos_ambientes:
             u_pd_int = ua_g + 0.20
             if (ub_g - ua_g) >= 0.90 and all(abs(u_pd_int - u_ex) > 0.28 for u_ex in pos_cotas_usadas):
-                add_cota_v(u_pd_int, u_pd_int, z_p, z_g0, "PD")
+                add_cota_v(u_pd_int, u_pd_int, z_p, z_teto_a, "PD")
                 pos_cotas_usadas.append(u_pd_int)
 
     # 10. Cotas de nível à esquerda
