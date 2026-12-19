@@ -2,43 +2,61 @@ import io
 import math
 import uuid
 import ezdxf
-import numpy as np
 import plotly.graph_objects as go
 
+from motor_dxf import calcular_extensao_verga_na_parede
 
-def _prisma_retangular_orientado(p1, p2, espessura: float, z0: float, z1: float) -> tuple[list[tuple], list[tuple]]:
-    """
-    Gera exatamente 8 vértices e 6 faces quadriláteras (vértices mínimos, sem subdivisões).
-    """
-    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
-    L = math.hypot(dx, dy)
-    if L < 1e-5 or z1 <= z0:
+
+def _painel_vertical(p1, p2, z0: float, z1: float):
+    """Gera 1 face vertical limpa com exatamente 4 vértices e 1 quad (vértices mínimos)."""
+    if z1 <= z0 + 0.005 or math.hypot(p2[0] - p1[0], p2[1] - p1[1]) < 1e-4:
         return [], []
-    nx, ny = -dy / L * (espessura / 2.0), dx / L * (espessura / 2.0)
+    verts = [
+        (p1[0], p1[1], z0),
+        (p2[0], p2[1], z0),
+        (p2[0], p2[1], z1),
+        (p1[0], p1[1], z1),
+    ]
+    return verts, [(0, 1, 2, 3)]
 
+
+def _prisma_por_offset(p1, p2, offset_norm, z0: float, z1: float):
+    """Gera um prisma retangular de 8 vértices e 6 faces quadriláteras entre ±offset_norm."""
+    if z1 <= z0 + 0.005 or math.hypot(p2[0] - p1[0], p2[1] - p1[1]) < 1e-4:
+        return [], []
+    ox, oy = offset_norm
     v = [
-        (p1[0] - nx, p1[1] - ny, z0),  # 0
-        (p2[0] - nx, p2[1] - ny, z0),  # 1
-        (p2[0] + nx, p2[1] + ny, z0),  # 2
-        (p1[0] + nx, p1[1] + ny, z0),  # 3
-        (p1[0] - nx, p1[1] - ny, z1),  # 4
-        (p2[0] - nx, p2[1] - ny, z1),  # 5
-        (p2[0] + nx, p2[1] + ny, z1),  # 6
-        (p1[0] + nx, p1[1] + ny, z1),  # 7
+        (p1[0] - ox, p1[1] - oy, z0),  # 0
+        (p2[0] - ox, p2[1] - oy, z0),  # 1
+        (p2[0] + ox, p2[1] + oy, z0),  # 2
+        (p1[0] + ox, p1[1] + oy, z0),  # 3
+        (p1[0] - ox, p1[1] - oy, z1),  # 4
+        (p2[0] - ox, p2[1] - oy, z1),  # 5
+        (p2[0] + ox, p2[1] + oy, z1),  # 6
+        (p1[0] + ox, p1[1] + oy, z1),  # 7
     ]
     quads = [
-        (0, 3, 2, 1),  # base
-        (4, 5, 6, 7),  # topo
-        (0, 1, 5, 4),  # face frontal
-        (2, 3, 7, 6),  # face posterior
-        (1, 2, 6, 5),  # lateral fim
-        (3, 0, 4, 7),  # lateral início
+        (0, 3, 2, 1),
+        (4, 5, 6, 7),
+        (0, 1, 5, 4),
+        (2, 3, 7, 6),
+        (1, 2, 6, 5),
+        (3, 0, 4, 7),
     ]
     return v, quads
 
 
+def _prisma_retangular_orientado(p1, p2, espessura: float, z0: float, z1: float):
+    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+    L = math.hypot(dx, dy)
+    if L < 1e-4 or z1 <= z0 + 0.005:
+        return [], []
+    ox, oy = -dy / L * (espessura / 2.0), dx / L * (espessura / 2.0)
+    return _prisma_por_offset(p1, p2, (ox, oy), z0, z1)
+
+
 def _prisma_eixo_alinhado(xmin, ymin, xmax, ymax, z0, z1):
-    if xmax <= xmin or ymax <= ymin or z1 <= z0:
+    if xmax <= xmin or ymax <= ymin or z1 <= z0 + 0.005:
         return [], []
     v = [
         (xmin, ymin, z0),
@@ -61,8 +79,7 @@ def _prisma_eixo_alinhado(xmin, ymin, xmax, ymax, z0, z1):
     return v, quads
 
 
-def _poligono_extrusao_quads(coords_2d: list[tuple[float, float]], z0: float, z1: float):
-    """Extruda um polígono 2D em prismas limpos (tampa inferior, superior e laterais)."""
+def _poligono_extrusao_quads(coords_2d: list, z0: float, z1: float):
     pts = list(coords_2d)
     if len(pts) > 1 and pts[0] == pts[-1]:
         pts = pts[:-1]
@@ -71,11 +88,9 @@ def _poligono_extrusao_quads(coords_2d: list[tuple[float, float]], z0: float, z1
         return [], []
     verts = [(x, y, z0) for x, y in pts] + [(x, y, z1) for x, y in pts]
     quads = []
-    # Laterais (quads de 4 vértices)
     for i in range(n):
         j = (i + 1) % n
         quads.append((i, j, n + j, n + i))
-    # Tampas em leque triangular (compatível com DXF 3DFACE e Plotly)
     for i in range(1, n - 1):
         quads.append((0, i + 1, i, i))
         quads.append((n, n + i, n + i + 1, n + i + 1))
@@ -83,12 +98,9 @@ def _poligono_extrusao_quads(coords_2d: list[tuple[float, float]], z0: float, z1
 
 
 def gerar_geometria_telhado(bounds: list[float], cfg_telhado: dict, z_base_telhado: float) -> dict:
-    """
-    Gera faces de telhado (1 água, 2 águas X/Y, 4 águas) respeitando inclinação (%) ou altura da cumeeira.
-    """
     tipo_geom = cfg_telhado.get("tipo_geometria", "2 Águas (Cumeeira X)")
     if tipo_geom == "Sem Telhado":
-        return {"faces": [], "tipo_telha": cfg_telhado.get("tipo_telha", "Telha Colonial"), "z_cumeeira": z_base_telhado}
+        return {"faces": [], "tipo_telha": cfg_telhado.get("tipo_telha", "Telha Colonial"), "z_cumeeira": z_base_telhado, "z_base": z_base_telhado, "h_cumeeira": 0.0}
 
     minx, miny, maxx, maxy = bounds
     beiral = float(cfg_telhado.get("beiral", 0.60))
@@ -114,14 +126,13 @@ def gerar_geometria_telhado(bounds: list[float], cfg_telhado: dict, z_base_telha
 
     z0 = z_base_telhado
     zc = z_base_telhado + h_cum
-    faces = []  # lista de listas de pontos 3D (3 ou 4 pontos)
+    faces = []
 
     if tipo_geom == "1 Água":
         faces.append([(x0, y0, z0), (x1, y0, z0), (x1, y1, zc), (x0, y1, zc)])
     elif tipo_geom == "2 Águas (Cumeeira X)":
         faces.append([(x0, y0, z0), (x1, y0, z0), (x1, ym, zc), (x0, ym, zc)])
         faces.append([(x1, y1, z0), (x0, y1, z0), (x0, ym, zc), (x1, ym, zc)])
-        # Oitões triangulares
         faces.append([(x0, y0, z0), (x0, y1, z0), (x0, ym, zc)])
         faces.append([(x1, y1, z0), (x1, y0, z0), (x1, ym, zc)])
     elif tipo_geom == "2 Águas (Cumeeira Y)":
@@ -129,7 +140,7 @@ def gerar_geometria_telhado(bounds: list[float], cfg_telhado: dict, z_base_telha
         faces.append([(x1, y1, z0), (xm, y1, zc), (xm, y0, zc), (x1, y0, z0)])
         faces.append([(x0, y0, z0), (x1, y0, z0), (xm, y0, zc)])
         faces.append([(x1, y1, z0), (x0, y1, z0), (xm, y1, zc)])
-    else:  # 4 Águas
+    else:
         if lx >= ly:
             d = ly / 2.0
             rx0, rx1 = x0 + d, x1 - d
@@ -156,29 +167,38 @@ def gerar_geometria_telhado(bounds: list[float], cfg_telhado: dict, z_base_telha
     }
 
 
+def _reajustar_p1_p2_por_largura(p1_v, p2_v, largura_nova: float):
+    """Recalcula p1_vao e p2_vao mantendo o centro e direção se o usuário alterar a largura."""
+    cx = 0.5 * (p1_v[0] + p2_v[0])
+    cy = 0.5 * (p1_v[1] + p2_v[1])
+    dx, dy = p2_v[0] - p1_v[0], p2_v[1] - p1_v[1]
+    L = math.hypot(dx, dy)
+    if L < 1e-4 or abs(L - largura_nova) < 0.002:
+        return tuple(p1_v), tuple(p2_v)
+    ux, uy = dx / L, dy / L
+    hl = largura_nova / 2.0
+    return (cx - ux * hl, cy - uy * hl), (cx + ux * hl, cy + uy * hl)
+
+
 def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
     """
-    Constrói toda a geometria 3D com mínimo de vértices:
-    - Paredes particionadas exatamente nos vãos das esquadrias (pilares laterais + peitoril + verga)
-    - Esquadrias (portas + soleiras + janelas)
-    - Lajes inferior e superior, Forro de gesso (1,5 cm) por ambiente
-    - Pilares, Vigas, Caixas Elétricas 4x2/4x4 e Telhado
+    Constrói a maquete 3D exatamente no padrão fiel do app_bim_master.py:
+    - Faces reais das paredes do DXF (4 vértices por face)
+    - Fechamentos de peitoril e bandeira alinhados às duas faces da parede hospedeira
+    - Vergas e Contravergas (10 cm de altura | até +30 cm para cada lado, parando na quina)
+    - Portas, Soleiras, Janelas (cada uma com altura/peitoril individual), Pilares, Vigas, Gesso, Lajes, Elétrica e Telhado
     """
     z_piso_base = float(cfg_global.get("nivel_piso_base", 0.0))
     esp_laje_piso = float(cfg_global.get("espessura_laje_piso", 0.12))
     z_laje_sup = float(cfg_global.get("nivel_laje_sup", 2.90))
     esp_laje_sup = float(cfg_global.get("espessura_laje_sup", 0.12))
 
-    # Indexa ambientes por nome para buscar níveis de piso
     amb_por_nome = {a["nome"]: a for a in dados.get("ambientes", [])}
-
-    # Agrupa esquadrias por wall_id
-    esq_por_parede = {}
-    for esq in dados.get("esquadrias", []):
-        esq_por_parede.setdefault(esq["wall_id"], []).append(esq)
+    paredes_segs = [((w["x1"], w["y1"]), (w["x2"], w["y2"])) for w in dados.get("paredes", [])]
 
     malhas = {
         "paredes": [],
+        "vergas": [],
         "portas": [],
         "soleiras": [],
         "janelas": [],
@@ -190,73 +210,83 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "eletrica": [],
         "telhado": [],
     }
+    contornos_base = []
+    quadros_portas = []
+    quadros_janelas = []
 
-    # 1. Paredes com recortes exatos das esquadrias (vértices mínimos)
-    for w in dados.get("paredes", []):
-        L = w["comprimento"]
-        dx, dy = w["x2"] - w["x1"], w["y2"] - w["y1"]
-        ux, uy = dx / L, dy / L
-        esp = float(w["espessura"])
+    # 1. Faces reais das paredes do AutoCAD (4 vértices cada)
+    for p1, p2 in paredes_segs:
+        malhas["paredes"].append(_painel_vertical(p1, p2, z_piso_base, z_laje_sup))
+        contornos_base.append((p1, p2, z_piso_base))
 
-        def pt(u):
-            return (w["x1"] + ux * u, w["y1"] + uy * u)
+    # 2. Esquadrias (Portas e Janelas) + Fechamento de Peitoril/Bandeira + Vergas/Contravergas
+    for esq in dados.get("esquadrias", []):
+        p1_v, p2_v = _reajustar_p1_p2_por_largura(esq["p1_vao"], esq["p2_vao"], float(esq["largura"]))
+        off_pad = tuple(esq.get("offset_norm", (0.0, 0.075)))
+        ext_max = float(esq.get("ext_verga", 0.30))
+        alt_verga = float(esq.get("alt_verga", 0.10))
 
-        aberturas = sorted(esq_por_parede.get(w["id"], []), key=lambda e: e["u0"])
-        cursor = 0.0
+        p1_ext, p2_ext, _, _, off_n = calcular_extensao_verga_na_parede(
+            p1_v, p2_v, paredes_segs, max_ext=ext_max, offset_padrao=off_pad
+        )
+        # Atualiza p1_ext / p2_ext em memória para cortes e vistas
+        esq["p1_ext"] = list(p1_ext)
+        esq["p2_ext"] = list(p2_ext)
+        esq["offset_norm"] = list(off_n)
 
-        for ab in aberturas:
-            u0 = max(cursor, float(ab["u0"]))
-            u1 = min(L, float(ab["u1"]))
-            if u1 <= u0 + 0.02:
-                continue
+        amb = amb_por_nome.get(esq.get("ambiente", ""), {})
+        z_ref = float(amb.get("nivel_piso", z_piso_base))
+        eh_porta = esq.get("tipo") == "Porta"
 
-            # Trecho maciço antes da abertura
-            if u0 > cursor + 0.01:
-                malhas["paredes"].append(_prisma_retangular_orientado(pt(cursor), pt(u0), esp, z_piso_base, z_laje_sup))
+        peit = float(esq.get("peitoril", 0.0))
+        sol = float(esq.get("soleira", 0.02)) if eh_porta else 0.0
+        alt_vao = float(esq.get("altura", 2.10 if eh_porta else 1.20))
 
-            amb = amb_por_nome.get(ab.get("ambiente", ""), {})
-            z_ref = float(amb.get("nivel_piso", z_piso_base))
-            peitoril = float(ab.get("peitoril", 0.0)) if ab["tipo"] == "janela" else float(ab.get("soleira", 0.02))
-            altura_ab = float(ab.get("altura", 2.10 if ab["tipo"] == "porta" else 1.20))
-            z_ini = z_ref + (peitoril if ab["tipo"] == "janela" else 0.0)
-            z_fim = min(z_laje_sup, z_ini + altura_ab)
+        z_inf = z_ref + (sol if eh_porta else peit)
+        z_sup = min(z_laje_sup, z_inf + alt_vao)
 
-            # Peitoril abaixo da janela
-            if ab["tipo"] == "janela" and z_ini > z_piso_base + 0.01:
-                malhas["paredes"].append(_prisma_retangular_orientado(pt(u0), pt(u1), esp, z_piso_base, z_ini))
+        # Quadro 3D para visualização nítida + hover com ID individual
+        item_quadro = {
+            "id": esq["id"],
+            "p1": p1_v,
+            "p2": p2_v,
+            "z0": z_inf,
+            "z1": z_sup,
+            "info": f"<b>{esq['id']}</b> ({esq['tipo']})<br>Ambiente: {esq.get('ambiente') or '-'}<br>Larg: {esq['largura']:.2f}m | Alt: {alt_vao:.2f}m | Peit/Sol: {(sol if eh_porta else peit):.2f}m",
+        }
+        if eh_porta:
+            quadros_portas.append(item_quadro)
+            if sol > 0.002:
+                malhas["soleiras"].append(_prisma_por_offset(p1_v, p2_v, off_n, z_ref, z_ref + sol))
+            malhas["portas"].append(_prisma_retangular_orientado(p1_v, p2_v, 0.04, z_inf, z_sup))
+        else:
+            quadros_janelas.append(item_quadro)
+            malhas["janelas"].append(_prisma_retangular_orientado(p1_v, p2_v, 0.05, z_inf, z_sup))
 
-            # Verga / bandeira acima da porta ou janela
-            if z_fim < z_laje_sup - 0.01:
-                malhas["paredes"].append(_prisma_retangular_orientado(pt(u0), pt(u1), esp, z_fim, z_laje_sup))
+        # Contraverga + Alvenaria de Peitoril (para Janelas ou vãos elevados)
+        if not eh_porta and peit >= 0.15 and alt_verga > 0.005:
+            z_base_cv = max(z_piso_base, z_inf - alt_verga)
+            malhas["vergas"].append(_prisma_por_offset(p1_ext, p2_ext, off_n, z_base_cv, z_inf))
+            if z_base_cv > z_piso_base + 0.01:
+                malhas["paredes"].append(_prisma_por_offset(p1_v, p2_v, off_n, z_piso_base, z_base_cv))
+        elif z_inf > z_piso_base + 0.01 and not eh_porta:
+            malhas["paredes"].append(_prisma_por_offset(p1_v, p2_v, off_n, z_piso_base, z_inf))
 
-            # Geometria da esquadria
-            if ab["tipo"] == "porta":
-                h_sol = float(ab.get("soleira", 0.02))
-                if h_sol > 0.002:
-                    malhas["soleiras"].append(
-                        _prisma_retangular_orientado(pt(u0), pt(u1), esp + 0.02, z_ref, z_ref + h_sol)
-                    )
-                malhas["portas"].append(
-                    _prisma_retangular_orientado(pt(u0), pt(u1), 0.04, z_ref + h_sol, z_fim)
-                )
-            else:
-                malhas["janelas"].append(
-                    _prisma_retangular_orientado(pt(u0), pt(u1), 0.05, z_ini, z_fim)
-                )
+        # Verga superior + Bandeira acima da verga (Portas e Janelas)
+        if z_sup < z_laje_sup - 0.01:
+            z_topo_vg = min(z_laje_sup, z_sup + alt_verga)
+            if alt_verga > 0.005 and z_topo_vg > z_sup + 0.005:
+                malhas["vergas"].append(_prisma_por_offset(p1_ext, p2_ext, off_n, z_sup, z_topo_vg))
+            if z_laje_sup > z_topo_vg + 0.01:
+                malhas["paredes"].append(_prisma_por_offset(p1_v, p2_v, off_n, z_topo_vg, z_laje_sup))
 
-            cursor = u1
-
-        # Trecho maciço final da parede
-        if cursor < L - 0.01:
-            malhas["paredes"].append(_prisma_retangular_orientado(pt(cursor), pt(L), esp, z_piso_base, z_laje_sup))
-
-    # 2. Pilares
+    # 3. Pilares
     for pil in dados.get("pilares", []):
         cx, cy = pil["cx"], pil["cy"]
         hx, hy = pil["bx"] / 2.0, pil["by"] / 2.0
         malhas["pilares"].append(_prisma_eixo_alinhado(cx - hx, cy - hy, cx + hx, cy + hy, z_piso_base, z_laje_sup))
 
-    # 3. Vigas
+    # 4. Vigas
     for vg in dados.get("vigas", []):
         z0_v = z_piso_base + float(vg["altura_fundo_piso"])
         z1_v = z0_v + float(vg["altura"])
@@ -264,7 +294,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
             _prisma_retangular_orientado((vg["x1"], vg["y1"]), (vg["x2"], vg["y2"]), float(vg["largura"]), z0_v, z1_v)
         )
 
-    # 4. Lajes inferior e superior
+    # 5. Lajes inferior e superior
     bminx, bminy, bmaxx, bmaxy = dados.get("bounds_gerais", [0, 0, 8, 6])
     malhas["laje_piso"].append(
         _prisma_eixo_alinhado(bminx - 0.15, bminy - 0.15, bmaxx + 0.15, bmaxy + 0.15, z_piso_base - esp_laje_piso, z_piso_base)
@@ -273,13 +303,13 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         _prisma_eixo_alinhado(bminx - 0.15, bminy - 0.15, bmaxx + 0.15, bmaxy + 0.15, z_laje_sup, z_laje_sup + esp_laje_sup)
     )
 
-    # 5. Forro de gesso por ambiente (espessura 1,5 cm padrão)
+    # 6. Forro de gesso (1,5 cm) por ambiente
     for amb in dados.get("ambientes", []):
         z_g0 = float(amb.get("nivel_piso", 0.0)) + float(amb.get("altura_gesso", 2.60))
         esp_g = float(amb.get("espessura_gesso", 0.015))
         malhas["gesso"].append(_poligono_extrusao_quads(amb["poligono"], z_g0, z_g0 + esp_g))
 
-    # 6. Caixas elétricas 4x2 e 4x4 em 3D
+    # 7. Caixas elétricas 4x2 e 4x4
     for el in dados.get("eletrica", []):
         amb = amb_por_nome.get(el.get("ambiente", ""), {})
         z_ref = float(amb.get("nivel_piso", z_piso_base))
@@ -287,17 +317,10 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         larg = 0.12 if el.get("caixa") == "4x4" else 0.075
         alt = 0.12
         malhas["eletrica"].append(
-            _prisma_eixo_alinhado(
-                el["x"] - larg / 2.0,
-                el["y"] - 0.04,
-                el["x"] + larg / 2.0,
-                el["y"] + 0.04,
-                zc - alt / 2.0,
-                zc + alt / 2.0,
-            )
+            _prisma_eixo_alinhado(el["x"] - larg / 2.0, el["y"] - 0.04, el["x"] + larg / 2.0, el["y"] + 0.04, zc - alt / 2.0, zc + alt / 2.0)
         )
 
-    # 7. Telhado
+    # 8. Telhado
     telhado_info = gerar_geometria_telhado(
         dados.get("bounds_gerais", [0, 0, 8, 6]),
         cfg_global.get("telhado", {}),
@@ -305,7 +328,13 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
     )
     malhas["telhado"] = telhado_info["faces"]
 
-    return {"malhas": malhas, "telhado_info": telhado_info}
+    return {
+        "malhas": malhas,
+        "telhado_info": telhado_info,
+        "contornos_base": contornos_base,
+        "quadros_portas": quadros_portas,
+        "quadros_janelas": quadros_janelas,
+    }
 
 
 def _combinar_para_plotly_mesh(lista_prismas: list):
@@ -348,199 +377,222 @@ def _combinar_para_plotly_mesh(lista_prismas: list):
 
 def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> go.Figure:
     """
-    Visualização 3D estilo Raio-X Arquitetônico BIM com camadas alternáveis na legenda.
+    Visualização 3D Raio-X fiel ao app_bim_master.py:
+    Paredes Raio-X, Contorno Base nítido, Vergas/Contravergas 10cm/+30cm, Vãos de Portas e Janelas com IDs no hover.
     """
     malhas = modelo_3d["malhas"]
     fig = go.Figure()
 
-    camadas_cfg = [
-        ("paredes", "Paredes 3D (Faces Raio-X)", "#90a4ae", 0.28, "#37474f", 1.8),
-        ("portas", "Vãos de Porta (3D)", "#fb8c00", 0.45, "#e65100", 2.0),
-        ("soleiras", "Soleiras de Portas", "#6d4c41", 0.70, "#4e342e", 1.2),
-        ("janelas", "Vãos de Janela (3D)", "#29b6f6", 0.42, "#0277bd", 2.0),
-        ("pilares", "Pilares Estruturais", "#546e7a", 0.65, "#263238", 2.0),
-        ("vigas", "Vigas Estruturais", "#8d6e63", 0.50, "#4e342e", 1.8),
-        ("gesso", "Forro de Gesso (1,5 cm)", "#e0f7fa", 0.25, "#00acc1", 1.0),
-        ("laje_piso", "Laje de Piso", "#cfd8dc", 0.35, "#78909c", 1.0),
-        ("laje_sup", "Laje Superior", "#b0bec5", 0.20, "#607d8b", 1.0),
-        ("eletrica", "Caixas Elétricas (4x2 / 4x4)", "#e53935", 0.85, "#b71c1c", 2.0),
-    ]
-
-    for chave, nome_legenda, cor, opac, cor_borda, larg_borda in camadas_cfg:
-        xs, ys, zs, ii, jj, kk, ex, ey, ez = _combinar_para_plotly_mesh(malhas.get(chave, []))
-        if not xs:
-            continue
-        visivel_inicial = "legendonly" if chave in ("laje_sup",) else True
+    # 1. Paredes 3D (Faces Raio-X + Wireframe Superior)
+    xs, ys, zs, ii, jj, kk, ex, ey, ez = _combinar_para_plotly_mesh(malhas.get("paredes", []))
+    if xs:
         fig.add_trace(
             go.Mesh3d(
-                x=xs,
-                y=ys,
-                z=zs,
-                i=ii,
-                j=jj,
-                k=kk,
-                color=cor,
-                opacity=opac,
-                name=nome_legenda,
-                legendgroup=chave,
-                visible=visivel_inicial,
-                flatshading=True,
-                hoverinfo="name",
+                x=xs, y=ys, z=zs, i=ii, j=jj, k=kk,
+                color="#94a3b8", opacity=0.22,
+                name="Paredes 3D (Faces Raio-X)",
+                legendgroup="paredes_3d",
+                flatshading=True, hoverinfo="skip",
             )
         )
         fig.add_trace(
             go.Scatter3d(
-                x=ex,
-                y=ey,
-                z=ez,
-                mode="lines",
-                line=dict(color=cor_borda, width=larg_borda),
-                name=f"{nome_legenda} (Arestas)",
-                legendgroup=chave,
-                showlegend=False,
-                visible=visivel_inicial,
+                x=ex, y=ey, z=ez, mode="lines",
+                line=dict(color="rgba(71, 85, 105, 0.55)", width=1.6),
+                name="Paredes 3D (Wireframe)",
+                legendgroup="paredes_wire", hoverinfo="skip",
+            )
+        )
+
+    # 2. Contorno das Paredes (Base)
+    bx, by, bz = [], [], []
+    for p1, p2, zb in modelo_3d.get("contornos_base", []):
+        bx.extend([p1[0], p2[0], None])
+        by.extend([p1[1], p2[1], None])
+        bz.extend([zb, zb, None])
+    if bx:
+        fig.add_trace(
+            go.Scatter3d(
+                x=bx, y=by, z=bz, mode="lines",
+                line=dict(color="#1e293b", width=3.2),
+                name="Contorno das Paredes (Base)",
                 hoverinfo="skip",
             )
         )
 
-    # Telhado
+    # 3. Vergas e Contravergas (10cm | +30cm)
+    vxs, vys, vzs, vii, vjj, vkk, vex, vey, vez = _combinar_para_plotly_mesh(malhas.get("vergas", []))
+    if vxs:
+        fig.add_trace(
+            go.Mesh3d(
+                x=vxs, y=vys, z=vzs, i=vii, j=vjj, k=vkk,
+                color="#475569", opacity=0.55,
+                name="Vergas e Contravergas (10cm | +30cm)",
+                legendgroup="vergas_3d",
+                flatshading=True, hoverinfo="name",
+            )
+        )
+        fig.add_trace(
+            go.Scatter3d(
+                x=vex, y=vey, z=vez, mode="lines",
+                line=dict(color="#334155", width=2.0),
+                legendgroup="vergas_3d", showlegend=False, hoverinfo="skip",
+            )
+        )
+
+    # 4. Vãos de Porta e Janela (Contornos nítidos + hover com ID para edição individual)
+    for lista_q, cor_q, nome_q in [
+        (modelo_3d.get("quadros_portas", []), "#d97706", "Vãos de Porta (3D)"),
+        (modelo_3d.get("quadros_janelas", []), "#0284c7", "Vãos de Janela (3D)"),
+    ]:
+        qx, qy, qz, qtxt = [], [], [], []
+        for q in lista_q:
+            p1, p2, z0, z1 = q["p1"], q["p2"], q["z0"], q["z1"]
+            qx.extend([p1[0], p2[0], p2[0], p1[0], p1[0], None])
+            qy.extend([p1[1], p2[1], p2[1], p1[1], p1[1], None])
+            qz.extend([z0, z0, z1, z1, z0, None])
+            qtxt.extend([q["info"]] * 5 + [""])
+        if qx:
+            fig.add_trace(
+                go.Scatter3d(
+                    x=qx, y=qy, z=qz, mode="lines",
+                    line=dict(color=cor_q, width=3.8),
+                    name=nome_q,
+                    hovertext=qtxt, hoverinfo="text",
+                )
+            )
+
+    # 5. Demais camadas (Soleiras, Pilares, Vigas, Gesso, Lajes, Elétrica)
+    camadas_extras = [
+        ("soleiras", "Soleiras de Portas", "#6d4c41", 0.75, "#4e342e", 1.2, True),
+        ("pilares", "Pilares Estruturais", "#334155", 0.70, "#1e293b", 2.0, True),
+        ("vigas", "Vigas Estruturais", "#8d6e63", 0.55, "#4e342e", 1.8, True),
+        ("gesso", "Forro de Gesso (1,5 cm)", "#e0f7fa", 0.22, "#00acc1", 1.0, "legendonly"),
+        ("laje_piso", "Laje de Piso", "#cbd5e1", 0.30, "#64748b", 1.0, True),
+        ("laje_sup", "Laje Superior", "#b0bec5", 0.18, "#607d8b", 1.0, "legendonly"),
+        ("eletrica", "Caixas Elétricas (4x2 / 4x4)", "#e53935", 0.85, "#b71c1c", 2.0, True),
+    ]
+
+    for chave, nome_leg, cor, opac, cor_borda, larg_borda, vis in camadas_extras:
+        cxs, cys, czs, cii, cjj, ckk, cex, cey, cez = _combinar_para_plotly_mesh(malhas.get(chave, []))
+        if not cxs:
+            continue
+        fig.add_trace(
+            go.Mesh3d(
+                x=cxs, y=cys, z=czs, i=cii, j=cjj, k=ckk,
+                color=cor, opacity=opac,
+                name=nome_leg, legendgroup=chave, visible=vis,
+                flatshading=True, hoverinfo="name",
+            )
+        )
+        fig.add_trace(
+            go.Scatter3d(
+                x=cex, y=cey, z=cez, mode="lines",
+                line=dict(color=cor_borda, width=larg_borda),
+                legendgroup=chave, showlegend=False, visible=vis, hoverinfo="skip",
+            )
+        )
+
+    # 6. Telhado
     faces_telhado = malhas.get("telhado", [])
     if faces_telhado:
         tipo_telha = modelo_3d["telhado_info"].get("tipo_telha", "Telha Colonial")
-        cor_telha = (
-            "#bf5b37"
-            if "Colonial" in tipo_telha
-            else "#78909c" if "Trapezoidal" in tipo_telha else "#90a4ae"
-        )
+        cor_telha = "#bf5b37" if "Colonial" in tipo_telha else ("#78909c" if "Trapezoidal" in tipo_telha else "#90a4ae")
         tx, ty, tz, ti, tj, tk = [], [], [], [], [], []
         ex, ey, ez = [], [], []
         off = 0
         for f in faces_telhado:
             for p in f:
-                tx.append(p[0])
-                ty.append(p[1])
-                tz.append(p[2])
-            ti.append(off)
-            tj.append(off + 1)
-            kk_idx = off + 2
-            tk.append(kk_idx)
+                tx.append(p[0]); ty.append(p[1]); tz.append(p[2])
+            ti.append(off); tj.append(off + 1); tk.append(off + 2)
             if len(f) == 4:
-                ti.append(off)
-                tj.append(off + 2)
-                tk.append(off + 3)
+                ti.append(off); tj.append(off + 2); tk.append(off + 3)
             for idx_p in range(len(f)):
-                p_a = f[idx_p]
-                p_b = f[(idx_p + 1) % len(f)]
-                ex.extend([p_a[0], p_b[0], None])
-                ey.extend([p_a[1], p_b[1], None])
-                ez.extend([p_a[2], p_b[2], None])
+                pa, pb = f[idx_p], f[(idx_p + 1) % len(f)]
+                ex.extend([pa[0], pb[0], None]); ey.extend([pa[1], pb[1], None]); ez.extend([pa[2], pb[2], None])
             off += len(f)
-
         fig.add_trace(
             go.Mesh3d(
-                x=tx,
-                y=ty,
-                z=tz,
-                i=ti,
-                j=tj,
-                k=tk,
-                color=cor_telha,
-                opacity=0.42,
-                name=f"Telhado ({tipo_telha})",
-                legendgroup="telhado",
-                flatshading=True,
+                x=tx, y=ty, z=tz, i=ti, j=tj, k=tk,
+                color=cor_telha, opacity=0.35,
+                name=f"Telhado ({tipo_telha})", legendgroup="telhado",
+                visible="legendonly", flatshading=True,
             )
         )
         fig.add_trace(
             go.Scatter3d(
-                x=ex,
-                y=ey,
-                z=ez,
-                mode="lines",
-                line=dict(color="#4e342e", width=2.2),
-                legendgroup="telhado",
-                showlegend=False,
-                hoverinfo="skip",
+                x=ex, y=ey, z=ez, mode="lines",
+                line=dict(color="#4e342e", width=2.0),
+                legendgroup="telhado", showlegend=False, visible="legendonly", hoverinfo="skip",
             )
         )
 
-    # Plano de Corte / Linha de Vista ativa no 3D
+    # 7. Plano de Corte / Linha de Vista ativa
     if plano_corte:
         x1, y1 = plano_corte["x1"], plano_corte["y1"]
         x2, y2 = plano_corte["x2"], plano_corte["y2"]
-        z_max = modelo_3d["telhado_info"].get("z_cumeeira", 3.5) + 0.5
+        z_max = modelo_3d["telhado_info"].get("z_cumeeira", 3.5) + 0.4
         fig.add_trace(
             go.Mesh3d(
-                x=[x1, x2, x2, x1],
-                y=[y1, y2, y2, y1],
-                z=[-0.3, -0.3, z_max, z_max],
-                i=[0, 0],
-                j=[1, 2],
-                k=[2, 3],
-                color="#00e676",
-                opacity=0.22,
+                x=[x1, x2, x2, x1], y=[y1, y2, y2, y1], z=[-0.2, -0.2, z_max, z_max],
+                i=[0, 0], j=[1, 2], k=[2, 3],
+                color="#00e676", opacity=0.18,
                 name=f"Plano Ativo: {plano_corte.get('nome', 'Corte')}",
+                visible="legendonly",
             )
         )
-        # Seta indicando direção de visualização
         xm, ym = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
         nx, ny = plano_corte["nx"], plano_corte["ny"]
         fig.add_trace(
             go.Scatter3d(
-                x=[xm, xm + nx * 1.2],
-                y=[ym, ym + ny * 1.2],
-                z=[1.2, 1.2],
-                mode="lines+markers",
-                line=dict(color="#00c853", width=6),
+                x=[xm, xm + nx * 1.2], y=[ym, ym + ny * 1.2], z=[1.2, 1.2],
+                mode="lines+markers", line=dict(color="#00c853", width=6),
                 marker=dict(size=[3, 7], color="#00c853"),
                 name="Direção da Vista/Corte",
             )
         )
 
     fig.update_layout(
+        uirevision="manter_camera_3d_vistas",
         scene=dict(
+            uirevision="manter_camera_3d_vistas",
             aspectmode="data",
-            bgcolor="#ffffff",
-            xaxis=dict(title="X (m)", backgroundcolor="#fafafa", gridcolor="#e0e0e0"),
-            yaxis=dict(title="Y (m)", backgroundcolor="#fafafa", gridcolor="#e0e0e0"),
-            zaxis=dict(title="Z (m)", backgroundcolor="#fafafa", gridcolor="#e0e0e0"),
+            bgcolor="#f8fafc",
+            xaxis=dict(title="X (m)", backgroundcolor="#f1f5f9", gridcolor="#cbd5e1"),
+            yaxis=dict(title="Y (m)", backgroundcolor="#f1f5f9", gridcolor="#cbd5e1"),
+            zaxis=dict(title="Z (m)", backgroundcolor="#e2e8f0", gridcolor="#cbd5e1"),
         ),
         paper_bgcolor="#ffffff",
         margin=dict(l=0, r=0, t=10, b=0),
-        height=640,
+        height=680,
         legend=dict(
             title=dict(text="<b>Camadas 3D (Clique p/ Ocultar):</b>", font=dict(color="#ffffff", size=12)),
-            bgcolor="rgba(18, 22, 28, 0.90)",
-            bordercolor="#37474f",
+            bgcolor="rgba(15, 23, 42, 0.92)",
+            bordercolor="#475569",
             borderwidth=1,
-            font=dict(color="#eceff1", size=11),
-            x=0.99,
-            y=0.99,
-            xanchor="right",
-            yanchor="top",
+            font=dict(color="#f8fafc", size=11),
+            x=0.99, y=0.99, xanchor="right", yanchor="top",
         ),
     )
     return fig
 
 
 def exportar_maquete_3d_dxf(modelo_3d: dict) -> bytes:
-    """
-    Exporta a maquete 3D em DXF usando faces 3DFACE quadriláteras limpas (mínimo de vértices),
-    compatível com SketchUp, Blender, AutoCAD e Ingetrazo.
-    """
+    """Exporta a maquete 3D em DXF (3DFACE quadriláteros de vértices mínimos)."""
     doc = ezdxf.new("R2010")
     msp = doc.modelspace()
 
     mapa_layers = {
         "paredes": ("3D_PAREDES", 7),
+        "vergas": ("3D_VERGAS_CONTRAVERGAS", 8),
         "portas": ("3D_PORTAS", 30),
         "soleiras": ("3D_SOLEIRAS", 42),
         "janelas": ("3D_JANELAS", 4),
-        "pilares": ("3D_PILARES", 8),
+        "pilares": ("3D_PILARES", 9),
         "vigas": ("3D_VIGAS", 32),
         "gesso": ("3D_GESSO", 141),
-        "laje_piso": ("3D_LAJE_PISO", 9),
-        "laje_sup": ("3D_LAJE_SUPERIOR", 9),
+        "laje_piso": ("3D_LAJE_PISO", 252),
+        "laje_sup": ("3D_LAJE_SUPERIOR", 252),
         "eletrica": ("3D_ELETRICA", 1),
     }
 
@@ -564,7 +616,6 @@ def exportar_maquete_3d_dxf(modelo_3d: dict) -> bytes:
 
 
 def _ifc_guid() -> str:
-    # Gera identificador IFC padrão de 22 caracteres
     chars = "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz_$"
     n = uuid.uuid4().int
     out = []
@@ -576,9 +627,8 @@ def _ifc_guid() -> str:
 
 def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> bytes:
     """
-    Gera arquivo IFC4 (ISO-10303-21) nativo com paredes limpas (IfcWall) e recortes booleanos
-    paramétricos (IfcOpeningElement + IfcRelVoidsElement) exatamente como interpretado no
-    Blender (Bonsai/BlenderBIM), SketchUp e Ingetrazo.
+    Exporta IFC4 (ISO-10303-21) nativo compatível com Blender (Bonsai), SketchUp e Ingetrazo,
+    preservando as paredes com vãos reais, vergas/contravergas, portas, janelas, pilares, vigas, lajes e gesso.
     """
     linhas = []
     nid = [1]
@@ -589,12 +639,11 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
         linhas.append(f"#{idx}={texto};")
         return idx
 
-    # Cabeçalho básico de contexto e unidades (metros)
     owner = add("IFCOWNERHISTORY(#2,#5,$,.NOCHANGE.,$,$,$,0)")
     add("IFCPERSONANDORGANIZATION(#3,#4,$)")
     add("IFCPERSON($,'Arquiteto','BIM',$,$,$,$,$)")
     add("IFCORGANIZATION($,'Gerador Vistas BIM',$,$,$)")
-    add("IFCAPPLICATION(#4,'1.0','Gerador Vistas 3D & IFC','GV3D')")
+    add("IFCAPPLICATION(#4,'2.0','Gerador Vistas 3D & IFC','GV3D')")
 
     orig = add("IFCCARTESIANPOINT((0.,0.,0.))")
     dir_z = add("IFCDIRECTION((0.,0.,1.))")
@@ -620,7 +669,7 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
     add(f"IFCRELAGGREGATES('{_ifc_guid()}',#{owner},$,$,#{site},(#{bldg}))")
     add(f"IFCRELAGGREGATES('{_ifc_guid()}',#{owner},$,$,#{bldg},(#{storey}))")
 
-    elementos_pavimento = []
+    elementos = []
 
     def criar_extrusao_retangular(cx, cy, z0, lx, ly, altura, ang_rad=0.0):
         c_pt = add(f"IFCCARTESIANPOINT(({cx:.4f},{cy:.4f},{z0:.4f}))")
@@ -629,9 +678,9 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
         pl = add(f"IFCLOCALPLACEMENT(#{pl_st},#{ax3})")
         p0_2d = add("IFCCARTESIANPOINT((0.,0.))")
         ax2 = add(f"IFCAXIS2PLACEMENT2D(#{p0_2d},$)")
-        prof = add(f"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{ax2},{lx:.4f},{ly:.4f})")
+        prof = add(f"IFCRECTANGLEPROFILEDEF(.AREA.,$,#{ax2},{max(0.01, lx):.4f},{max(0.01, ly):.4f})")
         ax_ext = add(f"IFCAXIS2PLACEMENT3D(#{orig},#{dir_z},#{dir_x})")
-        solid = add(f"IFCEXTRUDEDAREASOLID(#{prof},#{ax_ext},#{dir_z},{altura:.4f})")
+        solid = add(f"IFCEXTRUDEDAREASOLID(#{prof},#{ax_ext},#{dir_z},{max(0.01, altura):.4f})")
         srep = add(f"IFCSHAPEREPRESENTATION(#{subctx},'Body','SweptSolid',(#{solid}))")
         pds = add(f"IFCPRODUCTDEFINITIONSHAPE($,$,(#{srep}))")
         return pl, pds
@@ -641,58 +690,73 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
     h_parede = max(0.5, z_laje - z_piso)
     amb_por_nome = {a["nome"]: a for a in dados.get("ambientes", [])}
 
-    esq_por_parede = {}
-    for e in dados.get("esquadrias", []):
-        esq_por_parede.setdefault(e["wall_id"], []).append(e)
-
-    # Paredes inteiras + Recortes booleanos (IfcOpeningElement) + Portas/Janelas
+    # Faces de paredes (como painéis finos/faces fiéis de vértices mínimos)
     for w in dados.get("paredes", []):
-        mx = 0.5 * (w["x1"] + w["x2"])
-        my = 0.5 * (w["y1"] + w["y2"])
+        L = float(w["comprimento"])
+        if L < 0.05:
+            continue
+        mx, my = 0.5 * (w["x1"] + w["x2"]), 0.5 * (w["y1"] + w["y2"])
         ang = math.atan2(w["y2"] - w["y1"], w["x2"] - w["x1"])
-        pl_w, pds_w = criar_extrusao_retangular(mx, my, z_piso, w["comprimento"], w["espessura"], h_parede, ang)
-        wall_id = add(f"IFCWALL('{_ifc_guid()}',#{owner},'{w['id']}',$,$,#{pl_w},#{pds_w},$,.STANDARD.)")
-        elementos_pavimento.append(wall_id)
+        pl_w, pds_w = criar_extrusao_retangular(mx, my, z_piso, L, 0.015, h_parede, ang)
+        elementos.append(add(f"IFCWALL('{_ifc_guid()}',#{owner},'{w['id']}',$,$,#{pl_w},#{pds_w},$,.STANDARD.)"))
 
-        L = w["comprimento"]
-        ux, uy = (w["x2"] - w["x1"]) / L, (w["y2"] - w["y1"]) / L
-        for ab in esq_por_parede.get(w["id"], []):
-            amb = amb_por_nome.get(ab.get("ambiente", ""), {})
-            z_ref = float(amb.get("nivel_piso", z_piso))
-            um = 0.5 * (ab["u0"] + ab["u1"])
-            ox = w["x1"] + ux * um
-            oy = w["y1"] + uy * um
-            z_ini = z_ref + (float(ab.get("peitoril", 1.10)) if ab["tipo"] == "janela" else 0.0)
-            alt_ab = float(ab.get("altura", 2.10 if ab["tipo"] == "porta" else 1.20))
+    # Esquadrias + Vergas/Contravergas + Fechamentos de peitoril e bandeira
+    for esq in dados.get("esquadrias", []):
+        p1_v, p2_v = _reajustar_p1_p2_por_largura(esq["p1_vao"], esq["p2_vao"], float(esq["largura"]))
+        p1_e, p2_e = esq.get("p1_ext", p1_v), esq.get("p2_ext", p2_v)
+        esp = float(esq.get("espessura", 0.15))
+        ang = math.atan2(p2_v[1] - p1_v[1], p2_v[0] - p1_v[0])
+        mx, my = 0.5 * (p1_v[0] + p2_v[0]), 0.5 * (p1_v[1] + p2_v[1])
+        mxe, mye = 0.5 * (p1_e[0] + p2_e[0]), 0.5 * (p1_e[1] + p2_e[1])
+        L_ext = math.hypot(p2_e[0] - p1_e[0], p2_e[1] - p1_e[1])
 
-            pl_op, pds_op = criar_extrusao_retangular(ox, oy, z_ini, ab["largura"], w["espessura"] + 0.04, alt_ab, ang)
-            op_id = add(f"IFCOPENINGELEMENT('{_ifc_guid()}',#{owner},'Vao_{ab['id']}',$,$,#{pl_op},#{pds_op},$,.OPENING.)")
-            add(f"IFCRELVOIDSELEMENT('{_ifc_guid()}',#{owner},$,$,#{wall_id},#{op_id})")
+        amb = amb_por_nome.get(esq.get("ambiente", ""), {})
+        z_ref = float(amb.get("nivel_piso", z_piso))
+        eh_porta = esq["tipo"] == "Porta"
+        peit = float(esq.get("peitoril", 0.0))
+        sol = float(esq.get("soleira", 0.02)) if eh_porta else 0.0
+        alt = float(esq.get("altura", 2.10 if eh_porta else 1.20))
+        alt_vg = float(esq.get("alt_verga", 0.10))
+        z_inf = z_ref + (sol if eh_porta else peit)
+        z_sup = min(z_laje, z_inf + alt)
 
-            pl_e, pds_e = criar_extrusao_retangular(ox, oy, z_ini, ab["largura"], 0.05, alt_ab, ang)
-            if ab["tipo"] == "porta":
-                el_id = add(f"IFCDOOR('{_ifc_guid()}',#{owner},'{ab['id']}',$,$,#{pl_e},#{pds_e},$,{alt_ab:.3f},{ab['largura']:.3f},.DOOR.,.SINGLE_SWING_LEFT.,$)")
-            else:
-                el_id = add(f"IFCWINDOW('{_ifc_guid()}',#{owner},'{ab['id']}',$,$,#{pl_e},#{pds_e},$,{alt_ab:.3f},{ab['largura']:.3f},.WINDOW.,.SINGLE_PANEL.,$)")
-            add(f"IFCRELFILLSELEMENT('{_ifc_guid()}',#{owner},$,$,#{op_id},#{el_id})")
-            elementos_pavimento.append(el_id)
+        # Porta / Janela
+        pl_e, pds_e = criar_extrusao_retangular(mx, my, z_inf, float(esq["largura"]), 0.05, z_sup - z_inf, ang)
+        if eh_porta:
+            elementos.append(add(f"IFCDOOR('{_ifc_guid()}',#{owner},'{esq['id']}',$,$,#{pl_e},#{pds_e},$,{alt:.3f},{esq['largura']:.3f},.DOOR.,.SINGLE_SWING_LEFT.,$)"))
+        else:
+            elementos.append(add(f"IFCWINDOW('{_ifc_guid()}',#{owner},'{esq['id']}',$,$,#{pl_e},#{pds_e},$,{alt:.3f},{esq['largura']:.3f},.WINDOW.,.SINGLE_PANEL.,$)"))
 
-    # Pilares
+        # Contraverga e peitoril
+        if not eh_porta and peit >= 0.15:
+            z_bcv = max(z_piso, z_inf - alt_vg)
+            pl_cv, pds_cv = criar_extrusao_retangular(mxe, mye, z_bcv, L_ext, esp, z_inf - z_bcv, ang)
+            elementos.append(add(f"IFCBEAM('{_ifc_guid()}',#{owner},'Contraverga_{esq['id']}',$,$,#{pl_cv},#{pds_cv},$,.LINTEL.)"))
+            if z_bcv > z_piso + 0.01:
+                pl_pt, pds_pt = criar_extrusao_retangular(mx, my, z_piso, float(esq["largura"]), esp, z_bcv - z_piso, ang)
+                elementos.append(add(f"IFCWALL('{_ifc_guid()}',#{owner},'Peitoril_{esq['id']}',$,$,#{pl_pt},#{pds_pt},$,.STANDARD.)"))
+
+        # Verga e bandeira
+        if z_sup < z_laje - 0.01:
+            z_tvg = min(z_laje, z_sup + alt_vg)
+            pl_vg, pds_vg = criar_extrusao_retangular(mxe, mye, z_sup, L_ext, esp, z_tvg - z_sup, ang)
+            elementos.append(add(f"IFCBEAM('{_ifc_guid()}',#{owner},'Verga_{esq['id']}',$,$,#{pl_vg},#{pds_vg},$,.LINTEL.)"))
+            if z_laje > z_tvg + 0.01:
+                pl_bd, pds_bd = criar_extrusao_retangular(mx, my, z_tvg, float(esq["largura"]), esp, z_laje - z_tvg, ang)
+                elementos.append(add(f"IFCWALL('{_ifc_guid()}',#{owner},'Bandeira_{esq['id']}',$,$,#{pl_bd},#{pds_bd},$,.STANDARD.)"))
+
+    # Pilares, Vigas, Lajes e Gesso
     for p in dados.get("pilares", []):
         pl_p, pds_p = criar_extrusao_retangular(p["cx"], p["cy"], z_piso, p["bx"], p["by"], h_parede, 0.0)
-        cid = add(f"IFCCOLUMN('{_ifc_guid()}',#{owner},'{p['id']}',$,$,#{pl_p},#{pds_p},$,.COLUMN.)")
-        elementos_pavimento.append(cid)
+        elementos.append(add(f"IFCCOLUMN('{_ifc_guid()}',#{owner},'{p['id']}',$,$,#{pl_p},#{pds_p},$,.COLUMN.)"))
 
-    # Vigas
     for v in dados.get("vigas", []):
         mx, my = 0.5 * (v["x1"] + v["x2"]), 0.5 * (v["y1"] + v["y2"])
         Lv = math.hypot(v["x2"] - v["x1"], v["y2"] - v["y1"])
         ang = math.atan2(v["y2"] - v["y1"], v["x2"] - v["x1"])
         pl_v, pds_v = criar_extrusao_retangular(mx, my, z_piso + v["altura_fundo_piso"], Lv, v["largura"], v["altura"], ang)
-        bid = add(f"IFCBEAM('{_ifc_guid()}',#{owner},'{v['id']}',$,$,#{pl_v},#{pds_v},$,.BEAM.)")
-        elementos_pavimento.append(bid)
+        elementos.append(add(f"IFCBEAM('{_ifc_guid()}',#{owner},'{v['id']}',$,$,#{pl_v},#{pds_v},$,.BEAM.)"))
 
-    # Lajes (Piso e Superior)
     bminx, bminy, bmaxx, bmaxy = dados.get("bounds_gerais", [0, 0, 8, 6])
     cx_b, cy_b = 0.5 * (bminx + bmaxx), 0.5 * (bminy + bmaxy)
     lx_b, ly_b = (bmaxx - bminx) + 0.3, (bmaxy - bminy) + 0.3
@@ -700,33 +764,27 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
     esp_s = float(cfg_global.get("espessura_laje_sup", 0.12))
 
     pl_lp, pds_lp = criar_extrusao_retangular(cx_b, cy_b, z_piso - esp_p, lx_b, ly_b, esp_p, 0.0)
-    elementos_pavimento.append(add(f"IFCSLAB('{_ifc_guid()}',#{owner},'Laje_Piso',$,$,#{pl_lp},#{pds_lp},$,.FLOOR.)"))
+    elementos.append(add(f"IFCSLAB('{_ifc_guid()}',#{owner},'Laje_Piso',$,$,#{pl_lp},#{pds_lp},$,.FLOOR.)"))
 
     pl_ls, pds_ls = criar_extrusao_retangular(cx_b, cy_b, z_laje, lx_b, ly_b, esp_s, 0.0)
-    elementos_pavimento.append(add(f"IFCSLAB('{_ifc_guid()}',#{owner},'Laje_Superior',$,$,#{pl_ls},#{pds_ls},$,.ROOF.)"))
+    elementos.append(add(f"IFCSLAB('{_ifc_guid()}',#{owner},'Laje_Superior',$,$,#{pl_ls},#{pds_ls},$,.ROOF.)"))
 
-    # Forros de gesso (1,5 cm) por ambiente
     for amb in dados.get("ambientes", []):
         bx0, by0, bx1, by1 = amb["bounds"]
         z_g = float(amb["nivel_piso"]) + float(amb["altura_gesso"])
-        pl_g, pds_g = criar_extrusao_retangular(
-            0.5 * (bx0 + bx1), 0.5 * (by0 + by1), z_g, bx1 - bx0, by1 - by0, float(amb["espessura_gesso"]), 0.0
-        )
-        elementos_pavimento.append(
-            add(f"IFCCOVERING('{_ifc_guid()}',#{owner},'Gesso_{amb['nome']}',$,$,#{pl_g},#{pds_g},$,.CEILING.)")
-        )
+        pl_g, pds_g = criar_extrusao_retangular(0.5 * (bx0 + bx1), 0.5 * (by0 + by1), z_g, bx1 - bx0, by1 - by0, float(amb["espessura_gesso"]), 0.0)
+        elementos.append(add(f"IFCCOVERING('{_ifc_guid()}',#{owner},'Gesso_{amb['nome']}',$,$,#{pl_g},#{pds_g},$,.CEILING.)"))
 
-    if elementos_pavimento:
-        refs = ",".join(f"#{e}" for e in elementos_pavimento)
+    if elementos:
+        refs = ",".join(f"#{e}" for e in elementos)
         add(f"IFCRELCONTAINEDINSPATIALSTRUCTURE('{_ifc_guid()}',#{owner},$,$,({refs}),#{storey})")
 
     header = """ISO-10303-21;
 HEADER;
 FILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');
-FILE_NAME('maquete_3d.ifc','2026-12-18T22:00:00',('Arquiteto'),('Gerador Vistas BIM'),'Python Native IFC4','Gerador Vistas BIM','');
+FILE_NAME('maquete_3d.ifc','2026-12-18T22:54:00',('Arquiteto'),('Gerador Vistas BIM'),'Python Native IFC4','Gerador Vistas BIM','');
 FILE_SCHEMA(('IFC4'));
 ENDSEC;
 DATA;
 """
-    footer = "\nENDSEC;\nEND-ISO-10303-21;\n"
-    return (header + "\n".join(linhas) + footer).encode("utf-8")
+    return (header + "\n".join(linhas) + "\nENDSEC;\nEND-ISO-10303-21;\n").encode("utf-8")
