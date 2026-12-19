@@ -1160,10 +1160,6 @@ def gerar_dxf_exemplo() -> bytes:
     msp.add_text("BANH. SUITE", dxfattribs={"layer": "ARQ_TEXTOS", "height": 0.25}).set_placement((1.5, 5.0))
     msp.add_text("SALA / COZINHA", dxfattribs={"layer": "ARQ_TEXTOS", "height": 0.25}).set_placement((5.6, 3.2))
 
-    stream = io.StringIO()
-    doc.write(stream)
-    return stream.getvalue().encode("utf-8")
-
     def _garantir_nome_unico(nome_base: str, existentes: set[str]) -> str:
     nome = (nome_base or "Ambiente").strip()[:32]
     if nome not in existentes:
@@ -1326,3 +1322,7 @@ def unir_ambientes(dados: dict, nomes_ambientes: list[str], novo_nome: str) -> t
 
     reassociar_elementos_aos_ambientes(dados)
     return True, f"{len(selecionados)} ambientes unidos em '{nome_final}' ({amb_unido['area']:.2f} m²)."
+
+    stream = io.StringIO()
+    doc.write(stream)
+    return stream.getvalue().encode("utf-8")
