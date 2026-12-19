@@ -9,7 +9,7 @@ import ezdxf
 import ezdxf.math
 import ezdxf.path
 from shapely.geometry import LineString, Point, Polygon, box
-from shapely.ops import unary_union
+from shapely.ops import split, unary_union
 
 
 def normalizar_texto(txt: str) -> str:
@@ -694,18 +694,12 @@ def _detectar_ambientes(
     textos: list[dict],
     soleiras_segs: list | None = None,
 ) -> list[dict]:
-    """
-    Reconhece cada ambiente fechado por barreira morfológica (paredes + vãos de esquadrias
-    prolongados até as bonecas + linhas de soleira/divisores), imune a micro-frestas do CAD
-    e eliminando automaticamente o exterior e o miolo interno das alvenarias.
-    """
     if not paredes_segs:
         return []
 
-    r_barreira = 0.055  # 5,5 cm -> sela frestas de até 11 cm entre linhas CAD
+    r_barreira = 0.055
     barreiras = []
 
-    # 1. Faces de paredes (com pequeno prolongamento de 3 cm nos cantos)
     for p1, p2 in paredes_segs:
         L = dist_2d(p1, p2)
         if L < 0.04:
@@ -714,7 +708,6 @@ def _detectar_ambientes(
         seg = LineString([(p1[0] - ux * 0.03, p1[1] - uy * 0.03), (p2[0] + ux * 0.03, p2[1] + uy * 0.03)])
         barreiras.append(seg.buffer(r_barreira, quad_segs=4))
 
-    # 2. Esquadrias detectadas (prolongadas 25 cm nas pontas para encaixar com folga nas paredes)
     for esq in esquadrias:
         p1, p2 = esq["p1_vao"], esq["p2_vao"]
         L = dist_2d(p1, p2)
@@ -726,7 +719,6 @@ def _detectar_ambientes(
         seg = LineString([(p1[0] - ux * ext, p1[1] - uy * ext), (p2[0] + ux * ext, p2[1] + uy * ext)])
         barreiras.append(seg.buffer(r_esq, quad_segs=4))
 
-    # 3. Linhas de soleira / divisores de ambiente (prolongadas 15 cm para encostar nas paredes)
     for p1, p2 in (soleiras_segs or []):
         L = dist_2d(p1, p2)
         if L < 0.10:
@@ -747,17 +739,14 @@ def _detectar_ambientes(
     idx = 0
 
     for p_encolhido in _iterar_poligonos(espacos_livres):
-        # Descarta a região externa (tudo que vaza para fora da edificação toca a borda do envelope)
         if p_encolhido.intersects(envelope.exterior):
             continue
 
         area_s = p_encolhido.area
         perim_s = p_encolhido.length
-        # Descarta o miolo interno das paredes duplas (15..30 cm) e frestas residuais
         if perim_s < 1e-4 or area_s < 0.35 or (2.0 * area_s) / perim_s < 0.25:
             continue
 
-        # Expande de volta os 5,5 cm para coincidir com a face interna real das paredes
         p_real = p_encolhido.buffer(r_barreira, join_style=2, mitre_limit=2.0).simplify(0.02, preserve_topology=True)
         if p_real.is_empty:
             continue
@@ -803,7 +792,6 @@ def _detectar_ambientes(
             }
         )
 
-    # Ordena do topo para baixo / esquerda para direita para ficar organizado na tabela
     ambientes.sort(key=lambda a: (-round(a["cy"], 1), round(a["cx"], 1)))
     for k, a in enumerate(ambientes, start=1):
         a["id"] = f"AMB_{k:02d}"
@@ -1004,7 +992,6 @@ def processar_planta_dxf(
             vistos.add(chave)
             paredes_limpas.append((p1, p2))
 
-    # Linhas de soleira / divisores de ambiente (para fechar passagens sem porta)
     soleiras_segs = []
     for ls in mapa_layers.get("soleiras", []):
         for ent in msp.query(f'*[layer=="{ls}"]'):
@@ -1160,7 +1147,12 @@ def gerar_dxf_exemplo() -> bytes:
     msp.add_text("BANH. SUITE", dxfattribs={"layer": "ARQ_TEXTOS", "height": 0.25}).set_placement((1.5, 5.0))
     msp.add_text("SALA / COZINHA", dxfattribs={"layer": "ARQ_TEXTOS", "height": 0.25}).set_placement((5.6, 3.2))
 
-    def _garantir_nome_unico(nome_base: str, existentes: set[str]) -> str:
+    stream = io.StringIO()
+    doc.write(stream)
+    return stream.getvalue().encode("utf-8")
+
+
+def _garantir_nome_unico(nome_base: str, existentes: set[str]) -> str:
     nome = (nome_base or "Ambiente").strip()[:32]
     if nome not in existentes:
         return nome
@@ -1243,7 +1235,6 @@ def dividir_ambiente_por_linha(
     if poly.is_empty:
         return False, "Polígono do ambiente inválido."
 
-    # Prolonga 8 cm em cada ponta para atravessar a borda sem invadir outra asa de cômodos em L
     ux, uy = (p2[0] - p1[0]) / L, (p2[1] - p1[1]) / L
     ext = 0.08
     linha = LineString([(p1[0] - ux * ext, p1[1] - uy * ext), (p2[0] + ux * ext, p2[1] + uy * ext)])
@@ -1257,7 +1248,6 @@ def dividir_ambiente_por_linha(
     if len(partes) < 2:
         return False, "A linha divisória não cruzou o ambiente de ponta a ponta. Ajuste a posição ou extensão da linha."
 
-    # Ordena de cima para baixo e da esquerda para a direita
     partes.sort(key=lambda g: (-round(g.representative_point().y, 1), round(g.representative_point().x, 1)))
 
     nomes_usados = {a["nome"] for i, a in enumerate(ambs) if i != idx_alvo}
@@ -1298,7 +1288,6 @@ def unir_ambientes(dados: dict, nomes_ambientes: list[str], novo_nome: str) -> t
     polys = [Polygon(a["poligono"]).buffer(0) for a in selecionados if len(a.get("poligono", [])) >= 4]
     uniao = unary_union(polys)
 
-    # Se estiverem separados por soleira ou parede fina (até ~40 cm), fecha a fresta mantendo cantos retos
     if uniao.geom_type != "Polygon":
         for raio_ponte in (0.08, 0.14, 0.22):
             fechado = unary_union([p.buffer(raio_ponte, join_style=2, mitre_limit=2.0) for p in polys]).buffer(
@@ -1322,7 +1311,3 @@ def unir_ambientes(dados: dict, nomes_ambientes: list[str], novo_nome: str) -> t
 
     reassociar_elementos_aos_ambientes(dados)
     return True, f"{len(selecionados)} ambientes unidos em '{nome_final}' ({amb_unido['area']:.2f} m²)."
-
-    stream = io.StringIO()
-    doc.write(stream)
-    return stream.getvalue().encode("utf-8")
