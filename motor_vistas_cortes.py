@@ -124,13 +124,25 @@ def _desenhar_caixa_eletrica_2d(u_c: float, z_c: float, caixa: str, funcao: str,
     return segs, textos
 
 
-def _desenhar_perfil_telhado_2d(u_ini: float, u_fim: float, z_base: float, z_cumeeira: float, tipo_telha: str, modo_corte: bool, tipo_geom: str) -> list[dict]:
+def _desenhar_perfil_telhado_2d(
+    u_ini: float,
+    u_fim: float,
+    z_base: float,
+    z_cumeeira: float,
+    tipo_telha: str,
+    modo_corte: bool,
+    tipo_geom: str,
+) -> list[dict]:
     segs = []
     if z_cumeeira <= z_base + 0.02:
         return segs
 
     um = 0.5 * (u_ini + u_fim)
-    perfil_topo = [(u_ini, z_base), (u_fim, z_cumeeira)] if "1 Água" in tipo_geom else [(u_ini, z_base), (um, z_cumeeira), (u_fim, z_base)]
+    perfil_topo = (
+        [(u_ini, z_base), (u_fim, z_cumeeira)]
+        if "1 Água" in tipo_geom
+        else [(u_ini, z_base), (um, z_cumeeira), (u_fim, z_base)]
+    )
     esp_telha = 0.08 if "Sanduíche" in tipo_telha else (0.06 if "Colonial" in tipo_telha else 0.04)
 
     segs.append({"camada": "telhado", "pts": [(u_ini, z_base), (u_fim, z_base)]})
@@ -146,7 +158,10 @@ def _desenhar_perfil_telhado_2d(u_ini: float, u_fim: float, z_base: float, z_cum
             n_ondas = max(6, int(comp / 0.22))
             ts = np.linspace(0, 1, n_ondas * 4)
             pts_onda = [
-                (p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t + esp_telha + 0.022 * abs(math.sin(t * n_ondas * math.pi)))
+                (
+                    p0[0] + (p1[0] - p0[0]) * t,
+                    p0[1] + (p1[1] - p0[1]) * t + esp_telha + 0.022 * abs(math.sin(t * n_ondas * math.pi)),
+                )
                 for t in ts
             ]
             segs.append({"camada": "telhado", "pts": pts_onda})
@@ -241,7 +256,7 @@ def gerar_vista_ou_corte(
                 }
             )
 
-    # 1. Lajes inferior e superior em corte + hachura de concreto (exceto fachada pura)
+    # 1. Lajes inferior e superior em corte + hachura de concreto
     segmentos.extend(_retangulo_linhas(0.0, z_piso_base - esp_piso, L_plano, z_piso_base, "lajes_corte"))
     segmentos.extend(_retangulo_linhas(0.0, z_laje_sup, L_plano, z_laje_sup + esp_laje_sup, "lajes_corte"))
     if not eh_fachada:
@@ -249,7 +264,7 @@ def gerar_vista_ou_corte(
         add_hachura(0.0, z_laje_sup, L_plano, z_laje_sup + esp_laje_sup, "concreto")
 
     # 2. Forro de gesso (1,5 cm) por ambiente + hachura de gesso + registro de pé-direito
-    gesso_por_trecho = []  # lista de (ua, ub, z_p, z_g0, z_g1, nome_amb)
+    gesso_por_trecho = []
     for amb in dados.get("ambientes", []):
         if eh_vista_interna and amb_alvo and amb["nome"] != amb_alvo:
             continue
@@ -272,11 +287,19 @@ def gerar_vista_ou_corte(
         segmentos.extend(_retangulo_linhas(ua, z_g0, ub, z_g1, "gesso_corte"))
         add_hachura(ua, z_g0, ub, z_g1, "gesso")
         gesso_por_trecho.append((ua, ub, z_p, z_g0, z_g1, amb["nome"]))
-        textos.append({"camada": "textos", "u": 0.5 * (ua + ub), "z": z_g0 - 0.14, "texto": f"{amb['nome']} (PD={amb['altura_gesso']:.2f}m)", "h": 0.09})
+        textos.append(
+            {
+                "camada": "textos",
+                "u": 0.5 * (ua + ub),
+                "z": z_g0 - 0.14,
+                "texto": f"{amb['nome']} (PD={amb['altura_gesso']:.2f}m)",
+                "h": 0.09,
+            }
+        )
 
-    # 3. Coleta esquadrias cortadas ANTES das paredes em corte para subtrair os vãos da alvenaria
-    esquadrias_cortadas = []  # (uc, hw, z_inf, z_sup, z_bcv, z_tvg)
-    esquadrias_em_vista = []  # (e_min, e_max, z_ref, z_inf, z_sup, eh_porta, esq)
+    # 3. Esquadrias cortadas (para subtrair vãos da alvenaria) e esquadrias em vista
+    esquadrias_cortadas = []
+    esquadrias_em_vista = []
 
     for esq in dados.get("esquadrias", []):
         p1, p2 = esq["p1_vao"], esq["p2_vao"]
@@ -297,7 +320,7 @@ def gerar_vista_ou_corte(
         z_inf = z_ref + (sol if eh_porta else peit)
         z_sup = min(z_laje_sup, z_inf + alt)
 
-        # Caso A: Esquadria CORTADA pelo plano de corte
+        # Caso A: Esquadria cortada pelo plano de corte
         cruza = (v1 <= 0.08 and v2 >= -0.08) or (v2 <= 0.08 and v1 >= -0.08)
         if not eh_fachada and cruza and abs(v2 - v1) > 0.10:
             t_int = (0.0 - v1) / (v2 - v1)
@@ -319,7 +342,7 @@ def gerar_vista_ou_corte(
 
                     esquadrias_cortadas.append((uc, hw, z_bcv, z_tvg))
 
-        # Caso B: Esquadria EM VISTA frontal
+        # Caso B: Esquadria em vista frontal
         if max(v1, v2) > 0.02 and min(v1, v2) <= profundidade and abs(u2 - u1) > 0.15:
             e_min, e_max = max(0.0, min(u1, u2)), min(L_plano, max(u1, u2))
             if e_max - e_min < 0.10:
@@ -332,7 +355,11 @@ def gerar_vista_ou_corte(
                 segmentos.append(
                     {
                         "camada": "esquadrias_vista",
-                        "pts": [(e_min + 0.04, z_inf + 0.03), (e_max - 0.04, 0.5 * (z_inf + z_sup)), (e_min + 0.04, z_sup - 0.04)],
+                        "pts": [
+                            (e_min + 0.04, z_inf + 0.03),
+                            (e_max - 0.04, 0.5 * (z_inf + z_sup)),
+                            (e_min + 0.04, z_sup - 0.04),
+                        ],
                     }
                 )
             else:
@@ -437,7 +464,9 @@ def gerar_vista_ou_corte(
             amb = amb_por_nome.get(el.get("ambiente", ""), {})
             z_ref = float(amb.get("nivel_piso", z_piso_base))
             zc = z_ref + float(el.get("altura_m", 0.30))
-            segs_el, txts_el = _desenhar_caixa_eletrica_2d(ue, zc, el.get("caixa", "4x2"), el.get("funcao", "Tomada Simples"), float(el.get("altura_m", 0.30)))
+            segs_el, txts_el = _desenhar_caixa_eletrica_2d(
+                ue, zc, el.get("caixa", "4x2"), el.get("funcao", "Tomada Simples"), float(el.get("altura_m", 0.30))
+            )
             segmentos.extend(segs_el)
             textos.extend(txts_el)
             if cotar_eletrica and eh_vista_interna:
@@ -451,16 +480,19 @@ def gerar_vista_ou_corte(
         beiral = float(cfg_global.get("telhado", {}).get("beiral", 0.60))
         segmentos.extend(
             _desenhar_perfil_telhado_2d(
-                -beiral, L_plano + beiral, telhado_info["z_base"], telhado_info["z_cumeeira"],
-                telhado_info["tipo_telha"], modo_corte=(plano.get("tipo") == "corte"),
+                -beiral,
+                L_plano + beiral,
+                telhado_info["z_base"],
+                telhado_info["z_cumeeira"],
+                telhado_info["tipo_telha"],
+                modo_corte=(plano.get("tipo") == "corte"),
                 tipo_geom=telhado_info.get("tipo_geometria", "2 Águas (Cumeeira X)"),
             )
         )
 
-    # 9. COTAS VERTICAIS AUTOMÁTICAS
-    # 9.A Cotas de Peitoril, Altura de Esquadria e Bandeira para cada janela/porta em vista
+    # 9. Cotas verticais automáticas
+    # 9.A Peitoril, Altura de Esquadria e Bandeira para cada janela/porta em vista
     for e_min, e_max, z_ref, z_inf, z_sup, eh_porta, esq in sorted(esquadrias_em_vista, key=lambda x: x[0]):
-        # Determina teto de referência (forro de gesso no trecho da esquadria ou laje superior)
         u_mid = 0.5 * (e_min + e_max)
         z_teto_ref = z_laje_sup
         for ua_g, ub_g, _, z_g0, _, _ in gesso_por_trecho:
@@ -468,7 +500,6 @@ def gerar_vista_ou_corte(
                 z_teto_ref = z_g0
                 break
 
-        # Posiciona a linha de cota imediatamente à direita (ou dentro) sem colidir com outra cota
         u_cota = e_max + 0.12 if (e_max + 0.25) <= L_plano else (e_min - 0.12 if e_min >= 0.25 else e_min + 0.16)
         u_ref = e_max if u_cota >= e_max else e_min
         if any(abs(u_cota - u_ex) < 0.28 for u_ex in pos_cotas_usadas):
@@ -479,16 +510,12 @@ def gerar_vista_ou_corte(
         pos_cotas_usadas.append(u_cota)
 
         if not eh_porta:
-            # Peitoril
             if z_inf - z_ref >= 0.05:
                 add_cota_v(u_cota, u_ref, z_ref, z_inf, "PEIT")
-            # Altura da Janela
             add_cota_v(u_cota, u_ref, z_inf, z_sup, esq["id"])
         else:
-            # Altura da Porta
             add_cota_v(u_cota, u_ref, z_inf, z_sup, esq["id"])
 
-        # Bandeira acima da porta/janela até forro/laje
         if z_teto_ref - z_sup >= 0.08:
             add_cota_v(u_cota, u_ref, z_sup, z_teto_ref, "")
 
@@ -497,7 +524,6 @@ def gerar_vista_ou_corte(
     u_cad2 = L_plano + 0.78
 
     if gesso_por_trecho:
-        # Usa o forro do ambiente principal da vista
         _, _, z_p_ref, z_g0_ref, z_g1_ref, _ = gesso_por_trecho[0]
         if not eh_fachada:
             add_cota_v(u_cad1, L_plano, z_piso_base - esp_piso, z_piso_base, "")
@@ -506,7 +532,6 @@ def gerar_vista_ou_corte(
             add_cota_v(u_cad1, L_plano, z_g1_ref, z_laje_sup, "")
         if not eh_fachada:
             add_cota_v(u_cad1, L_plano, z_laje_sup, z_laje_sup + esp_laje_sup, "")
-        # Cota total piso-a-laje na 2ª linha
         add_cota_v(u_cad2, L_plano, z_piso_base, z_laje_sup, "P-LAJE")
     else:
         if not eh_fachada:
@@ -515,7 +540,6 @@ def gerar_vista_ou_corte(
         if not eh_fachada:
             add_cota_v(u_cad1, L_plano, z_laje_sup, z_laje_sup + esp_laje_sup, "")
 
-    # Cota vertical do telhado (cumeeira) em cortes gerais e fachadas
     if not eh_vista_interna and telhado_info.get("faces"):
         z_bt = float(telhado_info.get("z_base", z_laje_sup + esp_laje_sup))
         z_cm = float(telhado_info.get("z_cumeeira", z_bt))
@@ -523,7 +547,7 @@ def gerar_vista_ou_corte(
             add_cota_v(u_cad1, L_plano, z_bt, z_cm, "CUM")
             add_cota_v(u_cad2, L_plano, z_piso_base, z_cm, "TOTAL")
 
-    # 9.C Em cortes que atravessam múltiplos ambientes com pés-direitos diferentes, cota PD interno de cada ambiente
+    # 9.C Cortes atravessando múltiplos ambientes: cota PD interno de cada ambiente
     if len(gesso_por_trecho) > 1:
         for ua_g, ub_g, z_p, z_g0, _, _ in gesso_por_trecho:
             u_pd_int = ua_g + 0.20
@@ -548,7 +572,12 @@ def gerar_vista_ou_corte(
     }
 
 
-def gerar_planos_ambientes_lote(dados: dict, prefixo: str = "VISTA", num_inicial: int = 1, sequencial_global: bool = False) -> list[dict]:
+def gerar_planos_ambientes_lote(
+    dados: dict,
+    prefixo: str = "VISTA",
+    num_inicial: int = 1,
+    sequencial_global: bool = False,
+) -> list[dict]:
     planos = []
     contador = num_inicial
     for amb in dados.get("ambientes", []):
@@ -571,8 +600,13 @@ def gerar_planos_ambientes_lote(dados: dict, prefixo: str = "VISTA", num_inicial
                     "direcao": cod_dir,
                     "tipo": "vista_ambiente",
                     "ambiente_alvo": amb["nome"],
-                    "x1": x1, "y1": y1, "x2": x2, "y2": y2,
-                    "nx": nx, "ny": ny, "profundidade": prof,
+                    "x1": x1,
+                    "y1": y1,
+                    "x2": x2,
+                    "y2": y2,
+                    "nx": nx,
+                    "ny": ny,
+                    "profundidade": prof,
                 }
             )
             contador += 1
@@ -591,7 +625,13 @@ def gerar_planos_fachadas(dados: dict) -> list[dict]:
     ]
 
 
-def criar_figura_planta_2d_plotly(dados: dict, plano_ativo: dict | None = None, prefixo_vista: str = "VISTA", num_inicial: int = 1, sequencial_global: bool = False) -> go.Figure:
+def criar_figura_planta_2d_plotly(
+    dados: dict,
+    plano_ativo: dict | None = None,
+    prefixo_vista: str = "VISTA",
+    num_inicial: int = 1,
+    sequencial_global: bool = False,
+) -> go.Figure:
     fig = go.Figure()
 
     wx, wy = [], []
@@ -607,21 +647,51 @@ def criar_figura_planta_2d_plotly(dados: dict, plano_ativo: dict | None = None, 
                 p1, p2 = e["p1_vao"], e["p2_vao"]
                 ex.extend([p1[0], p2[0], None])
                 ey.extend([p1[1], p2[1], None])
-                lx.append(e["cx"]); ly.append(e["cy"])
+                lx.append(e["cx"])
+                ly.append(e["cy"])
                 ltxt.append(e["id"])
         if ex:
             fig.add_trace(go.Scatter(x=ex, y=ey, mode="lines", line=dict(color=cor, width=5), name=nome))
-            fig.add_trace(go.Scatter(x=lx, y=ly, mode="text", text=ltxt, textfont=dict(color=cor, size=11), showlegend=False, hoverinfo="skip"))
+            fig.add_trace(
+                go.Scatter(
+                    x=lx,
+                    y=ly,
+                    mode="text",
+                    text=ltxt,
+                    textfont=dict(color=cor, size=11),
+                    showlegend=False,
+                    hoverinfo="skip",
+                )
+            )
 
-    px_l, py_l = [p["cx"] for p in dados.get("pilares", [])], [p["cy"] for p in dados.get("pilares", [])]
+    px_l = [p["cx"] for p in dados.get("pilares", [])]
+    py_l = [p["cy"] for p in dados.get("pilares", [])]
     if px_l:
-        fig.add_trace(go.Scatter(x=px_l, y=py_l, mode="markers", marker=dict(size=9, color="#ffb74d", symbol="square-open", line=dict(width=2)), name="Pilares"))
+        fig.add_trace(
+            go.Scatter(
+                x=px_l,
+                y=py_l,
+                mode="markers",
+                marker=dict(size=9, color="#ffb74d", symbol="square-open", line=dict(width=2)),
+                name="Pilares",
+            )
+        )
 
     el_x = [e["x"] for e in dados.get("eletrica", [])]
     el_y = [e["y"] for e in dados.get("eletrica", [])]
     el_txt = [f"{e['id']} ({e['caixa']} {e['funcao']} h={e['altura_m']:.2f}m)" for e in dados.get("eletrica", [])]
     if el_x:
-        fig.add_trace(go.Scatter(x=el_x, y=el_y, mode="markers", marker=dict(size=8, color="#ff1744"), text=el_txt, hoverinfo="text", name="Elétrica (4x2/4x4)"))
+        fig.add_trace(
+            go.Scatter(
+                x=el_x,
+                y=el_y,
+                mode="markers",
+                marker=dict(size=8, color="#ff1744"),
+                text=el_txt,
+                hoverinfo="text",
+                name="Elétrica (4x2/4x4)",
+            )
+        )
 
     sx, sy, tx, ty, t_labels = [], [], [], [], []
     cnt = num_inicial
@@ -638,8 +708,9 @@ def criar_figura_planta_2d_plotly(dados: dict, plano_ativo: dict | None = None, 
         sy.extend([cy - 0.09, cy, cy + 0.09, cy - 0.09, None])
         sx.extend([cx - 0.09, cx, cx + 0.09, cx - 0.09, None])
         sy.extend([cy + r, cy + r + 0.14, cy + r, cy + r, None])
-        tx.append(cx); ty.append(cy)
-        t_labels.append(f"<b>{amb['nome']}</b><br>{amb['area']:.2f}m² | {prefixo_vista} {cnt}..{cnt+3}")
+        tx.append(cx)
+        ty.append(cy)
+        t_labels.append(f"<b>{amb['nome']}</b><br>{amb['area']:.2f}m² | {prefixo_vista} {cnt}..{cnt + 3}")
         cnt += 4
 
     fig.add_trace(go.Scatter(x=sx, y=sy, mode="lines", line=dict(color="#00e676", width=1.5), name="Símbolo de Vistas"))
@@ -651,7 +722,9 @@ def criar_figura_planta_2d_plotly(dados: dict, plano_ativo: dict | None = None, 
         nx, ny = plano_ativo["nx"], plano_ativo["ny"]
         fig.add_trace(
             go.Scatter(
-                x=[x1, x2], y=[y1, y2], mode="lines+markers",
+                x=[x1, x2],
+                y=[y1, y2],
+                mode="lines+markers",
                 line=dict(color="#00e676", width=3.5, dash="dashdot"),
                 marker=dict(size=9, color="#00e676"),
                 name=f"Corte/Vista: {plano_ativo['nome']}",
@@ -659,7 +732,9 @@ def criar_figura_planta_2d_plotly(dados: dict, plano_ativo: dict | None = None, 
         )
         fig.add_trace(
             go.Scatter(
-                x=[xm, xm + nx * 0.9], y=[ym, ym + ny * 0.9], mode="lines+markers",
+                x=[xm, xm + nx * 0.9],
+                y=[ym, ym + ny * 0.9],
+                mode="lines+markers",
                 line=dict(color="#ffea00", width=3),
                 marker=dict(size=[4, 11], symbol=["circle", "triangle-up"], color="#ffea00"),
                 name="Sentido da Visão",
@@ -667,10 +742,13 @@ def criar_figura_planta_2d_plotly(dados: dict, plano_ativo: dict | None = None, 
         )
 
     fig.update_layout(
-        plot_bgcolor="#2e3b46", paper_bgcolor="#1e272e", font=dict(color="#eceff1"),
+        plot_bgcolor="#2e3b46",
+        paper_bgcolor="#1e272e",
+        font=dict(color="#eceff1"),
         xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#3e4e5c", title="X (m)"),
         yaxis=dict(gridcolor="#3e4e5c", title="Y (m)"),
-        margin=dict(l=10, r=10, t=30, b=10), height=540,
+        margin=dict(l=10, r=10, t=30, b=10),
+        height=540,
         legend=dict(orientation="h", yanchor="bottom", y=1.01, x=0),
     )
     return fig
@@ -679,7 +757,7 @@ def criar_figura_planta_2d_plotly(dados: dict, plano_ativo: dict | None = None, 
 def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.Figure:
     fig = go.Figure()
 
-    # 1. Prévia das hachuras em corte (alvenaria, concreto e gesso)
+    # 1. Prévia das hachuras em corte
     estilo_hach = {
         "alvenaria": ("Hachura Alvenaria", "rgba(144, 164, 174, 0.25)", "#78909c"),
         "concreto": ("Hachura Concreto", "rgba(255, 183, 77, 0.28)", "#ffb74d"),
@@ -694,14 +772,22 @@ def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.F
         hx, hy = [], []
         for poly in polys:
             for p in poly:
-                hx.append(p[0]); hy.append(p[1])
-            hx.append(poly[0][0]); hy.append(poly[0][1])
-            hx.append(None); hy.append(None)
+                hx.append(p[0])
+                hy.append(p[1])
+            hx.append(poly[0][0])
+            hy.append(poly[0][1])
+            hx.append(None)
+            hy.append(None)
         fig.add_trace(
             go.Scatter(
-                x=hx, y=hy, mode="lines", fill="toself",
-                fillcolor=fill_rgba, line=dict(color=line_col, width=0.6),
-                name=nome_h, hoverinfo="name",
+                x=hx,
+                y=hy,
+                mode="lines",
+                fill="toself",
+                fillcolor=fill_rgba,
+                line=dict(color=line_col, width=0.6),
+                name=nome_h,
+                hoverinfo="name",
             )
         )
 
@@ -712,8 +798,10 @@ def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.F
         por_camada.setdefault(cam, ([], []))
         xs, ys = por_camada[cam]
         for u, z in seg["pts"]:
-            xs.append(u); ys.append(z)
-        xs.append(None); ys.append(None)
+            xs.append(u)
+            ys.append(z)
+        xs.append(None)
+        ys.append(None)
 
     for cam, (xs, ys) in por_camada.items():
         cor = CORES_PLOTLY_CAMADA.get(cam, "#ffffff")
@@ -730,13 +818,10 @@ def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.F
         tk = 0.045
         for c in cotas_v:
             u, u_ref, z0, z1 = c["u"], c["u_ref"], c["z0"], c["z1"]
-            # Linha principal da cota
             cx.extend([u, u, None])
             cy.extend([z0 - 0.03, z1 + 0.03, None])
-            # Traços 45° nas pontas
             cx.extend([u - tk, u + tk, None, u - tk, u + tk, None])
             cy.extend([z0 - tk, z0 + tk, None, z1 - tk, z1 + tk, None])
-            # Linhas de chamada (se afastado do objeto)
             if abs(u - u_ref) > 0.04:
                 s = 1.0 if u >= u_ref else -1.0
                 cx.extend([u_ref + s * 0.03, u + s * 0.04, None, u_ref + s * 0.03, u + s * 0.04, None])
@@ -751,9 +836,13 @@ def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.F
         fig.add_trace(go.Scatter(x=cx, y=cy, mode="lines", line=dict(color=cor_cota, width=1.2), name="COTAS VERTICAIS"))
         fig.add_trace(
             go.Scatter(
-                x=tx_c, y=tz_c, mode="text", text=tt_c,
+                x=tx_c,
+                y=tz_c,
+                mode="text",
+                text=tt_c,
                 textfont=dict(size=9, color=cor_cota),
-                textposition="middle right", showlegend=False,
+                textposition="middle right",
+                showlegend=False,
             )
         )
 
@@ -764,7 +853,10 @@ def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.F
     if tx:
         fig.add_trace(
             go.Scatter(
-                x=tx, y=tz, mode="text", text=tt,
+                x=tx,
+                y=tz,
+                mode="text",
+                text=tt,
                 textfont=dict(size=10, color="#ffee58" if fundo_escuro else "#222222"),
                 showlegend=False,
             )
@@ -777,7 +869,116 @@ def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.F
         font=dict(color="#eceff1" if fundo_escuro else "#111111"),
         xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#3e4e5c" if fundo_escuro else "#e0e0e0", title="Extensão (m)"),
         yaxis=dict(gridcolor="#3e4e5c" if fundo_escuro else "#e0e0e0", title="Cota Z (m)"),
-        margin=dict(l=15, r=15, t=45, b=15), height=500,
+        margin=dict(l=15, r=15, t=45, b=15),
+        height=500,
+    )
+    return fig
+
+
+def criar_figura_ambientes_2d_plotly(
+    dados: dict,
+    ambientes_destaque: list[str] | None = None,
+    linha_divisoria: tuple[tuple[float, float], tuple[float, float]] | None = None,
+) -> go.Figure:
+    """Mapa 2D dos polígonos dos ambientes com destaque e prévia ao vivo da linha divisória manual."""
+    fig = go.Figure()
+    destaques = set(ambientes_destaque or [])
+    paleta = [
+        "rgba(56, 189, 248, 0.22)",
+        "rgba(52, 211, 153, 0.22)",
+        "rgba(251, 191, 36, 0.22)",
+        "rgba(167, 139, 250, 0.22)",
+        "rgba(244, 114, 182, 0.22)",
+        "rgba(96, 165, 250, 0.22)",
+        "rgba(163, 230, 53, 0.22)",
+    ]
+
+    tx, ty, ttxt = [], [], []
+    for idx, amb in enumerate(dados.get("ambientes", [])):
+        poly = amb.get("poligono", [])
+        if len(poly) < 3:
+            continue
+        px = [p[0] for p in poly]
+        py = [p[1] for p in poly]
+        if px[0] != px[-1] or py[0] != py[-1]:
+            px.append(px[0])
+            py.append(py[0])
+
+        eh_dest = amb["nome"] in destaques
+        cor_fill = "rgba(255, 234, 0, 0.34)" if eh_dest else paleta[idx % len(paleta)]
+        cor_borda = "#ffea00" if eh_dest else "#64748b"
+        larg_borda = 2.6 if eh_dest else 1.2
+
+        fig.add_trace(
+            go.Scatter(
+                x=px,
+                y=py,
+                mode="lines",
+                fill="toself",
+                fillcolor=cor_fill,
+                line=dict(color=cor_borda, width=larg_borda),
+                name=f"{amb['nome']} ({amb['area']:.1f}m²)",
+                hoverinfo="name",
+            )
+        )
+        tx.append(amb["cx"])
+        ty.append(amb["cy"])
+        ttxt.append(f"<b>{amb['nome']}</b><br>{amb['area']:.2f} m²")
+
+    wx, wy = [], []
+    for w in dados.get("paredes", []):
+        wx.extend([w["x1"], w["x2"], None])
+        wy.extend([w["y1"], w["y2"], None])
+    if wx:
+        fig.add_trace(
+            go.Scatter(
+                x=wx,
+                y=wy,
+                mode="lines",
+                line=dict(color="#ffffff", width=2.0),
+                name="Paredes",
+                hoverinfo="skip",
+            )
+        )
+
+    if tx:
+        fig.add_trace(
+            go.Scatter(
+                x=tx,
+                y=ty,
+                mode="text",
+                text=ttxt,
+                textfont=dict(color="#f8fafc", size=10),
+                showlegend=False,
+                hoverinfo="skip",
+            )
+        )
+
+    if linha_divisoria:
+        (x1, y1), (x2, y2) = linha_divisoria
+        fig.add_trace(
+            go.Scatter(
+                x=[x1, x2],
+                y=[y1, y2],
+                mode="lines+markers+text",
+                line=dict(color="#ff1744", width=3.5, dash="dash"),
+                marker=dict(size=10, color="#ff1744", symbol="diamond"),
+                text=["P1", "P2"],
+                textposition="top center",
+                textfont=dict(color="#ff8a80", size=11),
+                name="Linha Divisória",
+            )
+        )
+
+    fig.update_layout(
+        plot_bgcolor="#263238",
+        paper_bgcolor="#1e272e",
+        font=dict(color="#eceff1"),
+        xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#37474f", title="X (m)"),
+        yaxis=dict(gridcolor="#37474f", title="Y (m)"),
+        margin=dict(l=10, r=10, t=25, b=10),
+        height=480,
+        showlegend=False,
     )
     return fig
 
@@ -865,7 +1066,7 @@ def _adicionar_cota_vertical_dxf(
         except Exception:
             pass
 
-    # Cota Vetorial Arquitetônica (Traço 45° + Chamadas + Texto rotacionado 90°)
+    # Cota vetorial arquitetônica (Traço 45° + Chamadas + Texto rotacionado 90°)
     tk = 0.04
     msp.add_line((x_cota, y0 - 0.04), (x_cota, y1 + 0.04), dxfattribs={"layer": layer_dxf})
     msp.add_line((x_cota - tk, y0 - tk), (x_cota + tk, y0 + tk), dxfattribs={"layer": layer_dxf})
@@ -914,7 +1115,10 @@ def exportar_vistas_dxf(
             if not sequencial_global:
                 cnt = num_inicial
             _desenhar_simbolo_4_vistas_dxf(msp, amb["cx"], amb["cy"], mapa_real["simbolos"], prefixo_vista, cnt)
-            msp.add_text(f"{amb['nome']} ({amb['area']:.2f}m2)", dxfattribs={"layer": mapa_real["textos"], "height": 0.14}).set_placement((amb["cx"] - 0.45, amb["cy"] - 0.65))
+            msp.add_text(
+                f"{amb['nome']} ({amb['area']:.2f}m2)",
+                dxfattribs={"layer": mapa_real["textos"], "height": 0.14},
+            ).set_placement((amb["cx"] - 0.45, amb["cy"] - 0.65))
             cnt += 4
         bminx, bminy, bmaxx, bmaxy = dados_planta.get("bounds_gerais", [0, 0, 8, 6])
         y_base_grade = bminy - 7.5
@@ -965,101 +1169,18 @@ def exportar_vistas_dxf(
                     modo_nativo=modo_cota_nativo,
                 )
 
-        # 4. Textos e título da prancha/vista
+        # 4. Textos e título da vista
         for txt in vista.get("textos", []):
             layer_dxf = mapa_real.get(txt["camada"], mapa_real["textos"])
-            msp.add_text(txt["texto"], dxfattribs={"layer": layer_dxf, "height": txt.get("h", 0.08)}).set_placement((ox + txt["u"], oy + txt["z"]))
+            msp.add_text(
+                txt["texto"],
+                dxfattribs={"layer": layer_dxf, "height": txt.get("h", 0.08)},
+            ).set_placement((ox + txt["u"], oy + txt["z"]))
 
         u_max = vista.get("u_max", 4.0)
         msp.add_line((ox - 0.3, oy - 0.55), (ox + u_max + 0.3, oy - 0.55), dxfattribs={"layer": mapa_real["simbolos"]})
         msp.add_text(vista["nome"], dxfattribs={"layer": mapa_real["textos"], "height": 0.18}).set_placement((ox, oy - 0.90))
 
-def criar_figura_ambientes_2d_plotly(
-dados: dict,
-ambientes_destaque: list[str] | None = None,
-linha_divisoria: tuple[tuple[float, float], tuple[float, float]] | None = None,
-) -> go.Figure:
-"""Mapa 2D dos polígonos dos ambientes com destaque e prévia ao vivo da linha divisória manual."""
-fig = go.Figure()
-destaques = set(ambientes_destaque or [])
-paleta = [
-    "rgba(56, 189, 248, 0.22)",
-    "rgba(52, 211, 153, 0.22)",
-    "rgba(251, 191, 36, 0.22)",
-    "rgba(167, 139, 250, 0.22)",
-    "rgba(244, 114, 182, 0.22)",
-    "rgba(96, 165, 250, 0.22)",
-    "rgba(163, 230, 53, 0.22)",
-]
-
-tx, ty, ttxt = [], [], []
-for idx, amb in enumerate(dados.get("ambientes", [])):
-    poly = amb.get("poligono", [])
-    if len(poly) < 3:
-        continue
-    px = [p[0] for p in poly]
-    py = [p[1] for p in poly]
-    if px[0] != px[-1] or py[0] != py[-1]:
-        px.append(px[0]); py.append(py[0])
-
-    eh_dest = amb["nome"] in destaques
-    cor_fill = "rgba(255, 234, 0, 0.34)" if eh_dest else paleta[idx % len(paleta)]
-    cor_borda = "#ffea00" if eh_dest else "#64748b"
-    larg_borda = 2.6 if eh_dest else 1.2
-
-    fig.add_trace(
-        go.Scatter(
-            x=px, y=py, mode="lines", fill="toself",
-            fillcolor=cor_fill, line=dict(color=cor_borda, width=larg_borda),
-            name=f"{amb['nome']} ({amb['area']:.1f}m²)",
-            hoverinfo="name",
-        )
-    )
-    tx.append(amb["cx"])
-    ty.append(amb["cy"])
-    ttxt.append(f"<b>{amb['nome']}</b><br>{amb['area']:.2f} m²")
-
-# Paredes reais sobre os ambientes
-wx, wy = [], []
-for w in dados.get("paredes", []):
-    wx.extend([w["x1"], w["x2"], None])
-    wy.extend([w["y1"], w["y2"], None])
-if wx:
-    fig.add_trace(go.Scatter(x=wx, y=wy, mode="lines", line=dict(color="#ffffff", width=2.0), name="Paredes", hoverinfo="skip"))
-
-if tx:
-    fig.add_trace(
-        go.Scatter(
-            x=tx, y=ty, mode="text", text=ttxt,
-            textfont=dict(color="#f8fafc", size=10),
-            showlegend=False, hoverinfo="skip",
-        )
-    )
-
-# Prévia ao vivo da linha divisória manual P1 -> P2
-if linha_divisoria:
-    (x1, y1), (x2, y2) = linha_divisoria
-    fig.add_trace(
-        go.Scatter(
-            x=[x1, x2], y=[y1, y2],
-            mode="lines+markers+text",
-            line=dict(color="#ff1744", width=3.5, dash="dash"),
-            marker=dict(size=10, color="#ff1744", symbol="diamond"),
-            text=["P1", "P2"], textposition="top center",
-            textfont=dict(color="#ff8a80", size=11),
-            name="Linha Divisória",
-        )
-    )
-
-fig.update_layout(
-    plot_bgcolor="#263238", paper_bgcolor="#1e272e", font=dict(color="#eceff1"),
-    xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#37474f", title="X (m)"),
-    yaxis=dict(gridcolor="#37474f", title="Y (m)"),
-    margin=dict(l=10, r=10, t=25, b=10), height=480,
-    showlegend=False,
-)
-return fig
-    
     stream = io.StringIO()
     doc.write(stream)
     return stream.getvalue().encode("utf-8")
