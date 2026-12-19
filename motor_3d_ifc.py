@@ -100,7 +100,13 @@ def _poligono_extrusao_quads(coords_2d: list, z0: float, z1: float):
 def gerar_geometria_telhado(bounds: list[float], cfg_telhado: dict, z_base_telhado: float) -> dict:
     tipo_geom = cfg_telhado.get("tipo_geometria", "2 Águas (Cumeeira X)")
     if tipo_geom == "Sem Telhado":
-        return {"faces": [], "tipo_telha": cfg_telhado.get("tipo_telha", "Telha Colonial"), "z_cumeeira": z_base_telhado, "z_base": z_base_telhado, "h_cumeeira": 0.0}
+        return {
+            "faces": [],
+            "tipo_telha": cfg_telhado.get("tipo_telha", "Telha Colonial"),
+            "z_cumeeira": z_base_telhado,
+            "z_base": z_base_telhado,
+            "h_cumeeira": 0.0,
+        }
 
     minx, miny, maxx, maxy = bounds
     beiral = float(cfg_telhado.get("beiral", 0.60))
@@ -182,11 +188,8 @@ def _reajustar_p1_p2_por_largura(p1_v, p2_v, largura_nova: float):
 
 def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
     """
-    Constrói a maquete 3D exatamente no padrão fiel do app_bim_master.py:
-    - Faces reais das paredes do DXF (4 vértices por face)
-    - Fechamentos de peitoril e bandeira alinhados às duas faces da parede hospedeira
-    - Vergas e Contravergas (10 cm de altura | até +30 cm para cada lado, parando na quina)
-    - Portas, Soleiras, Janelas (cada uma com altura/peitoril individual), Pilares, Vigas, Gesso, Lajes, Elétrica e Telhado
+    Constrói a maquete 3D com faces reais das paredes, fechamentos de peitoril e bandeira,
+    vergas/contravergas (10cm/+30cm), portas, janelas, pilares, vigas, lajes, gesso, elétrica e telhado.
     """
     z_piso_base = float(cfg_global.get("nivel_piso_base", 0.0))
     esp_laje_piso = float(cfg_global.get("espessura_laje_piso", 0.12))
@@ -229,7 +232,6 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         p1_ext, p2_ext, _, _, off_n = calcular_extensao_verga_na_parede(
             p1_v, p2_v, paredes_segs, max_ext=ext_max, offset_padrao=off_pad
         )
-        # Atualiza p1_ext / p2_ext em memória para cortes e vistas
         esq["p1_ext"] = list(p1_ext)
         esq["p2_ext"] = list(p2_ext)
         esq["offset_norm"] = list(off_n)
@@ -245,14 +247,19 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         z_inf = z_ref + (sol if eh_porta else peit)
         z_sup = min(z_laje_sup, z_inf + alt_vao)
 
-        # Quadro 3D para visualização nítida + hover com ID individual
+        rot_peit = f"Soleira: {sol:.2f}m" if eh_porta else f"Peitoril: {peit:.2f}m"
         item_quadro = {
             "id": esq["id"],
             "p1": p1_v,
             "p2": p2_v,
             "z0": z_inf,
             "z1": z_sup,
-            "info": f"<b>{esq['id']}</b> ({esq['tipo']})<br>Ambiente: {esq.get('ambiente') or '-'}<br>Larg: {esq['largura']:.2f}m | Alt: {alt_vao:.2f}m | Peit/Sol: {(sol if eh_porta else peit):.2f}m",
+            "info": (
+                f"<b>{esq['id']} ({esq['tipo']})</b><br>"
+                f"Ambiente: {esq.get('ambiente') or '(Sem ambiente)'}<br>"
+                f"Larg: {esq['largura']:.2f}m | Alt: {alt_vao:.2f}m | {rot_peit}<br>"
+                f"<i>Clique na linha para editar</i>"
+            ),
         }
         if eh_porta:
             quadros_portas.append(item_quadro)
@@ -263,7 +270,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
             quadros_janelas.append(item_quadro)
             malhas["janelas"].append(_prisma_retangular_orientado(p1_v, p2_v, 0.05, z_inf, z_sup))
 
-        # Contraverga + Alvenaria de Peitoril (para Janelas ou vãos elevados)
+        # Contraverga + Alvenaria de Peitoril (Janelas)
         if not eh_porta and peit >= 0.15 and alt_verga > 0.005:
             z_base_cv = max(z_piso_base, z_inf - alt_verga)
             malhas["vergas"].append(_prisma_por_offset(p1_ext, p2_ext, off_n, z_base_cv, z_inf))
@@ -303,11 +310,25 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         _prisma_eixo_alinhado(bminx - 0.15, bminy - 0.15, bmaxx + 0.15, bmaxy + 0.15, z_laje_sup, z_laje_sup + esp_laje_sup)
     )
 
-    # 6. Forro de gesso (1,5 cm) por ambiente
+    # 6. Forro de gesso (1,5 cm) e marcadores clicáveis de ambientes
+    rotulos_ambientes = []
     for amb in dados.get("ambientes", []):
-        z_g0 = float(amb.get("nivel_piso", 0.0)) + float(amb.get("altura_gesso", 2.60))
+        z_p_amb = float(amb.get("nivel_piso", 0.0))
+        z_g0 = z_p_amb + float(amb.get("altura_gesso", 2.60))
         esp_g = float(amb.get("espessura_gesso", 0.015))
         malhas["gesso"].append(_poligono_extrusao_quads(amb["poligono"], z_g0, z_g0 + esp_g))
+        rotulos_ambientes.append(
+            {
+                "id": amb["id"],
+                "nome": amb["nome"],
+                "x": float(amb["cx"]),
+                "y": float(amb["cy"]),
+                "z": z_p_amb + 0.05,
+                "area": float(amb.get("area", 0.0)),
+                "nivel_piso": z_p_amb,
+                "altura_gesso": float(amb.get("altura_gesso", 2.70)),
+            }
+        )
 
     # 7. Caixas elétricas 4x2 e 4x4
     for el in dados.get("eletrica", []):
@@ -334,6 +355,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "contornos_base": contornos_base,
         "quadros_portas": quadros_portas,
         "quadros_janelas": quadros_janelas,
+        "rotulos_ambientes": rotulos_ambientes,
     }
 
 
@@ -375,15 +397,39 @@ def _combinar_para_plotly_mesh(lista_prismas: list):
     return xs, ys, zs, ii, jj, kk, edge_x, edge_y, edge_z
 
 
+def _amostrar_retangulo_3d(p1, p2, z0: float, z1: float, n_div: int = 6):
+    """Subdivide as 4 arestas do quadro 3D para permitir clique e hover em qualquer trecho da linha."""
+    cantos = [
+        (p1[0], p1[1], z0),
+        (p2[0], p2[1], z0),
+        (p2[0], p2[1], z1),
+        (p1[0], p1[1], z1),
+        (p1[0], p1[1], z0),
+    ]
+    xs, ys, zs = [], [], []
+    for i in range(4):
+        a, b = cantos[i], cantos[i + 1]
+        for k in range(n_div):
+            t = k / float(n_div)
+            xs.append(a[0] + (b[0] - a[0]) * t)
+            ys.append(a[1] + (b[1] - a[1]) * t)
+            zs.append(a[2] + (b[2] - a[2]) * t)
+    xs.append(cantos[0][0])
+    ys.append(cantos[0][1])
+    zs.append(cantos[0][2])
+    return xs, ys, zs
+
+
 def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> go.Figure:
     """
-    Visualização 3D Raio-X fiel ao app_bim_master.py:
-    Paredes Raio-X, Contorno Base nítido, Vergas/Contravergas 10cm/+30cm, Vãos de Portas e Janelas com IDs no hover.
+    Visualização 3D Raio-X interativa:
+    - Vãos de Porta e Janela subdivididos com customdata (ID) para clique direto na linha
+    - Marcadores de Ambientes clicáveis para renomear e ajustar forro/piso direto no 3D
     """
     malhas = modelo_3d["malhas"]
     fig = go.Figure()
 
-    # 1. Paredes 3D (Faces Raio-X + Wireframe Superior)
+    # 1. Paredes 3D (Faces Raio-X + Wireframe)
     xs, ys, zs, ii, jj, kk, ex, ey, ez = _combinar_para_plotly_mesh(malhas.get("paredes", []))
     if xs:
         fig.add_trace(
@@ -429,7 +475,7 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
                 color="#475569", opacity=0.55,
                 name="Vergas e Contravergas (10cm | +30cm)",
                 legendgroup="vergas_3d",
-                flatshading=True, hoverinfo="name",
+                flatshading=True, hoverinfo="skip",
             )
         )
         fig.add_trace(
@@ -440,29 +486,57 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
             )
         )
 
-    # 4. Vãos de Porta e Janela (Contornos nítidos + hover com ID para edição individual)
+    # 4. Vãos de Porta e Janela clicáveis em qualquer trecho da linha
     for lista_q, cor_q, nome_q in [
         (modelo_3d.get("quadros_portas", []), "#d97706", "Vãos de Porta (3D)"),
         (modelo_3d.get("quadros_janelas", []), "#0284c7", "Vãos de Janela (3D)"),
     ]:
-        qx, qy, qz, qtxt = [], [], [], []
+        qx, qy, qz, qtxt, qcd = [], [], [], [], []
         for q in lista_q:
-            p1, p2, z0, z1 = q["p1"], q["p2"], q["z0"], q["z1"]
-            qx.extend([p1[0], p2[0], p2[0], p1[0], p1[0], None])
-            qy.extend([p1[1], p2[1], p2[1], p1[1], p1[1], None])
-            qz.extend([z0, z0, z1, z1, z0, None])
-            qtxt.extend([q["info"]] * 5 + [""])
+            rxs, rys, rzs = _amostrar_retangulo_3d(q["p1"], q["p2"], q["z0"], q["z1"], n_div=6)
+            qx.extend(rxs + [None])
+            qy.extend(rys + [None])
+            qz.extend(rzs + [None])
+            qtxt.extend([q["info"]] * len(rxs) + [""])
+            qcd.extend([f"ESQ:{q['id']}"] * len(rxs) + [""])
         if qx:
             fig.add_trace(
                 go.Scatter3d(
                     x=qx, y=qy, z=qz, mode="lines",
-                    line=dict(color=cor_q, width=3.8),
+                    line=dict(color=cor_q, width=4.5),
                     name=nome_q,
-                    hovertext=qtxt, hoverinfo="text",
+                    customdata=qcd,
+                    hovertext=qtxt,
+                    hoverinfo="text",
                 )
             )
 
-    # 5. Demais camadas (Soleiras, Pilares, Vigas, Gesso, Lajes, Elétrica)
+    # 5. Marcadores clicáveis dos Ambientes no piso (permite renomear/editar gesso direto no 3D)
+    rots_amb = modelo_3d.get("rotulos_ambientes", [])
+    if rots_amb:
+        fig.add_trace(
+            go.Scatter3d(
+                x=[a["x"] for a in rots_amb],
+                y=[a["y"] for a in rots_amb],
+                z=[a["z"] for a in rots_amb],
+                mode="markers+text",
+                text=[a["nome"] for a in rots_amb],
+                textposition="top center",
+                textfont=dict(color="#0f172a", size=10),
+                marker=dict(size=5, color="#0ea5e9", symbol="diamond", line=dict(color="#0369a1", width=1)),
+                customdata=[f"AMB:{a['id']}" for a in rots_amb],
+                hovertext=[
+                    f"<b>{a['nome']}</b> ({a['area']:.2f} m²)<br>"
+                    f"Piso: {a['nivel_piso']:+.2f}m | Forro Gesso: {a['altura_gesso']:.2f}m<br>"
+                    f"<i>Clique para renomear/editar ambiente</i>"
+                    for a in rots_amb
+                ],
+                hoverinfo="text",
+                name="Ambientes (Clique p/ Editar)",
+            )
+        )
+
+    # 6. Demais camadas
     camadas_extras = [
         ("soleiras", "Soleiras de Portas", "#6d4c41", 0.75, "#4e342e", 1.2, True),
         ("pilares", "Pilares Estruturais", "#334155", 0.70, "#1e293b", 2.0, True),
@@ -482,7 +556,7 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
                 x=cxs, y=cys, z=czs, i=cii, j=cjj, k=ckk,
                 color=cor, opacity=opac,
                 name=nome_leg, legendgroup=chave, visible=vis,
-                flatshading=True, hoverinfo="name",
+                flatshading=True, hoverinfo="skip",
             )
         )
         fig.add_trace(
@@ -493,7 +567,7 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
             )
         )
 
-    # 6. Telhado
+    # 7. Telhado
     faces_telhado = malhas.get("telhado", [])
     if faces_telhado:
         tipo_telha = modelo_3d["telhado_info"].get("tipo_telha", "Telha Colonial")
@@ -516,7 +590,7 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
                 x=tx, y=ty, z=tz, i=ti, j=tj, k=tk,
                 color=cor_telha, opacity=0.35,
                 name=f"Telhado ({tipo_telha})", legendgroup="telhado",
-                visible="legendonly", flatshading=True,
+                visible="legendonly", flatshading=True, hoverinfo="skip",
             )
         )
         fig.add_trace(
@@ -527,7 +601,7 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
             )
         )
 
-    # 7. Plano de Corte / Linha de Vista ativa
+    # 8. Plano de Corte / Linha de Vista ativa
     if plano_corte:
         x1, y1 = plano_corte["x1"], plano_corte["y1"]
         x2, y2 = plano_corte["x2"], plano_corte["y2"]
@@ -538,7 +612,7 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
                 i=[0, 0], j=[1, 2], k=[2, 3],
                 color="#00e676", opacity=0.18,
                 name=f"Plano Ativo: {plano_corte.get('nome', 'Corte')}",
-                visible="legendonly",
+                visible="legendonly", hoverinfo="skip",
             )
         )
         xm, ym = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
@@ -548,7 +622,7 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
                 x=[xm, xm + nx * 1.2], y=[ym, ym + ny * 1.2], z=[1.2, 1.2],
                 mode="lines+markers", line=dict(color="#00c853", width=6),
                 marker=dict(size=[3, 7], color="#00c853"),
-                name="Direção da Vista/Corte",
+                name="Direção da Vista/Corte", hoverinfo="skip",
             )
         )
 
@@ -626,10 +700,7 @@ def _ifc_guid() -> str:
 
 
 def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> bytes:
-    """
-    Exporta IFC4 (ISO-10303-21) nativo compatível com Blender (Bonsai), SketchUp e Ingetrazo,
-    preservando as paredes com vãos reais, vergas/contravergas, portas, janelas, pilares, vigas, lajes e gesso.
-    """
+    """Exporta IFC4 (ISO-10303-21) nativo compatível com Blender (Bonsai), SketchUp e Ingetrazo."""
     linhas = []
     nid = [1]
 
@@ -690,7 +761,6 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
     h_parede = max(0.5, z_laje - z_piso)
     amb_por_nome = {a["nome"]: a for a in dados.get("ambientes", [])}
 
-    # Faces de paredes (como painéis finos/faces fiéis de vértices mínimos)
     for w in dados.get("paredes", []):
         L = float(w["comprimento"])
         if L < 0.05:
@@ -700,7 +770,6 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
         pl_w, pds_w = criar_extrusao_retangular(mx, my, z_piso, L, 0.015, h_parede, ang)
         elementos.append(add(f"IFCWALL('{_ifc_guid()}',#{owner},'{w['id']}',$,$,#{pl_w},#{pds_w},$,.STANDARD.)"))
 
-    # Esquadrias + Vergas/Contravergas + Fechamentos de peitoril e bandeira
     for esq in dados.get("esquadrias", []):
         p1_v, p2_v = _reajustar_p1_p2_por_largura(esq["p1_vao"], esq["p2_vao"], float(esq["largura"]))
         p1_e, p2_e = esq.get("p1_ext", p1_v), esq.get("p2_ext", p2_v)
@@ -720,14 +789,12 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
         z_inf = z_ref + (sol if eh_porta else peit)
         z_sup = min(z_laje, z_inf + alt)
 
-        # Porta / Janela
         pl_e, pds_e = criar_extrusao_retangular(mx, my, z_inf, float(esq["largura"]), 0.05, z_sup - z_inf, ang)
         if eh_porta:
             elementos.append(add(f"IFCDOOR('{_ifc_guid()}',#{owner},'{esq['id']}',$,$,#{pl_e},#{pds_e},$,{alt:.3f},{esq['largura']:.3f},.DOOR.,.SINGLE_SWING_LEFT.,$)"))
         else:
             elementos.append(add(f"IFCWINDOW('{_ifc_guid()}',#{owner},'{esq['id']}',$,$,#{pl_e},#{pds_e},$,{alt:.3f},{esq['largura']:.3f},.WINDOW.,.SINGLE_PANEL.,$)"))
 
-        # Contraverga e peitoril
         if not eh_porta and peit >= 0.15:
             z_bcv = max(z_piso, z_inf - alt_vg)
             pl_cv, pds_cv = criar_extrusao_retangular(mxe, mye, z_bcv, L_ext, esp, z_inf - z_bcv, ang)
@@ -736,7 +803,6 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
                 pl_pt, pds_pt = criar_extrusao_retangular(mx, my, z_piso, float(esq["largura"]), esp, z_bcv - z_piso, ang)
                 elementos.append(add(f"IFCWALL('{_ifc_guid()}',#{owner},'Peitoril_{esq['id']}',$,$,#{pl_pt},#{pds_pt},$,.STANDARD.)"))
 
-        # Verga e bandeira
         if z_sup < z_laje - 0.01:
             z_tvg = min(z_laje, z_sup + alt_vg)
             pl_vg, pds_vg = criar_extrusao_retangular(mxe, mye, z_sup, L_ext, esp, z_tvg - z_sup, ang)
@@ -745,7 +811,6 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
                 pl_bd, pds_bd = criar_extrusao_retangular(mx, my, z_tvg, float(esq["largura"]), esp, z_laje - z_tvg, ang)
                 elementos.append(add(f"IFCWALL('{_ifc_guid()}',#{owner},'Bandeira_{esq['id']}',$,$,#{pl_bd},#{pds_bd},$,.STANDARD.)"))
 
-    # Pilares, Vigas, Lajes e Gesso
     for p in dados.get("pilares", []):
         pl_p, pds_p = criar_extrusao_retangular(p["cx"], p["cy"], z_piso, p["bx"], p["by"], h_parede, 0.0)
         elementos.append(add(f"IFCCOLUMN('{_ifc_guid()}',#{owner},'{p['id']}',$,$,#{pl_p},#{pds_p},$,.COLUMN.)"))
@@ -782,7 +847,7 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
     header = """ISO-10303-21;
 HEADER;
 FILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');
-FILE_NAME('maquete_3d.ifc','2026-12-18T22:54:00',('Arquiteto'),('Gerador Vistas BIM'),'Python Native IFC4','Gerador Vistas BIM','');
+FILE_NAME('maquete_3d.ifc','2026-12-19T13:45:00',('Arquiteto'),('Gerador Vistas BIM'),'Python Native IFC4','Gerador Vistas BIM','');
 FILE_SCHEMA(('IFC4'));
 ENDSEC;
 DATA;
