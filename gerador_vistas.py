@@ -1,3 +1,4 @@
+import copy
 import hashlib
 import json
 import pandas as pd
@@ -27,6 +28,10 @@ if "cortes_personalizados" not in st.session_state:
     st.session_state.cortes_personalizados = []
 if "versao_editor_esq" not in st.session_state:
     st.session_state.versao_editor_esq = 0
+if "versao_editor_amb" not in st.session_state:
+    st.session_state.versao_editor_amb = 0
+if "historico_ambientes" not in st.session_state:
+    st.session_state.historico_ambientes = []
 if "cfg_global" not in st.session_state:
     st.session_state.cfg_global = {}
 
@@ -78,6 +83,13 @@ def _garantir_estrutura_cfg():
 _garantir_estrutura_cfg()
 
 
+def _salvar_snapshot_ambientes(dados_atual: dict):
+    hist = st.session_state.historico_ambientes
+    hist.append(copy.deepcopy(dados_atual["ambientes"]))
+    if len(hist) > 10:
+        hist.pop(0)
+
+
 def _carregar_bytes_dxf(conteudo: bytes):
     h = hashlib.md5(conteudo).hexdigest()[:10]
     if h != st.session_state.dxf_hash:
@@ -85,10 +97,11 @@ def _carregar_bytes_dxf(conteudo: bytes):
         st.session_state.dxf_hash = h
         st.session_state.inspecao = mdxf.inspecionar_dxf(conteudo)
         st.session_state.dados_planta = None
+        st.session_state.historico_ambientes = []
 
 
 # ==============================================================================
-# SIDEBAR: NEON / JSON + UPLOAD DXF + MAPEAMENTO SEPARADO DE PORTAS E JANELAS
+# SIDEBAR: NEON / JSON + UPLOAD DXF + MAPEAMENTO SEPARADO DE LAYERS
 # ==============================================================================
 with st.sidebar:
     st.title("🏛️ Gerador BIM & Vistas")
@@ -118,7 +131,9 @@ with st.sidebar:
                         st.session_state.cfg_global = carregado.get("cfg_global", {})
                         _garantir_estrutura_cfg()
                         st.session_state.cortes_personalizados = carregado.get("cortes_personalizados", [])
+                        st.session_state.historico_ambientes = []
                         st.session_state.versao_editor_esq += 1
+                        st.session_state.versao_editor_amb += 1
                         st.rerun()
         else:
             st.info("Configure `DATABASE_URL` nos Secrets para ativar o Neon PostgreSQL.")
@@ -147,7 +162,9 @@ with st.sidebar:
             st.session_state.cfg_global = pacote.get("cfg_global", {})
             _garantir_estrutura_cfg()
             st.session_state.cortes_personalizados = pacote.get("cortes_personalizados", [])
+            st.session_state.historico_ambientes = []
             st.session_state.versao_editor_esq += 1
+            st.session_state.versao_editor_amb += 1
             st.rerun()
 
     st.divider()
@@ -172,7 +189,9 @@ with st.sidebar:
             alt_verga_padrao=pe["altura_verga"],
             ext_verga_padrao=pe["extensao_verga"],
         )
+        st.session_state.historico_ambientes = []
         st.session_state.versao_editor_esq += 1
+        st.session_state.versao_editor_amb += 1
         st.rerun()
 
     if st.session_state.inspecao:
@@ -189,6 +208,7 @@ with st.sidebar:
         l_portas = st.multiselect("Portas (Layers de Portas / Arcos)", layers_disp, default=sug.get("portas", []))
         l_janelas = st.multiselect("Janelas (Layers de Janelas)", layers_disp, default=sug.get("janelas", []))
         exigir_vao_jan = st.checkbox("Exigir vão aberto na parede p/ Janelas (evita falsas janelas)", value=True)
+        l_soleiras = st.multiselect("Soleiras / Divisores de Ambiente (Opcional)", layers_disp, default=sug.get("soleiras", []))
         l_pilares = st.multiselect("Pilares (Opcional)", layers_disp, default=sug.get("pilares", []))
         l_vigas = st.multiselect("Vigas (Opcional)", layers_disp, default=sug.get("vigas", []))
         l_eletrica = st.multiselect("Blocos Elétricos (4x2/4x4)", layers_disp, default=sug.get("eletrica", []))
@@ -200,6 +220,7 @@ with st.sidebar:
                 "paredes": l_paredes,
                 "portas": l_portas,
                 "janelas": l_janelas,
+                "soleiras": l_soleiras,
                 "pilares": l_pilares,
                 "vigas": l_vigas,
                 "eletrica": l_eletrica,
@@ -217,7 +238,9 @@ with st.sidebar:
                 alt_verga_padrao=pe["altura_verga"],
                 ext_verga_padrao=pe["extensao_verga"],
             )
+            st.session_state.historico_ambientes = []
             st.session_state.versao_editor_esq += 1
+            st.session_state.versao_editor_amb += 1
             st.success("Planta lida com sucesso!")
             st.rerun()
 
@@ -226,13 +249,12 @@ with st.sidebar:
 # ÁREA PRINCIPAL
 # ==============================================================================
 if st.session_state.dados_planta is None:
-    st.info("👈 Suba o arquivo **.DXF** na barra lateral, escolha separadamente as layers de **Paredes**, **Portas** e **Janelas** e clique em **Processar / Re-ler DXF**.")
+    st.info("👈 Suba o arquivo **.DXF** na barra lateral, escolha separadamente as layers de **Paredes**, **Portas**, **Janelas** e **Soleiras** e clique em **Processar / Re-ler DXF**.")
     st.stop()
 
 dados = st.session_state.dados_planta
 cfg = st.session_state.cfg_global
 
-# Garante campo 'ativa' em esquadrias de projetos antigos
 for e_chk in dados.get("esquadrias", []):
     e_chk.setdefault("ativa", True)
 
@@ -256,11 +278,11 @@ aba_3d, aba_esq, aba_param, aba_cortes, aba_export = st.tabs(
 )
 
 # ==============================================================================
-# ABA 2: EDIÇÃO INDIVIDUAL DE PORTAS E JANELAS (COM ATIVA/DESATIVAR)
+# ABA 2: EDIÇÃO INDIVIDUAL DE PORTAS E JANELAS
 # ==============================================================================
 with aba_esq:
     st.subheader("🚪🪟 Ajuste Individual de Portas, Janelas, Peitoris e Vergas")
-    st.caption("Passe o mouse sobre os vãos no 3D ou veja os códigos `P01`, `J01`... na Planta 2D. Você pode ajustar peitoril/altura individualmente, alternar Porta/Janela ou desmarcar **Ativa** para remover qualquer vão indevido.")
+    st.caption("Passe o mouse sobre os vãos no 3D ou veja os códigos `P01`, `J01`... na Planta 2D. Ajuste peitoril/altura individualmente ou desmarque **Ativa** para remover qualquer vão indevido.")
 
     pe = cfg["padrao_esquadrias"]
     with st.expander("📐 Padrões Globais (Aplicar em Lote se desejar)", expanded=False):
@@ -347,7 +369,7 @@ with aba_esq:
 
 
 # ==============================================================================
-# ABA 3: AMBIENTES, ELÉTRICA, VIGAS E TELHADO
+# ABA 3: AMBIENTES (DIVIDIR / UNIR MANUALMENTE), ELÉTRICA, VIGAS E TELHADO
 # ==============================================================================
 with aba_param:
     st.subheader("1. Lajes e Níveis Estruturais")
@@ -379,7 +401,7 @@ with aba_param:
         df_amb,
         use_container_width=True,
         hide_index=True,
-        key="ed_ambientes",
+        key=f"ed_ambientes_v{st.session_state.versao_editor_amb}",
         column_config={
             "nome": st.column_config.TextColumn("Ambiente"),
             "area": st.column_config.NumberColumn("Área (m²)", disabled=True, format="%.2f"),
@@ -410,6 +432,117 @@ with aba_param:
         st.session_state.versao_editor_esq += 1
         st.success("Alturas das esquadrias atualizadas por ambiente!")
         st.rerun()
+
+    # Ferramenta Interativa: Dividir ou Unir Ambientes Manualmente
+    with st.expander("✂️ Dividir Ambiente Aberto ou 🔗 Unir Dois Ambientes Manualmente", expanded=True):
+        col_ferr, col_mapa_amb = st.columns([1.05, 1.35])
+        nomes_amb_atual = [a["nome"] for a in dados["ambientes"]]
+        destaques_mapa = []
+        linha_previa = None
+
+        with col_ferr:
+            acao_amb = st.radio("Operação:", ["✂️ Dividir Ambiente Aberto", "🔗 Unir Ambientes"], horizontal=True)
+
+            if acao_amb == "✂️ Dividir Ambiente Aberto" and nomes_amb_atual:
+                amb_div_nome = st.selectbox("Ambiente a dividir:", nomes_amb_atual, key="sel_amb_div")
+                amb_div = next(a for a in dados["ambientes"] if a["nome"] == amb_div_nome)
+                destaques_mapa = [amb_div_nome]
+                ax0, ay0, ax1, ay1 = amb_div["bounds"]
+                dx_a = max(0.20, ax1 - ax0)
+                dy_a = max(0.20, ay1 - ay0)
+
+                modo_linha = st.radio(
+                    "Tipo de linha divisória:",
+                    ["Horizontal (corta em Y)", "Vertical (corta em X)", "Livre (P1 → P2)"],
+                    horizontal=True,
+                )
+
+                if modo_linha == "Horizontal (corta em Y)":
+                    y_corte = st.slider(
+                        "Posição Y da linha divisória (m):",
+                        float(ay0 + 0.05), float(ay1 - 0.05),
+                        float(round(0.5 * (ay0 + ay1), 2)), 0.05,
+                        key=f"div_y_{amb_div_nome}",
+                    )
+                    x_ini, x_fim = st.slider(
+                        "Trecho em X (ajuste para cômodos em L):",
+                        float(ax0), float(ax1), (float(ax0), float(ax1)), 0.05,
+                        key=f"div_xspan_{amb_div_nome}",
+                    )
+                    p1_div, p2_div = (x_ini, y_corte), (x_fim, y_corte)
+
+                elif modo_linha == "Vertical (corta em X)":
+                    x_corte = st.slider(
+                        "Posição X da linha divisória (m):",
+                        float(ax0 + 0.05), float(ax1 - 0.05),
+                        float(round(0.5 * (ax0 + ax1), 2)), 0.05,
+                        key=f"div_x_{amb_div_nome}",
+                    )
+                    y_ini, y_fim = st.slider(
+                        "Trecho em Y (ajuste para cômodos em L):",
+                        float(ay0), float(ay1), (float(ay0), float(ay1)), 0.05,
+                        key=f"div_yspan_{amb_div_nome}",
+                    )
+                    p1_div, p2_div = (x_corte, y_ini), (x_corte, y_fim)
+
+                else:
+                    cp1, cp2 = st.columns(2)
+                    x1_l = cp1.number_input("P1 X (m)", value=float(round(ax0, 2)), step=0.10, key=f"p1x_{amb_div_nome}")
+                    y1_l = cp2.number_input("P1 Y (m)", value=float(round(ay0 + 0.5 * dy_a, 2)), step=0.10, key=f"p1y_{amb_div_nome}")
+                    x2_l = cp1.number_input("P2 X (m)", value=float(round(ax1, 2)), step=0.10, key=f"p2x_{amb_div_nome}")
+                    y2_l = cp2.number_input("P2 Y (m)", value=float(round(ay0 + 0.5 * dy_a, 2)), step=0.10, key=f"p2y_{amb_div_nome}")
+                    p1_div, p2_div = (x1_l, y1_l), (x2_l, y2_l)
+
+                linha_previa = (p1_div, p2_div)
+                cn1, cn2 = st.columns(2)
+                nome_p1 = cn1.text_input("Nome da Parte 1", value=f"{amb_div_nome} 1")
+                nome_p2 = cn2.text_input("Nome da Parte 2", value=f"{amb_div_nome} 2")
+
+                if st.button("✂️ Dividir Ambiente Agora", type="primary", use_container_width=True):
+                    _salvar_snapshot_ambientes(dados)
+                    ok, msg = mdxf.dividir_ambiente_por_linha(dados, amb_div_nome, p1_div, p2_div, nome_p1, nome_p2)
+                    if ok:
+                        st.session_state.versao_editor_amb += 1
+                        st.session_state.versao_editor_esq += 1
+                        st.success(msg)
+                        st.rerun()
+                    else:
+                        st.session_state.historico_ambientes.pop()
+                        st.warning(msg)
+
+            elif acao_amb == "🔗 Unir Ambientes":
+                ambs_unir = st.multiselect("Selecione 2 ou mais ambientes adjacentes:", nomes_amb_atual, key="ms_amb_unir")
+                destaques_mapa = ambs_unir
+                sug_uniao = " / ".join(ambs_unir[:2])[:32] if len(ambs_unir) >= 2 else "Ambiente Integrado"
+                novo_nome_uniao = st.text_input("Nome do Ambiente Unificado:", value=sug_uniao)
+
+                if st.button("🔗 Unir Ambientes Selecionados", type="primary", use_container_width=True, disabled=len(ambs_unir) < 2):
+                    _salvar_snapshot_ambientes(dados)
+                    ok, msg = mdxf.unir_ambientes(dados, ambs_unir, novo_nome_uniao)
+                    if ok:
+                        st.session_state.versao_editor_amb += 1
+                        st.session_state.versao_editor_esq += 1
+                        st.success(msg)
+                        st.rerun()
+                    else:
+                        st.session_state.historico_ambientes.pop()
+                        st.warning(msg)
+
+            if st.session_state.historico_ambientes:
+                if st.button("↩️ Desfazer Última Divisão / União", use_container_width=True):
+                    dados["ambientes"] = st.session_state.historico_ambientes.pop()
+                    mdxf.reassociar_elementos_aos_ambientes(dados)
+                    st.session_state.versao_editor_amb += 1
+                    st.session_state.versao_editor_esq += 1
+                    st.rerun()
+
+        with col_mapa_amb:
+            fig_amb = mvc.criar_figura_ambientes_2d_plotly(
+                dados,
+                ambientes_destaque=destaques_mapa,
+                linha_divisoria=linha_previa,
+            )
+            st.plotly_chart(fig_amb, use_container_width=True)
 
     st.divider()
     st.subheader("3. Pontos Elétricos nas Vistas (Caixas 4x2 e 4x4)")
@@ -484,7 +617,6 @@ with aba_param:
             tcfg["altura_cumeeira"] = ct1.number_input("Altura da Cumeeira (m)", 0.20, 5.00, float(tcfg["altura_cumeeira"]), 0.10)
         tcfg["beiral"] = ct2.number_input("Beiral (m)", 0.0, 2.0, float(tcfg["beiral"]), 0.10)
 
-# Filtra apenas esquadrias marcadas como ativas para 3D, vistas, cortes e exportações
 dados_ativos = {
     **dados,
     "esquadrias": [e for e in dados.get("esquadrias", []) if e.get("ativa", True)],
