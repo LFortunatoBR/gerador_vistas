@@ -3,6 +3,8 @@ import math
 import ezdxf
 import numpy as np
 import plotly.graph_objects as go
+from shapely.geometry import LineString, Point, Polygon, box
+from shapely.ops import unary_union
 
 
 LAYERS_PADRAO_SAIDA = {
@@ -55,6 +57,7 @@ OPCOES_DXF_PADRAO = {
     "escala_gesso": 0.10,
     "incluir_cotas": True,
     "cotar_eletrica": True,
+    "ocultar_linhas_ocultas": True,
     "modo_cota_dxf": "Cota Nativa AutoCAD (DIMENSION)",
 }
 
@@ -92,6 +95,118 @@ def _subtrair_intervalos_z(z_min: float, z_max: float, recortes: list[tuple[floa
                     novos.append((rb, b))
         livres = novos
     return [(a, b) for a, b in livres if (b - a) >= 0.01]
+
+
+def _extrair_poligonos_sh(geom):
+    if geom is None or geom.is_empty:
+        return
+    gt = geom.geom_type
+    if gt == "Polygon":
+        yield geom
+    elif gt in ("MultiPolygon", "GeometryCollection"):
+        for g in geom.geoms:
+            yield from _extrair_poligonos_sh(g)
+
+
+def _extrair_linhas_sh(geom):
+    if geom is None or geom.is_empty:
+        return
+    gt = geom.geom_type
+    if gt == "LineString":
+        yield geom
+    elif gt in ("MultiLineString", "GeometryCollection"):
+        for g in geom.geoms:
+            yield from _extrair_linhas_sh(g)
+
+
+def _poligonos_para_segmentos(geom, camada: str) -> list[dict]:
+    segs = []
+    for poly in _extrair_poligonos_sh(geom):
+        if poly.area < 0.015:
+            continue
+        ext = list(poly.exterior.coords)
+        if len(ext) >= 4:
+            segs.append({"camada": camada, "pts": ext})
+        for interior in poly.interiors:
+            coords_int = list(interior.coords)
+            if len(coords_int) >= 4:
+                segs.append({"camada": camada, "pts": coords_int})
+    return segs
+
+
+def _clip_segmentos_contra_oclusor(segs_list: list[dict], occluder) -> list[dict]:
+    """Recorta segmentos 2D removendo qualquer trecho escondido atrás do polígono oclusor."""
+    if occluder is None or occluder.is_empty:
+        return segs_list
+    try:
+        occ_clip = occluder.buffer(0.004)
+    except Exception:
+        occ_clip = occluder
+
+    saida = []
+    for seg in segs_list:
+        pts = seg.get("pts", [])
+        if len(pts) < 2:
+            continue
+        try:
+            vis = LineString(pts).difference(occ_clip)
+            for ls in _extrair_linhas_sh(vis):
+                if ls.length >= 0.015:
+                    saida.append({"camada": seg["camada"], "pts": list(ls.coords)})
+        except Exception:
+            saida.append(seg)
+    return saida
+
+
+def _recortar_segmento_profundidade(u1: float, v1: float, u2: float, v2: float, v_min: float, v_max: float):
+    """Recorta um segmento (u, v) ao intervalo de profundidade [v_min, v_max]."""
+    if max(v1, v2) < v_min or min(v1, v2) > v_max:
+        return None
+    dv = v2 - v1
+    if abs(dv) < 1e-6:
+        if v_min <= v1 <= v_max:
+            return u1, v1, u2, v2
+        return None
+    t0 = (v_min - v1) / dv
+    t1 = (v_max - v1) / dv
+    tmin, tmax = (t0, t1) if t0 <= t1 else (t1, t0)
+    a = max(0.0, tmin)
+    b = min(1.0, tmax)
+    if b <= a + 1e-5:
+        return None
+    return (
+        u1 + a * (u2 - u1),
+        v1 + a * dv,
+        u1 + b * (u2 - u1),
+        v1 + b * dv,
+    )
+
+
+def _desenhar_esquadria_vista_segs(e_min: float, e_max: float, z_ref: float, z_inf: float, z_sup: float, eh_porta: bool, sol: float) -> list[dict]:
+    segs = []
+    if eh_porta:
+        if sol > 0.002:
+            segs.extend(_retangulo_linhas(e_min, z_ref, e_max, z_inf, "esquadrias_vista"))
+        segs.extend(_retangulo_linhas(e_min, z_inf, e_max, z_sup, "esquadrias_vista"))
+        if (e_max - e_min) > 0.12 and (z_sup - z_inf) > 0.12:
+            segs.extend(_retangulo_linhas(e_min + 0.04, z_inf + 0.03, e_max - 0.04, z_sup - 0.04, "esquadrias_vista"))
+            segs.append(
+                {
+                    "camada": "esquadrias_vista",
+                    "pts": [
+                        (e_min + 0.04, z_inf + 0.03),
+                        (e_max - 0.04, 0.5 * (z_inf + z_sup)),
+                        (e_min + 0.04, z_sup - 0.04),
+                    ],
+                }
+            )
+    else:
+        segs.extend(_retangulo_linhas(e_min, z_inf, e_max, z_sup, "esquadrias_vista"))
+        if (e_max - e_min) > 0.12 and (z_sup - z_inf) > 0.12:
+            segs.extend(_retangulo_linhas(e_min + 0.04, z_inf + 0.04, e_max - 0.04, z_sup - 0.04, "esquadrias_vista"))
+            em = 0.5 * (e_min + e_max)
+            segs.append({"camada": "esquadrias_vista", "pts": [(em, z_inf + 0.04), (em, z_sup - 0.04)]})
+    return segs
 
 
 def _desenhar_caixa_eletrica_2d(u_c: float, z_c: float, caixa: str, funcao: str, altura_label: float):
@@ -196,6 +311,7 @@ def gerar_vista_ou_corte(
     incluir_hachuras = bool(opc.get("incluir_hachuras", True))
     incluir_cotas = bool(opc.get("incluir_cotas", True))
     cotar_eletrica = bool(opc.get("cotar_eletrica", True))
+    ocultar_ocultas = bool(opc.get("ocultar_linhas_ocultas", True))
 
     x1, y1, x2, y2 = plano["x1"], plano["y1"], plano["x2"], plano["y2"]
     dx, dy = x2 - x1, y2 - y1
@@ -256,14 +372,7 @@ def gerar_vista_ou_corte(
                 }
             )
 
-    # 1. Lajes inferior e superior em corte + hachura de concreto
-    segmentos.extend(_retangulo_linhas(0.0, z_piso_base - esp_piso, L_plano, z_piso_base, "lajes_corte"))
-    segmentos.extend(_retangulo_linhas(0.0, z_laje_sup, L_plano, z_laje_sup + esp_laje_sup, "lajes_corte"))
-    if not eh_fachada:
-        add_hachura(0.0, z_piso_base - esp_piso, L_plano, z_piso_base, "concreto")
-        add_hachura(0.0, z_laje_sup, L_plano, z_laje_sup + esp_laje_sup, "concreto")
-
-    # 2. Forro de gesso (1,5 cm) opcional por ambiente + registro de trechos de pé-direito
+    # 1. Forro de gesso (1,5 cm) opcional por ambiente (em cortes e vistas internas)
     trechos_ambientes = []  # (ua, ub, z_p, z_teto, z_g1, tem_gesso, nome)
     for amb in dados.get("ambientes", []):
         if eh_vista_interna and amb_alvo and amb["nome"] != amb_alvo:
@@ -312,9 +421,9 @@ def gerar_vista_ou_corte(
                 }
             )
 
-    # 3. Esquadrias cortadas (para subtrair vãos da alvenaria) e esquadrias em vista
+    # 2. Coleta elementos EM CORTE (v = 0) e elementos EM VISTA (0.02 < v <= profundidade)
     esquadrias_cortadas = []
-    esquadrias_em_vista = []
+    itens_vista = []
 
     for esq in dados.get("esquadrias", []):
         p1, p2 = esq["p1_vao"], esq["p2_vao"]
@@ -335,6 +444,7 @@ def gerar_vista_ou_corte(
         z_inf = z_ref + (sol if eh_porta else peit)
         z_sup = min(z_laje_sup, z_inf + alt)
 
+        # Caso A: Esquadria CORTADA pelo plano v = 0
         cruza = (v1 <= 0.08 and v2 >= -0.08) or (v2 <= 0.08 and v1 >= -0.08)
         if not eh_fachada and cruza and abs(v2 - v1) > 0.10:
             t_int = (0.0 - v1) / (v2 - v1)
@@ -356,43 +466,26 @@ def gerar_vista_ou_corte(
 
                     esquadrias_cortadas.append((uc, hw, z_bcv, z_tvg))
 
-        if max(v1, v2) > 0.02 and min(v1, v2) <= profundidade and abs(u2 - u1) > 0.15:
-            e_min, e_max = max(0.0, min(u1, u2)), min(L_plano, max(u1, u2))
-            if e_max - e_min < 0.10:
-                continue
-            if eh_porta:
-                if sol > 0.002:
-                    segmentos.extend(_retangulo_linhas(e_min, z_ref, e_max, z_inf, "esquadrias_vista"))
-                segmentos.extend(_retangulo_linhas(e_min, z_inf, e_max, z_sup, "esquadrias_vista"))
-                segmentos.extend(_retangulo_linhas(e_min + 0.04, z_inf + 0.03, e_max - 0.04, z_sup - 0.04, "esquadrias_vista"))
-                segmentos.append(
-                    {
-                        "camada": "esquadrias_vista",
-                        "pts": [
-                            (e_min + 0.04, z_inf + 0.03),
-                            (e_max - 0.04, 0.5 * (z_inf + z_sup)),
-                            (e_min + 0.04, z_sup - 0.04),
-                        ],
-                    }
-                )
-            else:
-                segmentos.extend(_retangulo_linhas(e_min, z_inf, e_max, z_sup, "esquadrias_vista"))
-                segmentos.extend(_retangulo_linhas(e_min + 0.04, z_inf + 0.04, e_max - 0.04, z_sup - 0.04, "esquadrias_vista"))
-                em = 0.5 * (e_min + e_max)
-                segmentos.append({"camada": "esquadrias_vista", "pts": [(em, z_inf + 0.04), (em, z_sup - 0.04)]})
+        # Caso B: Esquadria EM VISTA frontal (para oclusão por profundidade)
+        rec_e = _recortar_segmento_profundidade(u1, v1, u2, v2, 0.02, profundidade)
+        if rec_e is not None:
+            ru1, rv1, ru2, rv2 = rec_e
+            if abs(ru2 - ru1) > 0.15:
+                e_min, e_max = max(0.0, min(ru1, ru2)), min(L_plano, max(ru1, ru2))
+                if e_max - e_min >= 0.10:
+                    v_front = max(0.02, 0.5 * (rv1 + rv2) - esp_w / 2.0)
+                    z_bot_col = min(z_piso_base, z_ref)
+                    itens_vista.append(
+                        {
+                            "kind": "esquadria",
+                            "v": v_front,
+                            "poly": box(e_min, z_bot_col, e_max, z_laje_sup),
+                            "poly_ab": box(e_min, z_inf, e_max, z_sup),
+                            "data": (e_min, e_max, z_ref, z_inf, z_sup, eh_porta, sol, alt, esq),
+                        }
+                    )
 
-            textos.append(
-                {
-                    "camada": "textos",
-                    "u": 0.5 * (e_min + e_max),
-                    "z": z_sup + 0.06,
-                    "texto": f"{esq['id']} ({esq['largura']:.2f}x{alt:.2f})",
-                    "h": 0.065,
-                }
-            )
-            esquadrias_em_vista.append((e_min, e_max, z_ref, z_inf, z_sup, eh_porta, esq))
-
-    # 4. Faces reais das paredes em corte (+ hachura de alvenaria recortada nos vãos) e em vista
+    # 3. Paredes em corte (v = 0) e em vista (para oclusão)
     cortes_u = []
     for w in dados.get("paredes", []):
         u1, v1 = proj(w["x1"], w["y1"])
@@ -408,10 +501,19 @@ def gerar_vista_ou_corte(
                     if -0.05 <= uc <= L_plano + 0.05:
                         cortes_u.append(uc)
 
-        if max(v1, v2) > 0.02 and min(v1, v2) <= profundidade and abs(u2 - u1) > 0.08:
-            ua, ub = max(0.0, min(u1, u2)), min(L_plano, max(u1, u2))
-            if ub > ua + 0.04:
-                segmentos.extend(_retangulo_linhas(ua, z_piso_base, ub, z_laje_sup, "paredes_vista"))
+        rec_w = _recortar_segmento_profundidade(u1, v1, u2, v2, 0.02, profundidade)
+        if rec_w is not None:
+            ru1, rv1, ru2, rv2 = rec_w
+            if abs(ru2 - ru1) > 0.08:
+                ua, ub = max(0.0, min(ru1, ru2)), min(L_plano, max(ru1, ru2))
+                if ub > ua + 0.04:
+                    itens_vista.append(
+                        {
+                            "kind": "parede",
+                            "v": 0.5 * (rv1 + rv2),
+                            "poly": box(ua, z_piso_base, ub, z_laje_sup),
+                        }
+                    )
 
     cortes_u.sort()
     i = 0
@@ -433,18 +535,28 @@ def gerar_vista_ou_corte(
             segmentos.append({"camada": "paredes_corte", "pts": [(cortes_u[i], z_piso_base), (cortes_u[i], z_laje_sup)]})
             i += 1
 
-    # 5. Pilares (+ hachura de concreto quando em corte)
+    # 4. Pilares em corte ou em vista
     for pil in dados.get("pilares", []):
         up, vp = proj(pil["cx"], pil["cy"])
         if -0.2 <= up <= L_plano + 0.2 and -0.25 <= vp <= profundidade:
             em_corte = (not eh_fachada) and (abs(vp) <= max(pil["bx"], pil["by"]) * 0.7)
-            camada_p = "pilares_corte" if em_corte else "paredes_vista"
             larg_p = pil["bx"] if abs(tx) >= abs(ty) else pil["by"]
-            segmentos.extend(_retangulo_linhas(up - larg_p / 2.0, z_piso_base, up + larg_p / 2.0, z_laje_sup, camada_p))
+            prof_p = pil["by"] if abs(tx) >= abs(ty) else pil["bx"]
             if em_corte:
+                segmentos.extend(_retangulo_linhas(up - larg_p / 2.0, z_piso_base, up + larg_p / 2.0, z_laje_sup, "pilares_corte"))
                 add_hachura(up - larg_p / 2.0, z_piso_base, up + larg_p / 2.0, z_laje_sup, "concreto")
+            elif vp > 0.02:
+                pa, pb = max(0.0, up - larg_p / 2.0), min(L_plano, up + larg_p / 2.0)
+                if pb > pa + 0.02:
+                    itens_vista.append(
+                        {
+                            "kind": "pilar",
+                            "v": max(0.02, vp - prof_p / 2.0),
+                            "poly": box(pa, z_piso_base, pb, z_laje_sup),
+                        }
+                    )
 
-    # 6. Vigas (+ hachura de concreto em corte)
+    # 5. Vigas em corte ou em vista
     for vg in dados.get("vigas", []):
         u1, v1 = proj(vg["x1"], vg["y1"])
         u2, v2 = proj(vg["x2"], vg["y2"])
@@ -460,13 +572,22 @@ def gerar_vista_ou_corte(
                     hw_v = vg["largura"] / 2.0
                     segmentos.extend(_retangulo_linhas(uc - hw_v, z0_v, uc + hw_v, z1_v, "vigas_corte"))
                     add_hachura(uc - hw_v, z0_v, uc + hw_v, z1_v, "concreto")
-        elif not eh_fachada and max(v1, v2) > 0.0 and min(v1, v2) <= profundidade and abs(u2 - u1) > 0.15:
-            ua, ub = max(0.0, min(u1, u2)), min(L_plano, max(u1, u2))
-            if ub > ua + 0.05:
-                segmentos.extend(_retangulo_linhas(ua, z0_v, ub, z1_v, "vigas_corte"))
+        elif not eh_fachada:
+            rec_v = _recortar_segmento_profundidade(u1, v1, u2, v2, 0.02, profundidade)
+            if rec_v is not None:
+                ru1, rv1, ru2, rv2 = rec_v
+                if abs(ru2 - ru1) > 0.15:
+                    ua, ub = max(0.0, min(ru1, ru2)), min(L_plano, max(ru1, ru2))
+                    if ub > ua + 0.05:
+                        itens_vista.append(
+                            {
+                                "kind": "viga",
+                                "v": max(0.02, 0.5 * (rv1 + rv2) - vg["largura"] / 2.0),
+                                "poly": box(ua, z0_v, ub, z1_v),
+                            }
+                        )
 
-    # 7. Pontos Elétricos (Caixas 4x2 / 4x4) + cota vertical de altura opcional
-    pos_cotas_usadas = []
+    # 6. Pontos elétricos (caixas 4x2 / 4x4) para avaliação de visibilidade
     for el in dados.get("eletrica", []):
         if eh_fachada:
             continue
@@ -477,6 +598,110 @@ def gerar_vista_ou_corte(
             amb = amb_por_nome.get(el.get("ambiente", ""), {})
             z_ref = float(amb.get("nivel_piso", z_piso_base))
             zc = z_ref + float(el.get("altura_m", 0.30))
+            itens_vista.append(
+                {
+                    "kind": "eletrica",
+                    "v": max(0.02, ve - 0.10),
+                    "ue": ue,
+                    "zc": zc,
+                    "z_ref": z_ref,
+                    "el": el,
+                }
+            )
+
+    # 7. MOTOR DE REMOÇÃO DE LINHAS OCULTAS (OCLUSÃO POR PLANOS DE PROFUNDIDADE)
+    itens_vista.sort(key=lambda it: it["v"])
+
+    planos_prof = []
+    tol_plano_v = 0.08  # 8 cm: une face frontal da parede e esquadria, separa face posterior (10..15 cm)
+    for it in itens_vista:
+        if not planos_prof or (it["v"] - planos_prof[-1][0]["v"]) > tol_plano_v:
+            planos_prof.append([it])
+        else:
+            planos_prof[-1].append(it)
+
+    occluder = None
+    esquadrias_em_vista = []
+    pos_cotas_usadas = []
+    u_vis_lista = []
+
+    for grupo in planos_prof:
+        occ_ativo = occluder if ocultar_ocultas else None
+
+        # 7.A Paredes e colunas de esquadria deste plano de profundidade
+        polys_par = [it["poly"] for it in grupo if it["kind"] in ("parede", "esquadria")]
+        if polys_par:
+            if ocultar_ocultas:
+                try:
+                    uniao_plano = unary_union(polys_par).buffer(0.015, join_style=2, mitre_limit=2.0).buffer(
+                        -0.015, join_style=2, mitre_limit=2.0
+                    )
+                except Exception:
+                    uniao_plano = unary_union(polys_par)
+                vis_par = uniao_plano.difference(occ_ativo) if occ_ativo is not None else uniao_plano
+                segs_par = _poligonos_para_segmentos(vis_par, "paredes_vista")
+                segmentos.extend(segs_par)
+                for p_vis in _extrair_poligonos_sh(vis_par):
+                    if p_vis.area >= 0.015:
+                        b0, _, b2, _ = p_vis.bounds
+                        u_vis_lista.extend([b0, b2])
+            else:
+                for it in grupo:
+                    if it["kind"] == "parede":
+                        b0, b1, b2, b3 = it["poly"].bounds
+                        segmentos.extend(_retangulo_linhas(b0, b1, b2, b3, "paredes_vista"))
+                        u_vis_lista.extend([b0, b2])
+
+        # 7.B Pilares em vista
+        for it in grupo:
+            if it["kind"] != "pilar":
+                continue
+            vis_p = it["poly"].difference(occ_ativo) if occ_ativo is not None else it["poly"]
+            segmentos.extend(_poligonos_para_segmentos(vis_p, "paredes_vista"))
+
+        # 7.C Vigas em vista
+        for it in grupo:
+            if it["kind"] != "viga":
+                continue
+            vis_v = it["poly"].difference(occ_ativo) if occ_ativo is not None else it["poly"]
+            segmentos.extend(_poligonos_para_segmentos(vis_v, "vigas_corte"))
+
+        # 7.D Esquadrias em vista (só desenha, rotula e cota se não estiverem escondidas)
+        for it in grupo:
+            if it["kind"] != "esquadria":
+                continue
+            e_min, e_max, z_ref, z_inf, z_sup, eh_porta, sol, alt, esq = it["data"]
+            poly_ab = it["poly_ab"]
+            vis_ab = poly_ab.difference(occ_ativo) if occ_ativo is not None else poly_ab
+            frac_vis = vis_ab.area / max(poly_ab.area, 1e-6)
+            if ocultar_ocultas and frac_vis < 0.15:
+                continue
+
+            segs_esq = _desenhar_esquadria_vista_segs(e_min, e_max, z_ref, z_inf, z_sup, eh_porta, sol)
+            segs_esq_clip = _clip_segmentos_contra_oclusor(segs_esq, occ_ativo)
+            segmentos.extend(segs_esq_clip)
+            u_vis_lista.extend([e_min, e_max])
+
+            if (not ocultar_ocultas) or frac_vis >= 0.30:
+                u_lbl = 0.5 * (vis_ab.bounds[0] + vis_ab.bounds[2]) if not vis_ab.is_empty else 0.5 * (e_min + e_max)
+                textos.append(
+                    {
+                        "camada": "textos",
+                        "u": u_lbl,
+                        "z": z_sup + 0.06,
+                        "texto": f"{esq['id']} ({esq['largura']:.2f}x{alt:.2f})",
+                        "h": 0.065,
+                    }
+                )
+                esquadrias_em_vista.append((e_min, e_max, z_ref, z_inf, z_sup, eh_porta, esq))
+
+        # 7.E Pontos elétricos em vista
+        for it in grupo:
+            if it["kind"] != "eletrica":
+                continue
+            ue, zc, z_ref, el = it["ue"], it["zc"], it["z_ref"], it["el"]
+            if occ_ativo is not None and occ_ativo.contains(Point(ue, zc)):
+                continue
             segs_el, txts_el = _desenhar_caixa_eletrica_2d(
                 ue, zc, el.get("caixa", "4x2"), el.get("funcao", "Tomada Simples"), float(el.get("altura_m", 0.30))
             )
@@ -488,13 +713,38 @@ def gerar_vista_ou_corte(
                     add_cota_v(u_cota_el, ue, z_ref, zc, "")
                     pos_cotas_usadas.append(u_cota_el)
 
-    # 8. Telhado
+        # 7.F Atualiza o oclusor acumulado com todas as superfícies opacas deste plano
+        if ocultar_ocultas:
+            opacos_plano = [it["poly"] for it in grupo if it["kind"] in ("parede", "esquadria", "pilar", "viga")]
+            if opacos_plano:
+                try:
+                    bloco_op = unary_union(opacos_plano)
+                    occluder = bloco_op if occluder is None else unary_union([occluder, bloco_op])
+                except Exception:
+                    pass
+
+    # 8. Lajes inferior e superior (em fachadas, alinhadas à largura real visível do prédio)
+    if eh_fachada and u_vis_lista:
+        u_edif_min, u_edif_max = min(u_vis_lista), max(u_vis_lista)
+    else:
+        u_edif_min, u_edif_max = 0.0, L_plano
+
+    segmentos.extend(_retangulo_linhas(u_edif_min, z_piso_base - esp_piso, u_edif_max, z_piso_base, "lajes_corte"))
+    segmentos.extend(_retangulo_linhas(u_edif_min, z_laje_sup, u_edif_max, z_laje_sup + esp_laje_sup, "lajes_corte"))
+    if not eh_fachada:
+        add_hachura(u_edif_min, z_piso_base - esp_piso, u_edif_max, z_piso_base, "concreto")
+        add_hachura(u_edif_min, z_laje_sup, u_edif_max, z_laje_sup + esp_laje_sup, "concreto")
+    else:
+        # Linha de terreno/piso externo discreta na base da fachada
+        segmentos.append({"camada": "simbolos", "pts": [(u_edif_min - 0.50, z_piso_base), (u_edif_max + 0.50, z_piso_base)]})
+
+    # 9. Telhado
     if not eh_vista_interna and telhado_info.get("faces"):
         beiral = float(cfg_global.get("telhado", {}).get("beiral", 0.60))
         segmentos.extend(
             _desenhar_perfil_telhado_2d(
-                -beiral,
-                L_plano + beiral,
+                u_edif_min - beiral,
+                u_edif_max + beiral,
                 telhado_info["z_base"],
                 telhado_info["z_cumeeira"],
                 telhado_info["tipo_telha"],
@@ -503,8 +753,8 @@ def gerar_vista_ou_corte(
             )
         )
 
-    # 9. Cotas verticais automáticas
-    # 9.A Peitoril, Altura de Esquadria e Bandeira para cada janela/porta em vista
+    # 10. Cotas verticais automáticas
+    # 10.A Peitoril, Altura de Esquadria e Bandeira para cada esquadria visível
     for e_min, e_max, z_ref, z_inf, z_sup, eh_porta, esq in sorted(esquadrias_em_vista, key=lambda x: x[0]):
         u_mid = 0.5 * (e_min + e_max)
         z_teto_ref = z_laje_sup
@@ -513,7 +763,7 @@ def gerar_vista_ou_corte(
                 z_teto_ref = z_teto_a
                 break
 
-        u_cota = e_max + 0.12 if (e_max + 0.25) <= L_plano else (e_min - 0.12 if e_min >= 0.25 else e_min + 0.16)
+        u_cota = e_max + 0.12 if (e_max + 0.25) <= u_edif_max else (e_min - 0.12 if e_min >= u_edif_min + 0.25 else e_min + 0.16)
         u_ref = e_max if u_cota >= e_max else e_min
         if any(abs(u_cota - u_ex) < 0.28 for u_ex in pos_cotas_usadas):
             u_cota = e_min + 0.14
@@ -532,36 +782,36 @@ def gerar_vista_ou_corte(
         if z_teto_ref - z_sup >= 0.08:
             add_cota_v(u_cota, u_ref, z_sup, z_teto_ref, "")
 
-    # 9.B Cadeia Principal à Direita: Lajes + Pé-Direito Livre (PD) + Entre-forro (se houver gesso) + Cumeeira
-    u_cad1 = L_plano + 0.38
-    u_cad2 = L_plano + 0.78
+    # 10.B Cadeia Principal à Direita: Lajes + Pé-Direito Livre (PD) + Entre-forro + Cumeeira
+    u_cad1 = u_edif_max + 0.38
+    u_cad2 = u_edif_max + 0.78
 
     if trechos_ambientes:
         _, _, z_p_ref, z_teto_ref, z_g1_ref, tem_g_ref, _ = trechos_ambientes[0]
         if not eh_fachada:
-            add_cota_v(u_cad1, L_plano, z_piso_base - esp_piso, z_piso_base, "")
-        add_cota_v(u_cad1, L_plano, z_p_ref, z_teto_ref, "PD")
+            add_cota_v(u_cad1, u_edif_max, z_piso_base - esp_piso, z_piso_base, "")
+        add_cota_v(u_cad1, u_edif_max, z_p_ref, z_teto_ref, "PD")
         if tem_g_ref and (z_laje_sup - z_g1_ref) >= 0.04:
-            add_cota_v(u_cad1, L_plano, z_g1_ref, z_laje_sup, "")
+            add_cota_v(u_cad1, u_edif_max, z_g1_ref, z_laje_sup, "")
         if not eh_fachada:
-            add_cota_v(u_cad1, L_plano, z_laje_sup, z_laje_sup + esp_laje_sup, "")
+            add_cota_v(u_cad1, u_edif_max, z_laje_sup, z_laje_sup + esp_laje_sup, "")
         if tem_g_ref:
-            add_cota_v(u_cad2, L_plano, z_piso_base, z_laje_sup, "P-LAJE")
+            add_cota_v(u_cad2, u_edif_max, z_piso_base, z_laje_sup, "P-LAJE")
     else:
         if not eh_fachada:
-            add_cota_v(u_cad1, L_plano, z_piso_base - esp_piso, z_piso_base, "")
-        add_cota_v(u_cad1, L_plano, z_piso_base, z_laje_sup, "PD")
+            add_cota_v(u_cad1, u_edif_max, z_piso_base - esp_piso, z_piso_base, "")
+        add_cota_v(u_cad1, u_edif_max, z_piso_base, z_laje_sup, "PD")
         if not eh_fachada:
-            add_cota_v(u_cad1, L_plano, z_laje_sup, z_laje_sup + esp_laje_sup, "")
+            add_cota_v(u_cad1, u_edif_max, z_laje_sup, z_laje_sup + esp_laje_sup, "")
 
     if not eh_vista_interna and telhado_info.get("faces"):
         z_bt = float(telhado_info.get("z_base", z_laje_sup + esp_laje_sup))
         z_cm = float(telhado_info.get("z_cumeeira", z_bt))
         if z_cm - z_bt >= 0.05:
-            add_cota_v(u_cad1, L_plano, z_bt, z_cm, "CUM")
-            add_cota_v(u_cad2, L_plano, z_piso_base, z_cm, "TOTAL")
+            add_cota_v(u_cad1, u_edif_max, z_bt, z_cm, "CUM")
+            add_cota_v(u_cad2, u_edif_max, z_piso_base, z_cm, "TOTAL")
 
-    # 9.C Cortes atravessando múltiplos ambientes: cota PD interno de cada ambiente
+    # 10.C Cortes atravessando múltiplos ambientes: cota PD interno de cada ambiente
     if len(trechos_ambientes) > 1:
         for ua_g, ub_g, z_p, z_teto_a, _, _, _ in trechos_ambientes:
             u_pd_int = ua_g + 0.20
@@ -569,15 +819,15 @@ def gerar_vista_ou_corte(
                 add_cota_v(u_pd_int, u_pd_int, z_p, z_teto_a, "PD")
                 pos_cotas_usadas.append(u_pd_int)
 
-    # 10. Cotas de nível à esquerda
+    # 11. Cotas de nível à esquerda
     for z_val, rot in [(z_piso_base, f"N.P. {z_piso_base:+.2f}"), (z_laje_sup, f"LAJE {z_laje_sup:+.2f}")]:
-        segmentos.append({"camada": "simbolos", "pts": [(-0.45, z_val), (-0.05, z_val)]})
-        textos.append({"camada": "textos", "u": -0.50, "z": z_val + 0.04, "texto": rot, "h": 0.08})
+        segmentos.append({"camada": "simbolos", "pts": [(u_edif_min - 0.45, z_val), (u_edif_min - 0.05, z_val)]})
+        textos.append({"camada": "textos", "u": u_edif_min - 0.50, "z": z_val + 0.04, "texto": rot, "h": 0.08})
 
     return {
         "nome": plano.get("nome", "VISTA 1"),
         "tipo": plano.get("tipo", "corte"),
-        "u_max": L_plano + 1.0,
+        "u_max": max(L_plano, u_edif_max) + 1.0,
         "z_max": max(z_laje_sup + esp_laje_sup, telhado_info.get("z_cumeeira", z_laje_sup) + 0.3),
         "segmentos": segmentos,
         "hachuras": hachuras,
@@ -771,7 +1021,6 @@ def criar_figura_planta_2d_plotly(
 def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.Figure:
     fig = go.Figure()
 
-    # 1. Prévia das hachuras em corte
     estilo_hach = {
         "alvenaria": ("Hachura Alvenaria", "rgba(144, 164, 174, 0.25)", "#78909c"),
         "concreto": ("Hachura Concreto", "rgba(255, 183, 77, 0.28)", "#ffb74d"),
@@ -805,7 +1054,6 @@ def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.F
             )
         )
 
-    # 2. Segmentos técnicos
     por_camada = {}
     for seg in vista.get("segmentos", []):
         cam = seg["camada"]
@@ -824,7 +1072,6 @@ def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.F
         esp = 2.6 if "corte" in cam else 1.5
         fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", line=dict(color=cor, width=esp), name=cam.upper()))
 
-    # 3. Cotas verticais na prévia Plotly
     cotas_v = vista.get("cotas_verticais", [])
     if cotas_v:
         cx, cy = [], []
@@ -860,7 +1107,6 @@ def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.F
             )
         )
 
-    # 4. Textos gerais
     tx = [t["u"] for t in vista.get("textos", [])]
     tz = [t["z"] for t in vista.get("textos", [])]
     tt = [t["texto"] for t in vista.get("textos", [])]
@@ -1013,15 +1259,15 @@ def _configurar_dimstyle_arquitetura(doc):
     if "ARQ_METROS" in doc.dimstyles:
         return
     ds = doc.dimstyles.new("ARQ_METROS")
-    ds.dxf.dimtxt = 0.075       # Altura do texto (7,5 cm em escala 1:1 metros)
-    ds.dxf.dimasz = 0.045       # Tamanho do traço oblíquo 45°
-    ds.dxf.dimexo = 0.03        # Afastamento da linha de chamada
-    ds.dxf.dimexe = 0.045       # Prolongamento após a linha de cota
-    ds.dxf.dimgap = 0.025       # Espaço entre texto e linha
-    ds.dxf.dimdec = 2           # 2 casas decimais
-    ds.dxf.dimzin = 0           # Mantém zeros finais (ex.: 2.10)
-    ds.dxf.dimtad = 1           # Texto acima da linha
-    ds.dxf.dimtih = 0           # Texto alinhado à linha de cota
+    ds.dxf.dimtxt = 0.075
+    ds.dxf.dimasz = 0.045
+    ds.dxf.dimexo = 0.03
+    ds.dxf.dimexe = 0.045
+    ds.dxf.dimgap = 0.025
+    ds.dxf.dimdec = 2
+    ds.dxf.dimzin = 0
+    ds.dxf.dimtad = 1
+    ds.dxf.dimtih = 0
     ds.dxf.dimtoh = 0
     try:
         ds.set_arrows(ezdxf.ARROWS.architectural_tick)
@@ -1080,7 +1326,6 @@ def _adicionar_cota_vertical_dxf(
         except Exception:
             pass
 
-    # Cota vetorial arquitetônica (Traço 45° + Chamadas + Texto rotacionado 90°)
     tk = 0.04
     msp.add_line((x_cota, y0 - 0.04), (x_cota, y1 + 0.04), dxfattribs={"layer": layer_dxf})
     msp.add_line((x_cota - tk, y0 - tk), (x_cota + tk, y0 + tk), dxfattribs={"layer": layer_dxf})
@@ -1152,7 +1397,6 @@ def exportar_vistas_dxf(
         ox = col * esp_x
         oy = y_base_grade - lin * esp_y
 
-        # 1. Hachuras nativas em corte
         if opc.get("incluir_hachuras", True):
             for h in vista.get("hachuras", []):
                 mat = h["tipo"]
@@ -1161,14 +1405,12 @@ def exportar_vistas_dxf(
                 pts_h = [(ox + p[0], oy + p[1]) for p in h["poly"]]
                 _adicionar_hachura_dxf(msp, pts_h, layer_h, padrao_h, esc_h)
 
-        # 2. Linhas e polilinhas
         for seg in vista.get("segmentos", []):
             layer_dxf = mapa_real.get(seg["camada"], mapa_real["paredes_vista"])
             pts = [(ox + p[0], oy + p[1]) for p in seg["pts"]]
             if len(pts) >= 2:
                 msp.add_lwpolyline(pts, dxfattribs={"layer": layer_dxf})
 
-        # 3. Cotas verticais automáticas
         if opc.get("incluir_cotas", True):
             layer_cota = mapa_real["cotas"]
             for c in vista.get("cotas_verticais", []):
@@ -1183,7 +1425,6 @@ def exportar_vistas_dxf(
                     modo_nativo=modo_cota_nativo,
                 )
 
-        # 4. Textos e título da vista
         for txt in vista.get("textos", []):
             layer_dxf = mapa_real.get(txt["camada"], mapa_real["textos"])
             msp.add_text(
