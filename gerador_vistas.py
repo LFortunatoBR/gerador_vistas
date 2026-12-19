@@ -101,7 +101,6 @@ def _renomear_ambiente_em_todo_projeto(dados_atual: dict, nome_antigo: str, nome
 
     nomes_outros = {a["nome"] for a in dados_atual.get("ambientes", []) if a["nome"] != nome_antigo}
     if novo in nomes_outros:
-        # Evita sobrescrever outro ambiente existente acidentalmente
         base = novo
         n = 2
         while f"{base[:28]} {n}" in nomes_outros:
@@ -148,7 +147,6 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         ativa_n = bool(cmd.get("ativa", True))
         aplicar_amb = bool(cmd.get("aplicar_ambiente", False))
 
-        # Renomeia o ambiente selecionado se o usuário digitou um novo nome
         amb_final = amb_sel
         if amb_sel and novo_nome_amb and novo_nome_amb != amb_sel:
             amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
@@ -165,7 +163,6 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
             esq_alvo["peitoril"] = round(peit_sol_n, 3)
             esq_alvo["soleira"] = 0.0
 
-        # Opcional: aplica a mesma altura e peitoril/soleira a todas as esquadrias do mesmo tipo neste ambiente
         if aplicar_amb and amb_final:
             for e in dados_atual.get("esquadrias", []):
                 if e.get("ambiente") == amb_final and e.get("tipo") == tipo_novo:
@@ -191,11 +188,13 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         if nome_novo and nome_novo != nome_antigo:
             _renomear_ambiente_em_todo_projeto(dados_atual, nome_antigo, nome_novo)
 
+        amb_alvo["tem_gesso"] = bool(cmd.get("tem_gesso", True))
         amb_alvo["nivel_piso"] = round(float(cmd.get("nivel_piso", amb_alvo["nivel_piso"])), 3)
         amb_alvo["altura_gesso"] = round(max(1.80, min(6.00, float(cmd.get("altura_gesso", amb_alvo["altura_gesso"])))), 3)
         st.session_state.versao_editor_amb += 1
         st.session_state.versao_editor_esq += 1
-        st.toast(f"Ambiente '{amb_alvo['nome']}' atualizado (Piso {amb_alvo['nivel_piso']:+.2f}m | Gesso {amb_alvo['altura_gesso']:.2f}m)!", icon="✅")
+        txt_g = f"Gesso {amb_alvo['altura_gesso']:.2f}m" if amb_alvo["tem_gesso"] else "Sem forro de gesso"
+        st.toast(f"Ambiente '{amb_alvo['nome']}' atualizado (Piso {amb_alvo['nivel_piso']:+.2f}m | {txt_g})!", icon="✅")
         return True
 
     return False
@@ -366,8 +365,13 @@ if st.session_state.dados_planta is None:
 dados = st.session_state.dados_planta
 cfg = st.session_state.cfg_global
 
+# Compatibilidade com projetos antigos salvos no Neon ou JSON
 for e_chk in dados.get("esquadrias", []):
     e_chk.setdefault("ativa", True)
+for a_chk in dados.get("ambientes", []):
+    if "tem_gesso" not in a_chk:
+        nome_u = mdxf.normalizar_texto(a_chk.get("nome", ""))
+        a_chk["tem_gesso"] = not any(k in nome_u for k in ["VARAND", "SACAD", "GARAG", "QUINTAL", "EXTER"])
 
 # Aplica imediatamente qualquer edição enviada pelo clique no gráfico 3D
 if _processar_comando_edicao_3d(dados):
@@ -484,7 +488,7 @@ with aba_esq:
 
 
 # ==============================================================================
-# ABA 3: AMBIENTES (DIVIDIR / UNIR MANUALMENTE), ELÉTRICA, VIGAS E TELHADO
+# ABA 3: AMBIENTES (COM OPÇÃO DE TER/NÃO TER FORRO DE GESSO), ELÉTRICA, VIGAS E TELHADO
 # ==============================================================================
 with aba_param:
     st.subheader("1. Lajes e Níveis Estruturais")
@@ -502,6 +506,7 @@ with aba_param:
                 "nome": a["nome"],
                 "area": a["area"],
                 "nivel_piso": a["nivel_piso"],
+                "tem_gesso": bool(a.get("tem_gesso", True)),
                 "altura_gesso": a["altura_gesso"],
                 "espessura_gesso": a["espessura_gesso"],
                 "peitoril_janela": a["peitoril_janela"],
@@ -521,6 +526,7 @@ with aba_param:
             "nome": st.column_config.TextColumn("Ambiente"),
             "area": st.column_config.NumberColumn("Área (m²)", disabled=True, format="%.2f"),
             "nivel_piso": st.column_config.NumberColumn("Nível Piso (m)", step=0.01, format="%.2f"),
+            "tem_gesso": st.column_config.CheckboxColumn("Forro Gesso?"),
             "altura_gesso": st.column_config.NumberColumn("Alt. Gesso (m)", step=0.05, format="%.2f"),
             "espessura_gesso": st.column_config.NumberColumn("Esp. Gesso (m)", step=0.005, format="%.3f"),
             "peitoril_janela": st.column_config.NumberColumn("Peitoril Padrão (m)", step=0.05, format="%.2f"),
@@ -534,6 +540,7 @@ with aba_param:
         nome_nv = str(row["nome"]).strip()
         if nome_nv and nome_nv != nome_ant:
             _renomear_ambiente_em_todo_projeto(dados, nome_ant, nome_nv)
+        dados["ambientes"][i]["tem_gesso"] = bool(row["tem_gesso"])
         for col in ["nivel_piso", "altura_gesso", "espessura_gesso", "peitoril_janela", "altura_janela", "altura_porta", "altura_soleira"]:
             dados["ambientes"][i][col] = float(row[col])
 
@@ -618,8 +625,11 @@ with aba_param:
 
                 if st.button("✂️ Dividir Ambiente Agora", type="primary", use_container_width=True):
                     _salvar_snapshot_ambientes(dados)
+                    tem_g_orig = bool(amb_div.get("tem_gesso", True))
                     ok, msg = mdxf.dividir_ambiente_por_linha(dados, amb_div_nome, p1_div, p2_div, nome_p1, nome_p2)
                     if ok:
+                        for a_novo in dados["ambientes"]:
+                            a_novo.setdefault("tem_gesso", tem_g_orig)
                         st.session_state.versao_editor_amb += 1
                         st.session_state.versao_editor_esq += 1
                         st.success(msg)
@@ -846,12 +856,11 @@ with aba_cortes:
 # ==============================================================================
 with aba_3d:
     st.caption(
-        "Arraste para orbitar • Scroll para zoom • **Clique em qualquer linha azul (Janela), laranja (Porta) ou no marcador do Ambiente** para editar nome do ambiente, altura e peitoril/soleira direto na tela."
+        "Arraste para orbitar • Scroll para zoom • **Clique em qualquer linha azul (Janela), laranja (Porta) ou no marcador do Ambiente** para editar nome, altura, peitoril/soleira e opção de forro de gesso direto na tela."
     )
     fig_3d = m3d.criar_figura_3d_plotly(modelo_3d, plano_corte=plano_ativo)
     st.plotly_chart(fig_3d, use_container_width=True, key="grafico_3d_vistas_bim")
 
-    # Ponte invisível JS -> Streamlit (mesma técnica do app_bim_master.py)
     st.markdown(
         """
         <style>
@@ -892,6 +901,7 @@ with aba_3d:
             "nome": a["nome"],
             "area": round(float(a.get("area", 0.0)), 2),
             "nivel_piso": round(float(a.get("nivel_piso", 0.0)), 3),
+            "tem_gesso": bool(a.get("tem_gesso", True)),
             "altura_gesso": round(float(a.get("altura_gesso", 2.70)), 3),
         }
         for a in dados.get("ambientes", [])
@@ -969,6 +979,15 @@ with aba_3d:
             }
         };
 
+        parentWin.__gvToggleGessoAmb = function() {
+            const chk = parentDoc.getElementById('gv-amb-tem-gesso');
+            const wrap = parentDoc.getElementById('gv-amb-gesso-wrap');
+            if (chk && wrap) {
+                wrap.style.opacity = chk.checked ? '1' : '0.38';
+                wrap.style.pointerEvents = chk.checked ? 'auto' : 'none';
+            }
+        };
+
         parentWin.__gvSalvarEsq = function(eid) {
             const tipo = parentDoc.getElementById('gv-esq-tipo').value;
             const ambSel = parentDoc.getElementById('gv-esq-amb-sel').value;
@@ -997,6 +1016,7 @@ with aba_3d:
         parentWin.__gvSalvarAmb = function(aid) {
             const nome = parentDoc.getElementById('gv-amb-nome').value;
             const nivelPiso = parseFloat(String(parentDoc.getElementById('gv-amb-piso').value).replace(',', '.'));
+            const temGesso = parentDoc.getElementById('gv-amb-tem-gesso').checked;
             const altGesso = parseFloat(String(parentDoc.getElementById('gv-amb-gesso').value).replace(',', '.'));
 
             enviarParaStreamlit({
@@ -1004,6 +1024,7 @@ with aba_3d:
                 id: aid,
                 nome: nome,
                 nivel_piso: isNaN(nivelPiso) ? 0.0 : nivelPiso,
+                tem_gesso: temGesso,
                 altura_gesso: isNaN(altGesso) ? 2.70 : altGesso
             });
             modal.style.display = 'none';
@@ -1084,6 +1105,7 @@ with aba_3d:
         function abrirModalAmb(aid) {
             const info = parentWin.__gvMetaAmb[aid];
             if (!info) return;
+            const temGesso = info.tem_gesso !== false;
             modal.innerHTML = `
                 <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:12px;">
                     <span style="font-size:16px; font-weight:bold; color:#38bdf8;">🏷️ Editar Ambiente (${Number(info.area).toFixed(2)} m²)</span>
@@ -1095,7 +1117,7 @@ with aba_3d:
                     <input id="gv-amb-nome" type="text" value="${escHtml(info.nome)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:8px 10px; font-size:14px;" />
                 </div>
 
-                <div style="margin-bottom:10px;">
+                <div style="margin-bottom:12px;">
                     <label style="display:block; font-size:12px; font-weight:bold; color:#e2e8f0; margin-bottom:5px;">Nível do Piso (m):</label>
                     <div style="display:flex; gap:6px;">
                         <button onclick="window.__gvStepInput('gv-amb-piso', -0.01, -2.0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.01</button>
@@ -1104,12 +1126,18 @@ with aba_3d:
                     </div>
                 </div>
 
-                <div style="margin-bottom:14px;">
-                    <label style="display:block; font-size:12px; font-weight:bold; color:#e2e8f0; margin-bottom:5px;">Altura do Forro de Gesso (m):</label>
-                    <div style="display:flex; gap:6px;">
-                        <button onclick="window.__gvStepInput('gv-amb-gesso', -0.05, 1.80)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
-                        <input id="gv-amb-gesso" type="number" step="0.05" value="${Number(info.altura_gesso).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
-                        <button onclick="window.__gvStepInput('gv-amb-gesso', 0.05, 1.80)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                <div style="background:#1e293b; padding:10px 12px; border-radius:8px; margin-bottom:14px;">
+                    <label style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:bold; color:#f8fafc; cursor:pointer; margin-bottom:8px;">
+                        <input id="gv-amb-tem-gesso" type="checkbox" ${temGesso ? 'checked' : ''} onchange="window.__gvToggleGessoAmb()" style="width:16px; height:16px; cursor:pointer;" />
+                        Possui forro de gesso (espessura 1,5 cm)
+                    </label>
+                    <div id="gv-amb-gesso-wrap" style="opacity:${temGesso ? '1' : '0.38'}; pointer-events:${temGesso ? 'auto' : 'none'}; transition:opacity 0.15s;">
+                        <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:5px;">Altura do Forro de Gesso (m):</label>
+                        <div style="display:flex; gap:6px;">
+                            <button onclick="window.__gvStepInput('gv-amb-gesso', -0.05, 1.80)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
+                            <input id="gv-amb-gesso" type="number" step="0.05" value="${Number(info.altura_gesso).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
+                            <button onclick="window.__gvStepInput('gv-amb-gesso', 0.05, 1.80)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                        </div>
                     </div>
                 </div>
 
@@ -1332,7 +1360,7 @@ with aba_export:
         st.markdown(
             """
             * **DXF 3D (`3DFACE` Quadrilátero):** Faces reais das paredes + fechamentos de peitoril/bandeira + vergas/contravergas (`3D_VERGAS_CONTRAVERGAS`), pronto para **SketchUp**, **AutoCAD** e **Ingetrazo**.
-            * **IFC4 Nativo:** Paredes, portas, janelas, vergas (`IfcBeam`), pilares, vigas, lajes e forro de gesso para **Blender (Bonsai)** e plataformas BIM.
+            * **IFC4 Nativo:** Paredes, portas, janelas, vergas (`IfcBeam`), pilares, vigas, lajes e forro de gesso (apenas nos ambientes com gesso ativo) para **Blender (Bonsai)** e plataformas BIM.
             """
         )
 
