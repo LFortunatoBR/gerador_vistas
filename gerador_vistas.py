@@ -67,6 +67,51 @@ def _carregar_bytes_dxf(conteudo: bytes):
         st.session_state.inspecao = mdxf.inspecionar_dxf(conteudo)
         st.session_state.dados_planta = None
 
+def _garantir_estrutura_cfg():
+    cfg_atual = st.session_state.cfg_global
+    cfg_atual.setdefault("nivel_piso_base", 0.00)
+    cfg_atual.setdefault("espessura_laje_piso", 0.12)
+    cfg_atual.setdefault("nivel_laje_sup", 2.90)
+    cfg_atual.setdefault("espessura_laje_sup", 0.12)
+    cfg_atual.setdefault(
+        "padrao_esquadrias",
+        {
+            "soleira_porta": 0.02,
+            "altura_porta": 2.10,
+            "peitoril_janela": 1.00,
+            "altura_janela": 1.20,
+            "altura_verga": 0.10,
+            "extensao_verga": 0.30,
+        },
+    )
+    cfg_atual.setdefault(
+        "telhado",
+        {
+            "tipo_geometria": "2 Águas (Cumeeira X)",
+            "tipo_telha": "Telha Colonial",
+            "modo_altura": "Por Inclinação (%)",
+            "inclinacao_pct": 32.0,
+            "altura_cumeeira": 1.30,
+            "beiral": 0.60,
+        },
+    )
+    cfg_atual.setdefault(
+        "simbolo_vista",
+        {
+            "prefixo": "VISTA",
+            "numero_inicial": 1,
+            "sequencial_global": False,
+        },
+    )
+    cfg_atual.setdefault("layers_saida", {k: v[0] for k, v in mvc.LAYERS_PADRAO_SAIDA.items()})
+    cfg_atual.setdefault("opcoes_dxf", dict(mvc.OPCOES_DXF_PADRAO))
+    for k_op, v_op in mvc.OPCOES_DXF_PADRAO.items():
+        cfg_atual["opcoes_dxf"].setdefault(k_op, v_op)
+    for k_ly, (v_ly, _) in mvc.LAYERS_PADRAO_SAIDA.items():
+        cfg_atual["layers_saida"].setdefault(k_ly, v_ly)
+
+
+_garantir_estrutura_cfg()
 
 # ==============================================================================
 # SIDEBAR: NEON / JSON + UPLOAD DXF + MAPEAMENTO DE LAYERS
