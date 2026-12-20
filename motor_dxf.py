@@ -1,6 +1,7 @@
 import io
 import math
 import os
+import re
 import tempfile
 import unicodedata
 from collections import Counter
@@ -606,6 +607,7 @@ def _extrair_esquadrias_separadas(
                 "offset_norm": list(off_cor),
                 "espessura": esp_w,
                 "largura": round(larg_r, 3),
+                "largura_dxf": round(larg_r, 3),
                 "peitoril": round(peit, 3),
                 "altura": round(alt, 3),
                 "soleira": round(sol, 3),
@@ -767,8 +769,10 @@ def _detectar_ambientes(
             filtrados = [c for c in candidatos if "VISTA" not in c.upper() and "PD" not in c.upper()]
             nome = (filtrados[0] if filtrados else candidatos[0])[:32]
 
-        eh_molhada = any(k in normalizar_texto(nome) for k in ["BANH", "LAV", "WC", "COZ", "AREA", "SERV", "VARAND", "SACAD"])
-        eh_banh = any(k in normalizar_texto(nome) for k in ["BANH", "WC", "LAVABO"])
+        nome_u = normalizar_texto(nome)
+        eh_molhada = any(k in nome_u for k in ["BANH", "LAV", "WC", "COZ", "AREA", "SERV", "VARAND", "SACAD"])
+        eh_banh = any(k in nome_u for k in ["BANH", "WC", "LAVABO"])
+        tem_gesso = not any(k in nome_u for k in ["VARAND", "SACAD", "GARAG", "QUINTAL", "EXTER"])
         minx, miny, maxx, maxy = p_real.bounds
         pt_interno = p_real.representative_point()
         coords = [(round(c[0], 4), round(c[1], 4)) for c in list(p_real.exterior.coords)]
@@ -783,6 +787,7 @@ def _detectar_ambientes(
                 "bounds": [round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)],
                 "poligono": coords,
                 "nivel_piso": -0.02 if eh_molhada else 0.00,
+                "tem_gesso": tem_gesso,
                 "altura_gesso": 2.55 if eh_molhada else 2.70,
                 "espessura_gesso": 0.015,
                 "peitoril_janela": 1.60 if eh_banh else 1.00,
@@ -809,6 +814,7 @@ def _detectar_ambientes(
                 "bounds": [round(minx_g, 4), round(miny_g, 4), round(maxx_g, 4), round(maxy_g, 4)],
                 "poligono": [(minx_g, miny_g), (maxx_g, miny_g), (maxx_g, maxy_g), (minx_g, maxy_g), (minx_g, miny_g)],
                 "nivel_piso": 0.00,
+                "tem_gesso": True,
                 "altura_gesso": 2.70,
                 "espessura_gesso": 0.015,
                 "peitoril_janela": 1.00,
@@ -1164,8 +1170,10 @@ def _garantir_nome_unico(nome_base: str, existentes: set[str]) -> str:
 
 def _construir_dict_ambiente(poly: Polygon, nome: str, referencia: dict | None = None, idx: int = 1) -> dict:
     ref = referencia or {}
-    eh_molhada = any(k in normalizar_texto(nome) for k in ["BANH", "LAV", "WC", "COZ", "AREA", "SERV", "VARAND", "SACAD"])
-    eh_banh = any(k in normalizar_texto(nome) for k in ["BANH", "WC", "LAVABO"])
+    nome_u = normalizar_texto(nome)
+    eh_molhada = any(k in nome_u for k in ["BANH", "LAV", "WC", "COZ", "AREA", "SERV", "VARAND", "SACAD"])
+    eh_banh = any(k in nome_u for k in ["BANH", "WC", "LAVABO"])
+    tem_gesso_pad = not any(k in nome_u for k in ["VARAND", "SACAD", "GARAG", "QUINTAL", "EXTER"])
     minx, miny, maxx, maxy = poly.bounds
     pt_interno = poly.representative_point()
     coords = [(round(c[0], 4), round(c[1], 4)) for c in list(poly.exterior.coords)]
@@ -1179,6 +1187,7 @@ def _construir_dict_ambiente(poly: Polygon, nome: str, referencia: dict | None =
         "bounds": [round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)],
         "poligono": coords,
         "nivel_piso": float(ref.get("nivel_piso", -0.02 if eh_molhada else 0.00)),
+        "tem_gesso": bool(ref.get("tem_gesso", tem_gesso_pad)),
         "altura_gesso": float(ref.get("altura_gesso", 2.55 if eh_molhada else 2.70)),
         "espessura_gesso": float(ref.get("espessura_gesso", 0.015)),
         "peitoril_janela": float(ref.get("peitoril_janela", 1.60 if eh_banh else 1.00)),
@@ -1188,14 +1197,18 @@ def _construir_dict_ambiente(poly: Polygon, nome: str, referencia: dict | None =
     }
 
 
-def reassociar_elementos_aos_ambientes(dados: dict) -> None:
-    """Reassocia automaticamente esquadrias e pontos elétricos aos ambientes após dividir ou unir."""
+def reassociar_elementos_aos_ambientes(dados: dict, preservar_validos: bool = False) -> None:
+    """Reassocia automaticamente esquadrias e pontos elétricos aos ambientes."""
     amb_polys = []
+    nomes_validos = set()
     for a in dados.get("ambientes", []):
+        nomes_validos.add(a["nome"])
         if len(a.get("poligono", [])) >= 4:
             amb_polys.append((a["nome"], Polygon(a["poligono"]).buffer(0)))
 
     for esq in dados.get("esquadrias", []):
+        if preservar_validos and esq.get("ambiente") in nomes_validos:
+            continue
         pt = Point(esq["cx"], esq["cy"])
         esq["ambiente"] = ""
         for nome, poly in amb_polys:
@@ -1204,6 +1217,8 @@ def reassociar_elementos_aos_ambientes(dados: dict) -> None:
                 break
 
     for el in dados.get("eletrica", []):
+        if preservar_validos and el.get("ambiente") in nomes_validos:
+            continue
         pt = Point(el["x"], el["y"])
         el["ambiente"] = ""
         for nome, poly in amb_polys:
@@ -1311,3 +1326,311 @@ def unir_ambientes(dados: dict, nomes_ambientes: list[str], novo_nome: str) -> t
 
     reassociar_elementos_aos_ambientes(dados)
     return True, f"{len(selecionados)} ambientes unidos em '{nome_final}' ({amb_unido['area']:.2f} m²)."
+
+
+def _extrair_numero_id(codigo: str, prefixo: str) -> int:
+    m = re.match(rf"^{re.escape(prefixo)}(\d+)$", str(codigo or "").strip(), flags=re.IGNORECASE)
+    return int(m.group(1)) if m else 0
+
+
+def _vetor_direcao_esquadria(esq: dict) -> tuple[float, float]:
+    p1 = esq.get("p1_vao", [0.0, 0.0])
+    p2 = esq.get("p2_vao", [1.0, 0.0])
+    dx, dy = float(p2[0]) - float(p1[0]), float(p2[1]) - float(p1[1])
+    L = math.hypot(dx, dy)
+    if L < 1e-5:
+        return (1.0, 0.0)
+    return (dx / L, dy / L)
+
+
+def _reaplicar_operacoes_ambientes(dados_novos: dict, operacoes_ambientes: list[dict]) -> int:
+    """Reaplica divisões (P1->P2) e uniões manuais gravadas sobre a geometria recém-lida do DXF."""
+    aplicadas = 0
+    for op in (operacoes_ambientes or []):
+        tipo_op = op.get("tipo")
+        if tipo_op == "dividir":
+            p1 = tuple(op.get("p1", [0.0, 0.0]))
+            p2 = tuple(op.get("p2", [0.0, 0.0]))
+            linha_op = LineString([p1, p2])
+            mid_pt = Point(0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]))
+            alvo_nome = None
+            melhor_len = 0.0
+            for a in dados_novos.get("ambientes", []):
+                if len(a.get("poligono", [])) < 4:
+                    continue
+                poly = Polygon(a["poligono"]).buffer(0)
+                if poly.contains(mid_pt):
+                    alvo_nome = a["nome"]
+                    break
+                inter = poly.intersection(linha_op)
+                if not inter.is_empty and inter.length > max(0.15, melhor_len):
+                    melhor_len = inter.length
+                    alvo_nome = a["nome"]
+            if alvo_nome:
+                ok, _ = dividir_ambiente_por_linha(
+                    dados_novos,
+                    alvo_nome,
+                    p1,
+                    p2,
+                    op.get("nome_1", ""),
+                    op.get("nome_2", ""),
+                )
+                if ok:
+                    aplicadas += 1
+
+        elif tipo_op == "unir":
+            pontos = op.get("pontos", [])
+            nomes_encontrados = []
+            for pt_xy in pontos:
+                pt = Point(float(pt_xy[0]), float(pt_xy[1]))
+                for a in dados_novos.get("ambientes", []):
+                    if len(a.get("poligono", [])) < 4:
+                        continue
+                    if Polygon(a["poligono"]).buffer(0.05).contains(pt):
+                        if a["nome"] not in nomes_encontrados:
+                            nomes_encontrados.append(a["nome"])
+                        break
+            if len(nomes_encontrados) >= 2:
+                ok, _ = unir_ambientes(dados_novos, nomes_encontrados, op.get("novo_nome", ""))
+                if ok:
+                    aplicadas += 1
+    return aplicadas
+
+
+def mesclar_projeto_dxf(
+    dados_antigos: dict,
+    dados_novos: dict,
+    operacoes_ambientes: list[dict] | None = None,
+    reaplicar_ops_ambientes: bool = True,
+) -> tuple[dict, dict]:
+    """
+    Smart Sync (Atualização Diferencial):
+    Combina a geometria recém-lida do AutoCAD (.dxf) com todas as edições já salvas no
+    projeto do Neon / .bim.json (nomes de ambientes, forro de gesso, pisos, peitoris,
+    alturas, soleiras, vergas, esquadrias desativadas, pontos elétricos e vigas).
+    """
+    if not dados_antigos:
+        return dados_novos, {"amb_mantidos": 0, "esq_mantidas": 0, "esq_novas": len(dados_novos.get("esquadrias", [])), "esq_removidas": 0, "el_mantidos": 0, "ops_reaplicadas": 0}
+
+    ops_reaplicadas = 0
+    if reaplicar_ops_ambientes and operacoes_ambientes:
+        ops_reaplicadas = _reaplicar_operacoes_ambientes(dados_novos, operacoes_ambientes)
+
+    # 1. MESCLAGEM DE AMBIENTES (por sobreposição de polígonos)
+    ambs_ant = dados_antigos.get("ambientes", [])
+    ambs_nov = dados_novos.get("ambientes", [])
+    polys_ant = [Polygon(a["poligono"]).buffer(0) if len(a.get("poligono", [])) >= 4 else None for a in ambs_ant]
+    polys_nov = [Polygon(a["poligono"]).buffer(0) if len(a.get("poligono", [])) >= 4 else None for a in ambs_nov]
+
+    pares_amb = []
+    for in_idx, pn in enumerate(polys_nov):
+        if pn is None or pn.is_empty or pn.area < 1e-4:
+            continue
+        for ia_idx, pa in enumerate(polys_ant):
+            if pa is None or pa.is_empty or pa.area < 1e-4:
+                continue
+            if not pn.intersects(pa):
+                continue
+            inter_a = pn.intersection(pa).area
+            if inter_a < 0.25:
+                continue
+            razao_min = inter_a / min(pn.area, pa.area)
+            iou = inter_a / max(pn.area + pa.area - inter_a, 1e-6)
+            contem_centro = pn.contains(Point(ambs_ant[ia_idx]["cx"], ambs_ant[ia_idx]["cy"]))
+            if razao_min >= 0.35 or (contem_centro and razao_min >= 0.20):
+                pares_amb.append((iou, inter_a, in_idx, ia_idx))
+
+    pares_amb.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    usados_amb_n = set()
+    usados_amb_a = set()
+    nomes_amb_usados = set()
+
+    for _, _, in_idx, ia_idx in pares_amb:
+        if in_idx in usados_amb_n or ia_idx in usados_amb_a:
+            continue
+        usados_amb_n.add(in_idx)
+        usados_amb_a.add(ia_idx)
+        ant = ambs_ant[ia_idx]
+        nov = ambs_nov[in_idx]
+
+        nome_preservado = _garantir_nome_unico(ant.get("nome", nov["nome"]), nomes_amb_usados)
+        nomes_amb_usados.add(nome_preservado)
+        nov["nome"] = nome_preservado
+        for campo in (
+            "nivel_piso",
+            "tem_gesso",
+            "altura_gesso",
+            "espessura_gesso",
+            "peitoril_janela",
+            "altura_janela",
+            "altura_porta",
+            "altura_soleira",
+        ):
+            if campo in ant:
+                nov[campo] = ant[campo]
+
+    for in_idx, nov in enumerate(ambs_nov):
+        if in_idx not in usados_amb_n:
+            nov["nome"] = _garantir_nome_unico(nov["nome"], nomes_amb_usados)
+            nomes_amb_usados.add(nov["nome"])
+
+    for k, a in enumerate(ambs_nov, start=1):
+        a["id"] = f"AMB_{k:02d}"
+
+    # 2. MESCLAGEM DE PORTAS E JANELAS (2 estágios: exato <= 0.20m, depois movido <= 1.20m)
+    esqs_ant = dados_antigos.get("esquadrias", [])
+    esqs_nov = dados_novos.get("esquadrias", [])
+
+    usados_esq_n = set()
+    usados_esq_a = set()
+    pares_esq_f1 = []
+    pares_esq_f2 = []
+
+    for in_idx, en in enumerate(esqs_nov):
+        unx, uny = _vetor_direcao_esquadria(en)
+        for ia_idx, ea in enumerate(esqs_ant):
+            uax, uay = _vetor_direcao_esquadria(ea)
+            dot = abs(unx * uax + uny * uay)
+            if dot < 0.78:
+                continue
+            d = math.hypot(float(en["cx"]) - float(ea["cx"]), float(en["cy"]) - float(ea["cy"]))
+            if d <= 0.22:
+                pares_esq_f1.append((d, in_idx, ia_idx))
+            elif d <= 1.20:
+                mesmo_tipo = en.get("tipo") == ea.get("tipo")
+                dlarg = abs(float(en["largura"]) - float(ea.get("largura_dxf", ea["largura"])))
+                if mesmo_tipo or dlarg <= 0.30:
+                    pares_esq_f2.append((d + (0.0 if mesmo_tipo else 0.25), in_idx, ia_idx))
+
+    pares_esq_f1.sort(key=lambda x: x[0])
+    pares_esq_f2.sort(key=lambda x: x[0])
+
+    ids_usados_esq = set()
+    max_num_p = max([_extrair_numero_id(e.get("id", ""), "P") for e in esqs_ant] + [0])
+    max_num_j = max([_extrair_numero_id(e.get("id", ""), "J") for e in esqs_ant] + [0])
+
+    def _aplicar_match_esq(in_idx: int, ia_idx: int):
+        en = esqs_nov[in_idx]
+        ea = esqs_ant[ia_idx]
+
+        # Mantém ID original para não alterar numeração de quadros executivos
+        id_ant = str(ea.get("id", en["id"]))
+        if id_ant not in ids_usados_esq:
+            en["id"] = id_ant
+        ids_usados_esq.add(en["id"])
+
+        en["ativa"] = bool(ea.get("ativa", True))
+        en["tipo"] = ea.get("tipo", en["tipo"])
+        en["peitoril"] = float(ea.get("peitoril", en["peitoril"]))
+        en["altura"] = float(ea.get("altura", en["altura"]))
+        en["soleira"] = float(ea.get("soleira", en["soleira"]))
+        en["alt_verga"] = float(ea.get("alt_verga", en["alt_verga"]))
+        en["ext_verga"] = float(ea.get("ext_verga", en["ext_verga"]))
+
+        # Se a largura no AutoCAD não mudou (<= 3 cm), preserva eventual ajuste manual de largura feito no app;
+        # se mudou no AutoCAD (> 3 cm), adota a nova largura real do DXF!
+        larg_dxf_nova = float(en.get("largura_dxf", en["largura"]))
+        larg_dxf_ant = float(ea.get("largura_dxf", ea["largura"]))
+        if abs(larg_dxf_nova - larg_dxf_ant) <= 0.03:
+            en["largura"] = float(ea["largura"])
+
+        # Preserva ambiente associado manualmente caso esse nome ainda exista no projeto
+        amb_ant = str(ea.get("ambiente", "")).strip()
+        if amb_ant and amb_ant in nomes_amb_usados:
+            en["ambiente"] = amb_ant
+
+    for lista_pares in (pares_esq_f1, pares_esq_f2):
+        for _, in_idx, ia_idx in lista_pares:
+            if in_idx in usados_esq_n or ia_idx in usados_esq_a:
+                continue
+            usados_esq_n.add(in_idx)
+            usados_esq_a.add(ia_idx)
+            _aplicar_match_esq(in_idx, ia_idx)
+
+    # Atribui próximos IDs livres para portas/janelas novas criadas no AutoCAD
+    for in_idx, en in enumerate(esqs_nov):
+        if in_idx in usados_esq_n:
+            continue
+        if en.get("tipo") == "Porta":
+            max_num_p += 1
+            en["id"] = f"P{max_num_p:02d}"
+        else:
+            max_num_j += 1
+            en["id"] = f"J{max_num_j:02d}"
+        ids_usados_esq.add(en["id"])
+
+    # 3. MESCLAGEM DE PONTOS ELÉTRICOS (4x2 / 4x4)
+    els_ant = dados_antigos.get("eletrica", [])
+    els_nov = dados_novos.get("eletrica", [])
+    usados_el_n = set()
+    usados_el_a = set()
+    pares_el = []
+
+    for in_idx, en in enumerate(els_nov):
+        for ia_idx, ea in enumerate(els_ant):
+            d = math.hypot(float(en["x"]) - float(ea["x"]), float(en["y"]) - float(ea["y"]))
+            mesmo_blk = str(en.get("bloco_dxf", "")) == str(ea.get("bloco_dxf", ""))
+            if d <= 0.18 or (d <= 1.00 and mesmo_blk):
+                pares_el.append((d + (0.0 if mesmo_blk else 0.15), in_idx, ia_idx))
+
+    pares_el.sort(key=lambda x: x[0])
+    max_num_el = max([_extrair_numero_id(e.get("id", ""), "EL") for e in els_ant] + [0])
+    ids_el_usados = set()
+
+    for _, in_idx, ia_idx in pares_el:
+        if in_idx in usados_el_n or ia_idx in usados_el_a:
+            continue
+        usados_el_n.add(in_idx)
+        usados_el_a.add(ia_idx)
+        en = els_nov[in_idx]
+        ea = els_ant[ia_idx]
+        if ea.get("id") and ea["id"] not in ids_el_usados:
+            en["id"] = ea["id"]
+        ids_el_usados.add(en["id"])
+        en["caixa"] = ea.get("caixa", en["caixa"])
+        en["funcao"] = ea.get("funcao", en["funcao"])
+        en["altura_m"] = float(ea.get("altura_m", en["altura_m"]))
+        if ea.get("ambiente") in nomes_amb_usados:
+            en["ambiente"] = ea["ambiente"]
+
+    for in_idx, en in enumerate(els_nov):
+        if in_idx not in usados_el_n:
+            max_num_el += 1
+            en["id"] = f"EL{max_num_el:02d}"
+
+    # 4. MESCLAGEM DE VIGAS
+    vgs_ant = dados_antigos.get("vigas", [])
+    vgs_nov = dados_novos.get("vigas", [])
+    usados_vg_a = set()
+    for vn in vgs_nov:
+        mxn, myn = 0.5 * (vn["x1"] + vn["x2"]), 0.5 * (vn["y1"] + vn["y2"])
+        melhor = None
+        melhor_d = 0.40
+        for ia_idx, va in enumerate(vgs_ant):
+            if ia_idx in usados_vg_a:
+                continue
+            mxa, mya = 0.5 * (va["x1"] + va["x2"]), 0.5 * (va["y1"] + va["y2"])
+            d = math.hypot(mxn - mxa, myn - mya)
+            if d < melhor_d:
+                melhor_d = d
+                melhor = ia_idx
+        if melhor is not None:
+            usados_vg_a.add(melhor)
+            va = vgs_ant[melhor]
+            vn["largura"] = float(va.get("largura", vn["largura"]))
+            vn["altura"] = float(va.get("altura", vn["altura"]))
+            vn["altura_fundo_piso"] = float(va.get("altura_fundo_piso", vn["altura_fundo_piso"]))
+
+    # Reassocia somente elementos novos/sem ambiente mantendo vínculos manuais válidos
+    reassociar_elementos_aos_ambientes(dados_novos, preservar_validos=True)
+
+    resumo = {
+        "amb_mantidos": len(usados_amb_n),
+        "amb_novos": len(ambs_nov) - len(usados_amb_n),
+        "esq_mantidas": len(usados_esq_n),
+        "esq_novas": len(esqs_nov) - len(usados_esq_n),
+        "esq_removidas": max(0, len(esqs_ant) - len(usados_esq_a)),
+        "el_mantidos": len(usados_el_n),
+        "ops_reaplicadas": ops_reaplicadas,
+    }
+    return dados_novos, resumo
