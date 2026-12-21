@@ -83,6 +83,7 @@ OPCOES_DIRECAO_QUEDA = [
 OPCOES_MODO_ALTURA_TEL = [
     "Por Inclinação (%)",
     "Por Altura Fixa (m)",
+    "Por Cumeeira e Pontas (Z)",
 ]
 
 
@@ -214,17 +215,16 @@ def _num_aguas_para_int(num_aguas_str: str) -> int:
 
 
 def _sincronizar_aliases_telhado(t: dict, z_topo_laje: float):
-    """Mantém aliases comuns sincronizados no dicionário do telhado para total compatibilidade com os motores."""
-    num_str = _normalizar_num_aguas_str(t.get("num_aguas", t.get("aguas", t.get("tipo_geometria", "2 Águas"))))
-    t["num_aguas"] = num_str
+    """Mantém o contrato padronizado (4 casas decimais, pontas individuais e cumeeira X/Y) e aliases legados."""
+    mdxf.normalizar_telhado_dict(t, z_topo_laje=z_topo_laje)
+    num_str = t["num_aguas"]
     num_int = _num_aguas_para_int(num_str)
     if "aguas" in t and isinstance(t["aguas"], str):
         t["aguas"] = num_str
     else:
         t["aguas"] = num_int
 
-    dir_q = str(t.get("direcao_queda", t.get("direcao", "Norte / Sul (Cumeeira X)"))).strip()
-    t["direcao_queda"] = dir_q
+    dir_q = t["direcao_queda"]
     t["direcao"] = dir_q
 
     if num_str == "Sem Telhado":
@@ -240,16 +240,9 @@ def _sincronizar_aliases_telhado(t: dict, z_topo_laje: float):
         else:
             t["tipo_geometria"] = "2 Águas (Cumeeira X)"
 
-    t["tipo_telha"] = str(t.get("tipo_telha", t.get("material", "Telha Colonial")))
-    t["modo_altura"] = str(t.get("modo_altura", "Por Inclinação (%)"))
-    t["inclinacao_pct"] = round(float(t.get("inclinacao_pct", t.get("inclinacao", 30.0))), 2)
     t["inclinacao"] = t["inclinacao_pct"]
-    t["altura_cumeeira"] = round(float(t.get("altura_cumeeira", t.get("h_cumeeira", 1.20))), 3)
     t["h_cumeeira"] = t["altura_cumeeira"]
-    t["beiral"] = round(float(t.get("beiral", 0.00)), 3)
-    t["z_base"] = round(float(t.get("z_base", t.get("nivel_base", z_topo_laje))), 3)
     t["nivel_base"] = t["z_base"]
-    t["ativo"] = bool(t.get("ativo", True))
 
 
 def _garantir_telhados_estrutura(dados_atual: dict, cfg_atual: dict):
@@ -271,174 +264,16 @@ def _garantir_telhados_estrutura(dados_atual: dict, cfg_atual: dict):
         _sincronizar_aliases_telhado(t, z_topo_laje)
 
 
-def _estimar_resumo_telhado(t: dict) -> tuple[float, float]:
-    """Calcula (altura_cumeeira_resultante_m, inclinacao_resultante_pct) a partir dos limites do polígono."""
-    b = t.get("bounds", [0.0, 0.0, 6.0, 6.0])
-    lx = max(0.20, float(b[2]) - float(b[0]) + 2.0 * float(t.get("beiral", 0.0)))
-    ly = max(0.20, float(b[3]) - float(b[1]) + 2.0 * float(t.get("beiral", 0.0)))
-    num_str = _normalizar_num_aguas_str(t.get("num_aguas", "2 Águas"))
-    du = mdxf.normalizar_texto(t.get("direcao_queda", ""))
-
-    if num_str == "Sem Telhado":
-        return 0.0, 0.0
-    if num_str == "1 Água":
-        vao = lx if ("LESTE" in du or "OESTE" in du) else ly
-    elif num_str == "2 Águas":
-        vao = (lx / 2.0) if ("LESTE" in du or "OESTE" in du or "CUMEEIRA Y" in du) else (ly / 2.0)
-    else:
-        vao = min(lx, ly) / 2.0
-    vao = max(0.10, vao)
-
-    if t.get("modo_altura") == "Por Altura Fixa (m)":
-        h = max(0.0, float(t.get("altura_cumeeira", 1.20)))
-        incl = (h / vao) * 100.0
-        return round(h, 2), round(incl, 1)
-
-    incl = max(0.0, float(t.get("inclinacao_pct", 30.0)))
-    h = vao * (incl / 100.0)
-    return round(h, 2), round(incl, 1)
+def _estimar_resumo_telhado(t: dict, z_topo_laje: float | None = None) -> tuple[float, float]:
+    """Calcula (altura_cumeeira_resultante_m, inclinacao_max_pct) com 4 casas decimais."""
+    z_ref = float(t.get("z_base", 3.02)) if z_topo_laje is None else float(z_topo_laje)
+    analise = mdxf.calcular_analise_telhado(t, z_topo_laje=z_ref)
+    return round(float(analise["h_cumeeira"]), 4), round(float(analise["inclinacao_efetiva_pct"]), 2)
 
 
-def _criar_figura_telhados_2d_plotly(dados_atual: dict) -> go.Figure:
-    """Mapa 2D dos polígonos de telhado circunscritos à layer escolhida + setas de direção das quedas."""
-    fig = go.Figure()
-
-    wx, wy = [], []
-    for w in dados_atual.get("paredes", []):
-        wx.extend([w["x1"], w["x2"], None])
-        wy.extend([w["y1"], w["y2"], None])
-    if wx:
-        fig.add_trace(
-            go.Scatter(
-                x=wx,
-                y=wy,
-                mode="lines",
-                line=dict(color="rgba(226, 232, 240, 0.55)", width=1.6),
-                name="Paredes",
-                hoverinfo="skip",
-            )
-        )
-
-    paleta = [
-        ("rgba(234, 88, 12, 0.28)", "#fb923c"),
-        ("rgba(14, 165, 233, 0.28)", "#38bdf8"),
-        ("rgba(34, 197, 94, 0.28)", "#4ade80"),
-        ("rgba(168, 85, 247, 0.28)", "#c084fc"),
-        ("rgba(234, 179, 8, 0.28)", "#facc15"),
-    ]
-
-    sx, sy = [], []
-    tx, ty, ttxt = [], [], []
-
-    for idx, tel in enumerate(dados_atual.get("telhados", [])):
-        poly = tel.get("poligono", [])
-        if len(poly) < 3:
-            b = tel.get("bounds")
-            if b:
-                poly = [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3]), (b[0], b[1])]
-            else:
-                continue
-
-        px = [p[0] for p in poly]
-        py = [p[1] for p in poly]
-        if px[0] != px[-1] or py[0] != py[-1]:
-            px.append(px[0])
-            py.append(py[0])
-
-        ativo = bool(tel.get("ativo", True))
-        fill_c, borda_c = paleta[idx % len(paleta)] if ativo else ("rgba(100,116,139,0.12)", "#64748b")
-        h_est, incl_est = _estimar_resumo_telhado(tel)
-
-        fig.add_trace(
-            go.Scatter(
-                x=px,
-                y=py,
-                mode="lines",
-                fill="toself",
-                fillcolor=fill_c,
-                line=dict(color=borda_c, width=2.6 if ativo else 1.2, dash="solid" if ativo else "dot"),
-                name=f"{tel['id']} • {tel['nome']}",
-                hovertext=(
-                    f"<b>{tel['id']} - {tel['nome']}</b><br>"
-                    f"{tel['num_aguas']} | {tel['tipo_telha']}<br>"
-                    f"Queda: {tel['direcao_queda']}<br>"
-                    f"Incl.: {incl_est:.1f}% | h={h_est:.2f}m | Base: +{tel['z_base']:.2f}m"
-                ),
-                hoverinfo="text",
-            )
-        )
-
-        cx = float(tel.get("cx", 0.5 * (min(px) + max(px))))
-        cy = float(tel.get("cy", 0.5 * (min(py) + max(py))))
-        tx.append(cx)
-        ty.append(cy)
-        ttxt.append(f"<b>{tel['id']}</b> ({tel['num_aguas']})<br>h={h_est:.2f}m | {incl_est:.0f}%")
-
-        if ativo and tel.get("num_aguas") != "Sem Telhado":
-            comp_seta = min(0.85, max(0.35, 0.22 * min(max(px) - min(px), max(py) - min(py))))
-            du = mdxf.normalizar_texto(tel.get("direcao_queda", ""))
-            num_s = tel.get("num_aguas", "2 Águas")
-            vetores = []
-            if num_s == "1 Água":
-                if "SUL" in du:
-                    vetores = [(0.0, -1.0)]
-                elif "LESTE" in du:
-                    vetores = [(1.0, 0.0)]
-                elif "OESTE" in du:
-                    vetores = [(-1.0, 0.0)]
-                else:
-                    vetores = [(0.0, 1.0)]
-            elif num_s == "2 Águas":
-                if "LESTE" in du or "OESTE" in du or "CUMEEIRA Y" in du:
-                    vetores = [(1.0, 0.0), (-1.0, 0.0)]
-                else:
-                    vetores = [(0.0, 1.0), (0.0, -1.0)]
-            else:
-                vetores = [(0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0)]
-
-            for vx, vy in vetores:
-                x_e = cx + vx * comp_seta
-                y_e = cy + vy * comp_seta
-                px_l, py_l = -vy * 0.14, vx * 0.14
-                sx.extend([cx, x_e, None, x_e - vx * 0.16 + px_l, x_e, x_e - vx * 0.16 - px_l, None])
-                sy.extend([cy, y_e, None, y_e - vy * 0.16 + py_l, y_e, y_e - vy * 0.16 - py_l, None])
-
-    if sx:
-        fig.add_trace(
-            go.Scatter(
-                x=sx,
-                y=sy,
-                mode="lines",
-                line=dict(color="#fde047", width=2.4),
-                name="Direção das Quedas",
-                hoverinfo="skip",
-            )
-        )
-
-    if tx:
-        fig.add_trace(
-            go.Scatter(
-                x=tx,
-                y=ty,
-                mode="text",
-                text=ttxt,
-                textfont=dict(color="#ffffff", size=10),
-                showlegend=False,
-                hoverinfo="skip",
-            )
-        )
-
-    fig.update_layout(
-        plot_bgcolor="#263238",
-        paper_bgcolor="#1e272e",
-        font=dict(color="#eceff1"),
-        xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#37474f", title="X (m)"),
-        yaxis=dict(gridcolor="#37474f", title="Y (m)"),
-        margin=dict(l=10, r=10, t=25, b=10),
-        height=420,
-        legend=dict(orientation="h", yanchor="bottom", y=1.01, x=0),
-    )
-    return fig
+def _criar_figura_telhados_2d_plotly(dados_atual: dict, cfg_atual: dict | None = None) -> go.Figure:
+    """Mapa 2D dos polígonos de telhado com posição real da cumeeira (X, Y) e inclinações por água."""
+    return mvc.criar_figura_telhados_2d_plotly(dados_atual, cfg_atual or st.session_state.get("cfg_global", {}))
 
 
 def _gerar_dxf_ambiente_completo(
@@ -1496,8 +1331,10 @@ with aba_param:
     st.divider()
     st.subheader("3. Telhados (Circunscritos às Polilinhas Fechadas da Layer Escolhida)")
     st.caption(
-        "Cada polilinha fechada encontrada na layer **Telhados / Cobertura** gera um telhado independente, circunscrito aos seus limites internos. "
-        "Defina abaixo o tipo de telha, quantidade de águas, direção das quedas, inclinação (%) ou altura da cumeeira."
+        "Cada polilinha fechada na layer **Telhados / Cobertura** gera um telhado independente. "
+        "Suporta **4 casas decimais** em alturas e nível base Z, modo **Por Cumeeira e Pontas (Z)** "
+        "(com altura da ponta diferente em cada água) e escolha do **eixo X e Y da cumeeira** em 2 ou 4 águas "
+        "com cálculo automático de todas as inclinações (%) e dimensões reais."
     )
 
     if dados["telhados"]:
@@ -1518,9 +1355,16 @@ with aba_param:
                     "direcao_queda": t.get("direcao_queda", "Norte / Sul (Cumeeira X)"),
                     "modo_altura": t.get("modo_altura", "Por Inclinação (%)"),
                     "inclinacao_pct": float(t.get("inclinacao_pct", 30.0)),
-                    "altura_cumeeira": float(t.get("altura_cumeeira", 1.20)),
-                    "beiral": float(t.get("beiral", 0.00)),
+                    "altura_cumeeira": float(t.get("altura_cumeeira", 1.2000)),
                     "z_base": float(t.get("z_base", z_topo_laje_atual)),
+                    "z_ponta_norte": float(t.get("z_ponta_norte", t.get("z_base", z_topo_laje_atual))),
+                    "z_ponta_sul": float(t.get("z_ponta_sul", t.get("z_base", z_topo_laje_atual))),
+                    "z_ponta_leste": float(t.get("z_ponta_leste", t.get("z_base", z_topo_laje_atual))),
+                    "z_ponta_oeste": float(t.get("z_ponta_oeste", t.get("z_base", z_topo_laje_atual))),
+                    "usar_cumeeira_xy": bool(t.get("usar_cumeeira_xy", False)),
+                    "cumeeira_x": float(t.get("cumeeira_x", t.get("cx", 0.0))),
+                    "cumeeira_y": float(t.get("cumeeira_y", t.get("cy", 0.0))),
+                    "beiral": float(t.get("beiral", 0.0000)),
                 }
                 for t in dados["telhados"]
             ]
@@ -1540,15 +1384,32 @@ with aba_param:
                 "num_aguas": st.column_config.SelectboxColumn("Águas", options=op_aguas_dyn),
                 "direcao_queda": st.column_config.SelectboxColumn("Direção das Quedas", options=op_dir_dyn),
                 "modo_altura": st.column_config.SelectboxColumn("Definir por", options=op_modo_dyn),
-                "inclinacao_pct": st.column_config.NumberColumn("Inclinação (%)", min_value=2.0, max_value=80.0, step=1.0, format="%.1f"),
-                "altura_cumeeira": st.column_config.NumberColumn("Alt. Cumeeira (m)", min_value=0.10, max_value=6.00, step=0.10, format="%.2f"),
-                "beiral": st.column_config.NumberColumn("Beiral (m)", min_value=-0.50, max_value=2.00, step=0.05, format="%.2f"),
-                "z_base": st.column_config.NumberColumn("Nível Base Z (m)", min_value=0.0, max_value=20.0, step=0.05, format="%.2f"),
+                "inclinacao_pct": st.column_config.NumberColumn("Inclinação (%)", min_value=0.0, max_value=200.0, step=0.5, format="%.2f"),
+                "altura_cumeeira": st.column_config.NumberColumn("Alt. Cumeeira (m)", min_value=0.0000, max_value=15.0000, step=0.0001, format="%.4f"),
+                "z_base": st.column_config.NumberColumn("Nível Base Z (m)", min_value=-5.0000, max_value=30.0000, step=0.0001, format="%.4f"),
+                "z_ponta_norte": st.column_config.NumberColumn("Ponta Norte Z (m)", min_value=-5.0000, max_value=30.0000, step=0.0001, format="%.4f"),
+                "z_ponta_sul": st.column_config.NumberColumn("Ponta Sul Z (m)", min_value=-5.0000, max_value=30.0000, step=0.0001, format="%.4f"),
+                "z_ponta_leste": st.column_config.NumberColumn("Ponta Leste Z (m)", min_value=-5.0000, max_value=30.0000, step=0.0001, format="%.4f"),
+                "z_ponta_oeste": st.column_config.NumberColumn("Ponta Oeste Z (m)", min_value=-5.0000, max_value=30.0000, step=0.0001, format="%.4f"),
+                "usar_cumeeira_xy": st.column_config.CheckboxColumn("Cumeeira X/Y Manual"),
+                "cumeeira_x": st.column_config.NumberColumn("Cumeeira X (m)", step=0.0001, format="%.4f"),
+                "cumeeira_y": st.column_config.NumberColumn("Cumeeira Y (m)", step=0.0001, format="%.4f"),
+                "beiral": st.column_config.NumberColumn("Beiral (m)", min_value=-0.5000, max_value=2.5000, step=0.0001, format="%.4f"),
             },
         )
 
         for i, row in ed_tel.iterrows():
             tel = dados["telhados"][i]
+            z_base_ant = float(tel.get("z_base", z_topo_laje_atual))
+            cum_x_ant = float(tel.get("cumeeira_x", tel.get("cx", 0.0)))
+            cum_y_ant = float(tel.get("cumeeira_y", tel.get("cy", 0.0)))
+            pontas_ant = (
+                float(tel.get("z_ponta_norte", z_base_ant)),
+                float(tel.get("z_ponta_sul", z_base_ant)),
+                float(tel.get("z_ponta_leste", z_base_ant)),
+                float(tel.get("z_ponta_oeste", z_base_ant)),
+            )
+
             tel["ativo"] = bool(row["ativo"])
             tel["nome"] = str(row["nome"]).strip() or tel["id"]
             tel["tipo_telha"] = str(row["tipo_telha"])
@@ -1556,30 +1417,289 @@ with aba_param:
             tel["direcao_queda"] = str(row["direcao_queda"])
             tel["modo_altura"] = str(row["modo_altura"])
             tel["inclinacao_pct"] = float(row["inclinacao_pct"])
-            tel["altura_cumeeira"] = float(row["altura_cumeeira"])
-            tel["beiral"] = float(row["beiral"])
-            tel["z_base"] = float(row["z_base"])
+            tel["altura_cumeeira"] = round(float(row["altura_cumeeira"]), 4)
+            tel["beiral"] = round(float(row["beiral"]), 4)
+            tel["z_base"] = round(float(row["z_base"]), 4)
+
+            p_n = round(float(row["z_ponta_norte"]), 4)
+            p_s = round(float(row["z_ponta_sul"]), 4)
+            p_l = round(float(row["z_ponta_leste"]), 4)
+            p_o = round(float(row["z_ponta_oeste"]), 4)
+            pontas_editadas = (
+                abs(p_n - pontas_ant[0]) > 1e-6
+                or abs(p_s - pontas_ant[1]) > 1e-6
+                or abs(p_l - pontas_ant[2]) > 1e-6
+                or abs(p_o - pontas_ant[3]) > 1e-6
+            )
+
+            if pontas_editadas:
+                tel["z_ponta_norte"] = p_n
+                tel["z_ponta_sul"] = p_s
+                tel["z_ponta_leste"] = p_l
+                tel["z_ponta_oeste"] = p_o
+                if tel["modo_altura"] != "Por Cumeeira e Pontas (Z)":
+                    tel["modo_altura"] = "Por Cumeeira e Pontas (Z)"
+            elif abs(tel["z_base"] - z_base_ant) > 1e-6 and tel["modo_altura"] != "Por Cumeeira e Pontas (Z)":
+                tel["z_ponta_norte"] = tel["z_base"]
+                tel["z_ponta_sul"] = tel["z_base"]
+                tel["z_ponta_leste"] = tel["z_base"]
+                tel["z_ponta_oeste"] = tel["z_base"]
+            else:
+                tel["z_ponta_norte"] = p_n
+                tel["z_ponta_sul"] = p_s
+                tel["z_ponta_leste"] = p_l
+                tel["z_ponta_oeste"] = p_o
+
+            cx_nv = round(float(row["cumeeira_x"]), 4)
+            cy_nv = round(float(row["cumeeira_y"]), 4)
+            usar_xy_nv = bool(row["usar_cumeeira_xy"])
+            if abs(cx_nv - cum_x_ant) > 1e-6 or abs(cy_nv - cum_y_ant) > 1e-6:
+                usar_xy_nv = True
+            tel["usar_cumeeira_xy"] = usar_xy_nv
+            tel["cumeeira_x"] = cx_nv
+            tel["cumeeira_y"] = cy_nv
+
             _sincronizar_aliases_telhado(tel, z_topo_laje_atual)
+
+        with st.expander("🎯 Ajuste Fino de Cumeeira (X, Y), Pontas por Água e Tabela de Inclinações Reais", expanded=True):
+            opcoes_tel_sel = [f"{t['id']} — {t['nome']}" for t in dados["telhados"]]
+            idx_t_sel = st.selectbox(
+                "Selecione o telhado para configurar Cumeeira (X, Y) e Pontas:",
+                range(len(dados["telhados"])),
+                format_func=lambda idx: opcoes_tel_sel[idx],
+                key="sel_tel_ajuste_fino",
+            )
+            tel_sel = dados["telhados"][idx_t_sel]
+            analise_sel = mdxf.calcular_analise_telhado(tel_sel, z_topo_laje=z_topo_laje_atual)
+            bx0_t, by0_t, bx1_t, by1_t = analise_sel["bounds_ef"]
+            xm_t = round(0.5 * (bx0_t + bx1_t), 4)
+            ym_t = round(0.5 * (by0_t + by1_t), 4)
+            vt = st.session_state.versao_editor_tel
+            tid = tel_sel["id"]
+
+            cf1, cf2, cf3, cf4 = st.columns(4)
+            modo_novo_f = cf1.selectbox(
+                "Modo de Definição da Altura",
+                OPCOES_MODO_ALTURA_TEL,
+                index=OPCOES_MODO_ALTURA_TEL.index(tel_sel["modo_altura"]) if tel_sel["modo_altura"] in OPCOES_MODO_ALTURA_TEL else 0,
+                key=f"tf_modo_{tid}_{vt}",
+            )
+            z_base_f = cf2.number_input(
+                "Nível Base Z (m)",
+                min_value=-5.0000,
+                max_value=30.0000,
+                value=float(tel_sel["z_base"]),
+                step=0.0001,
+                format="%.4f",
+                key=f"tf_zbase_{tid}_{vt}",
+            )
+            h_cum_f = cf3.number_input(
+                "Alt. Cumeeira sobre Base (m)",
+                min_value=0.0000,
+                max_value=15.0000,
+                value=float(tel_sel["altura_cumeeira"]),
+                step=0.0001,
+                format="%.4f",
+                key=f"tf_hcum_{tid}_{vt}",
+            )
+            z_cum_abs_atual = round(float(tel_sel["z_base"]) + float(tel_sel["altura_cumeeira"]), 4)
+            z_cum_abs_f = cf4.number_input(
+                "Cota Z Absoluta da Cumeeira (m)",
+                min_value=-5.0000,
+                max_value=45.0000,
+                value=z_cum_abs_atual,
+                step=0.0001,
+                format="%.4f",
+                key=f"tf_zcumabs_{tid}_{vt}",
+            )
+
+            st.markdown("**Altura Z da Ponta do Telhado em Cada Lado (para modo 'Por Cumeeira e Pontas (Z)'):**")
+            cpn, cps, cpl, cpo = st.columns(4)
+            zp_n_f = cpn.number_input(
+                "Ponta Norte (+Y) Z (m)",
+                min_value=-5.0000, max_value=30.0000,
+                value=float(tel_sel["z_ponta_norte"]),
+                step=0.0001, format="%.4f",
+                key=f"tf_zpn_{tid}_{vt}",
+            )
+            zp_s_f = cps.number_input(
+                "Ponta Sul (-Y) Z (m)",
+                min_value=-5.0000, max_value=30.0000,
+                value=float(tel_sel["z_ponta_sul"]),
+                step=0.0001, format="%.4f",
+                key=f"tf_zps_{tid}_{vt}",
+            )
+            zp_l_f = cpl.number_input(
+                "Ponta Leste (+X) Z (m)",
+                min_value=-5.0000, max_value=30.0000,
+                value=float(tel_sel["z_ponta_leste"]),
+                step=0.0001, format="%.4f",
+                key=f"tf_zpl_{tid}_{vt}",
+            )
+            zp_o_f = cpo.number_input(
+                "Ponta Oeste (-X) Z (m)",
+                min_value=-5.0000, max_value=30.0000,
+                value=float(tel_sel["z_ponta_oeste"]),
+                step=0.0001, format="%.4f",
+                key=f"tf_zpo_{tid}_{vt}",
+            )
+
+            usar_xy_f = bool(tel_sel.get("usar_cumeeira_xy", False))
+            cum_x_f = float(tel_sel.get("cumeeira_x", xm_t))
+            cum_y_f = float(tel_sel.get("cumeeira_y", ym_t))
+            comp_cum_f = float(tel_sel.get("comp_cumeeira", 0.0))
+
+            if tel_sel["num_aguas"] in ("2 Águas", "4 Águas"):
+                st.markdown(
+                    f"**Posição da Cumeeira no Projeto (Limites reais do telhado: X ∈ `[{bx0_t:.4f}, {bx1_t:.4f}]` | Y ∈ `[{by0_t:.4f}, {by1_t:.4f}]`):**"
+                )
+                cxy1, cxy2, cxy3, cxy4 = st.columns([1.0, 1.1, 1.1, 1.1])
+                usar_xy_f = cxy1.checkbox(
+                    "Usar Cumeeira X/Y Personalizada",
+                    value=usar_xy_f,
+                    key=f"tf_usarxy_{tid}_{vt}",
+                )
+                min_x_ok = round(bx0_t + min(0.05, 0.15 * max(0.1, bx1_t - bx0_t)), 4)
+                max_x_ok = round(bx1_t - min(0.05, 0.15 * max(0.1, bx1_t - bx0_t)), 4)
+                min_y_ok = round(by0_t + min(0.05, 0.15 * max(0.1, by1_t - by0_t)), 4)
+                max_y_ok = round(by1_t - min(0.05, 0.15 * max(0.1, by1_t - by0_t)), 4)
+
+                cum_x_val = min(max_x_ok, max(min_x_ok, cum_x_f))
+                cum_y_val = min(max_y_ok, max(min_y_ok, cum_y_f))
+
+                cum_x_f = cxy2.number_input(
+                    "Eixo X da Cumeeira (m)",
+                    min_value=min_x_ok,
+                    max_value=max_x_ok,
+                    value=float(cum_x_val),
+                    step=0.0001,
+                    format="%.4f",
+                    key=f"tf_cumx_{tid}_{vt}",
+                )
+                cum_y_f = cxy3.number_input(
+                    "Eixo Y da Cumeeira (m)",
+                    min_value=min_y_ok,
+                    max_value=max_y_ok,
+                    value=float(cum_y_val),
+                    step=0.0001,
+                    format="%.4f",
+                    key=f"tf_cumy_{tid}_{vt}",
+                )
+                if tel_sel["num_aguas"] == "4 Águas":
+                    comp_cum_f = cxy4.number_input(
+                        "Compr. Cumeeira (m) [0 = Ponto X,Y]",
+                        min_value=0.0000,
+                        max_value=round(max(bx1_t - bx0_t, by1_t - by0_t), 4),
+                        value=float(comp_cum_f),
+                        step=0.0001,
+                        format="%.4f",
+                        key=f"tf_compc_{tid}_{vt}",
+                    )
+                else:
+                    eixo_ativo_txt = "Eixo Y altera as águas Norte/Sul" if "X" in tel_sel["direcao_queda"] else "Eixo X altera as águas Leste/Oeste"
+                    cxy4.caption(f"ℹ️ {eixo_ativo_txt}")
+
+            ba1, ba2, ba3 = st.columns(3)
+            if ba1.button("💾 Aplicar Ajustes Neste Telhado", type="primary", use_container_width=True, key=f"btn_apply_tf_{tid}"):
+                tel_sel["modo_altura"] = modo_novo_f
+                tel_sel["z_base"] = round(float(z_base_f), 4)
+                if abs(float(z_cum_abs_f) - z_cum_abs_atual) > 1e-6 and abs(float(h_cum_f) - float(tel_sel["altura_cumeeira"])) <= 1e-6:
+                    tel_sel["altura_cumeeira"] = round(max(0.0, float(z_cum_abs_f) - float(z_base_f)), 4)
+                else:
+                    tel_sel["altura_cumeeira"] = round(float(h_cum_f), 4)
+
+                tel_sel["z_ponta_norte"] = round(float(zp_n_f), 4)
+                tel_sel["z_ponta_sul"] = round(float(zp_s_f), 4)
+                tel_sel["z_ponta_leste"] = round(float(zp_l_f), 4)
+                tel_sel["z_ponta_oeste"] = round(float(zp_o_f), 4)
+
+                if tel_sel["num_aguas"] in ("2 Águas", "4 Águas"):
+                    if abs(cum_x_f - float(tel_sel.get("cumeeira_x", xm_t))) > 1e-6 or abs(cum_y_f - float(tel_sel.get("cumeeira_y", ym_t))) > 1e-6:
+                        usar_xy_f = True
+                    tel_sel["usar_cumeeira_xy"] = bool(usar_xy_f)
+                    tel_sel["cumeeira_x"] = round(float(cum_x_f), 4)
+                    tel_sel["cumeeira_y"] = round(float(cum_y_f), 4)
+                    tel_sel["comp_cumeeira"] = round(float(comp_cum_f), 4)
+
+                _sincronizar_aliases_telhado(tel_sel, z_topo_laje_atual)
+                st.session_state.versao_editor_tel += 1
+                _limpar_cache_lotes()
+                st.rerun()
+
+            if ba2.button("🎯 Centralizar Cumeeira (X, Y)", use_container_width=True, key=f"btn_center_tf_{tid}"):
+                tel_sel["usar_cumeeira_xy"] = False
+                tel_sel["cumeeira_x"] = xm_t
+                tel_sel["cumeeira_y"] = ym_t
+                tel_sel["comp_cumeeira"] = 0.0
+                _sincronizar_aliases_telhado(tel_sel, z_topo_laje_atual)
+                st.session_state.versao_editor_tel += 1
+                _limpar_cache_lotes()
+                st.rerun()
+
+            if ba3.button("📏 Igualar Pontas ao Nível Base Z", use_container_width=True, key=f"btn_eq_pontas_{tid}"):
+                zb_eq = round(float(z_base_f), 4)
+                tel_sel["z_base"] = zb_eq
+                tel_sel["z_ponta_norte"] = zb_eq
+                tel_sel["z_ponta_sul"] = zb_eq
+                tel_sel["z_ponta_leste"] = zb_eq
+                tel_sel["z_ponta_oeste"] = zb_eq
+                _sincronizar_aliases_telhado(tel_sel, z_topo_laje_atual)
+                st.session_state.versao_editor_tel += 1
+                _limpar_cache_lotes()
+                st.rerun()
+
+            analise_exib = mdxf.calcular_analise_telhado(tel_sel, z_topo_laje=z_topo_laje_atual)
+            if analise_exib["aguas"]:
+                st.markdown(f"**📊 Inclinações e Dimensões Reais Calculadas Automaticamente — `{tel_sel['id']} ({tel_sel['nome']})`:**")
+                df_aguas = pd.DataFrame(
+                    [
+                        {
+                            "Água / Lado": a["lado"],
+                            "Z Cumeeira (m)": f"{a['z_cumeeira']:.4f}",
+                            "Z Ponta (m)": f"{a['z_ponta']:.4f}",
+                            "Desnível ΔZ (m)": f"{a['desnivel_m']:.4f}",
+                            "Projeção Horiz. (m)": f"{a['projecao_horiz_m']:.4f}",
+                            "Compr. Real Inclinado (m)": f"{a['comprimento_real_m']:.4f}",
+                            "Inclinação (%)": f"{a['inclinacao_pct']:.2f}%",
+                            "Ângulo (°)": f"{a['angulo_graus']:.2f}°",
+                            "Área Real (m²)": f"{a['area_real_m2']:.2f}",
+                        }
+                        for a in analise_exib["aguas"]
+                    ]
+                )
+                st.dataframe(df_aguas, use_container_width=True, hide_index=True)
 
         c_tmap1, c_tmap2 = st.columns([1.4, 1.0])
         with c_tmap1:
-            st.plotly_chart(_criar_figura_telhados_2d_plotly(dados), use_container_width=True)
+            st.plotly_chart(_criar_figura_telhados_2d_plotly(dados, cfg), use_container_width=True)
         with c_tmap2:
             st.markdown("**📐 Resumo Calculado de Cada Telhado:**")
             for tel in dados["telhados"]:
-                h_res, incl_res = _estimar_resumo_telhado(tel)
-                z_cum = float(tel["z_base"]) + h_res
+                an_t = mdxf.calcular_analise_telhado(tel, z_topo_laje=z_topo_laje_atual)
                 status_t = "Ativo" if tel["ativo"] else "Oculto"
+                det_aguas_md = " • ".join(
+                    f"`{a['codigo']}: {a['inclinacao_pct']:.2f}%` (Ponta `{a['z_ponta']:.4f}m`, Lreal `{a['comprimento_real_m']:.4f}m`)"
+                    for a in an_t["aguas"]
+                )
                 st.markdown(
                     f"* **{tel['id']} ({tel['nome']})** — `{status_t}`  \n"
-                    f"  {tel['num_aguas']} • {tel['tipo_telha']} • Queda: *{tel['direcao_queda']}*  \n"
-                    f"  Base: `+{tel['z_base']:.2f}m` | Cumeeira: `+{z_cum:.2f}m` (`h={h_res:.2f}m`, `{incl_res:.1f}%`)"
+                    f"  {tel['num_aguas']} • {tel['tipo_telha']} • *{tel['modo_altura']}*  \n"
+                    f"  Base Z: `+{an_t['z_base']:.4f}m` | Cumeeira Z: `+{an_t['z_cumeeira']:.4f}m` (`h={an_t['h_cumeeira']:.4f}m`)  \n"
+                    f"  Cumeeira (X, Y): `({an_t['rx']:.4f}, {an_t['ry']:.4f})`  \n"
+                    f"  {det_aguas_md}"
                 )
 
             if st.button("🔄 Alinhar Nível Base de Todos os Telhados ao Topo da Laje", use_container_width=True):
+                zb_laje = round(z_topo_laje_atual, 4)
                 for tel in dados["telhados"]:
-                    tel["z_base"] = round(z_topo_laje_atual, 3)
-                    tel["nivel_base"] = tel["z_base"]
+                    tel["z_base"] = zb_laje
+                    tel["nivel_base"] = zb_laje
+                    if tel.get("modo_altura") != "Por Cumeeira e Pontas (Z)":
+                        tel["z_ponta_norte"] = zb_laje
+                        tel["z_ponta_sul"] = zb_laje
+                        tel["z_ponta_leste"] = zb_laje
+                        tel["z_ponta_oeste"] = zb_laje
+                    _sincronizar_aliases_telhado(tel, z_topo_laje_atual)
                 st.session_state.versao_editor_tel += 1
                 _limpar_cache_lotes()
                 st.rerun()
@@ -1593,6 +1713,7 @@ with aba_param:
             if st.button("➕ Criar Telhado Retangular pelo Perímetro Geral", use_container_width=True):
                 bx0, by0, bx1, by1 = dados.get("bounds_gerais", [0.0, 0.0, 8.0, 6.0])
                 poly_g = [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1), (bx0, by0)]
+                zb_init = round(z_topo_laje_atual, 4)
                 novo_t = {
                     "id": "TEL_01",
                     "nome": "Telhado Principal",
@@ -1607,9 +1728,17 @@ with aba_param:
                     "direcao_queda": cfg["telhado"].get("direcao_queda", "Norte / Sul (Cumeeira X)"),
                     "modo_altura": cfg["telhado"].get("modo_altura", "Por Inclinação (%)"),
                     "inclinacao_pct": float(cfg["telhado"].get("inclinacao_pct", 30.0)),
-                    "altura_cumeeira": float(cfg["telhado"].get("altura_cumeeira", 1.20)),
-                    "beiral": 0.00,
-                    "z_base": round(z_topo_laje_atual, 3),
+                    "altura_cumeeira": round(float(cfg["telhado"].get("altura_cumeeira", 1.20)), 4),
+                    "beiral": 0.0000,
+                    "z_base": zb_init,
+                    "z_ponta_norte": zb_init,
+                    "z_ponta_sul": zb_init,
+                    "z_ponta_leste": zb_init,
+                    "z_ponta_oeste": zb_init,
+                    "usar_cumeeira_xy": False,
+                    "cumeeira_x": round(0.5 * (bx0 + bx1), 4),
+                    "cumeeira_y": round(0.5 * (by0 + by1), 4),
+                    "comp_cumeeira": 0.0000,
                 }
                 _sincronizar_aliases_telhado(novo_t, z_topo_laje_atual)
                 dados["telhados"] = [novo_t]
@@ -1639,10 +1768,10 @@ with aba_param:
                 tcfg["modo_altura"] = st.radio("Definir Cumeeira por:", OPCOES_MODO_ALTURA_TEL, horizontal=True)
                 ct1, ct2 = st.columns(2)
                 if tcfg["modo_altura"] == "Por Inclinação (%)":
-                    tcfg["inclinacao_pct"] = ct1.number_input("Inclinação (%)", 2.0, 80.0, float(tcfg["inclinacao_pct"]), 1.0)
+                    tcfg["inclinacao_pct"] = ct1.number_input("Inclinação (%)", 0.0, 200.0, float(tcfg["inclinacao_pct"]), 0.5)
                 else:
-                    tcfg["altura_cumeeira"] = ct1.number_input("Altura da Cumeeira (m)", 0.10, 6.00, float(tcfg["altura_cumeeira"]), 0.10)
-                tcfg["beiral"] = ct2.number_input("Beiral (m)", 0.0, 2.0, float(tcfg["beiral"]), 0.05)
+                    tcfg["altura_cumeeira"] = ct1.number_input("Altura da Cumeeira (m)", 0.0000, 15.0000, float(tcfg["altura_cumeeira"]), 0.0001, format="%.4f")
+                tcfg["beiral"] = ct2.number_input("Beiral (m)", 0.0000, 2.5000, float(tcfg["beiral"]), 0.0001, format="%.4f")
 
     st.divider()
     col_ele, col_vig = st.columns([1.35, 1.0])
