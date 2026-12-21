@@ -1,10 +1,13 @@
 import copy
 import hashlib
+import inspect
 import io
 import json
+import math
 import re
 import zipfile
 import pandas as pd
+import plotly.graph_objects as go
 import streamlit as st
 import streamlit.components.v1 as components
 
@@ -36,6 +39,8 @@ if "versao_editor_esq" not in st.session_state:
     st.session_state.versao_editor_esq = 0
 if "versao_editor_amb" not in st.session_state:
     st.session_state.versao_editor_amb = 0
+if "versao_editor_tel" not in st.session_state:
+    st.session_state.versao_editor_tel = 0
 if "versao_widgets_dxf" not in st.session_state:
     st.session_state.versao_widgets_dxf = 0
 if "historico_ambientes" not in st.session_state:
@@ -50,6 +55,35 @@ if "lote_cortes_cache" not in st.session_state:
     st.session_state.lote_cortes_cache = None
 if "cfg_global" not in st.session_state:
     st.session_state.cfg_global = {}
+
+
+OPCOES_TELHA = [
+    "Telha Colonial",
+    "Telha Metálica Trapezoidal",
+    "Telha Sanduíche",
+]
+
+OPCOES_AGUAS = [
+    "1 Água",
+    "2 Águas",
+    "4 Águas",
+    "Sem Telhado",
+]
+
+OPCOES_DIRECAO_QUEDA = [
+    "Norte (+Y)",
+    "Sul (-Y)",
+    "Leste (+X)",
+    "Oeste (-X)",
+    "Norte / Sul (Cumeeira X)",
+    "Leste / Oeste (Cumeeira Y)",
+    "4 Lados (Perimetral)",
+]
+
+OPCOES_MODO_ALTURA_TEL = [
+    "Por Inclinação (%)",
+    "Por Altura Fixa (m)",
+]
 
 
 def _garantir_estrutura_cfg():
@@ -88,9 +122,11 @@ def _garantir_estrutura_cfg():
             "modo_altura": "Por Inclinação (%)",
             "inclinacao_pct": 32.0,
             "altura_cumeeira": 1.30,
-            "beiral": 0.60,
+            "beiral": 0.00,
+            "direcao_queda": "Norte / Sul (Cumeeira X)",
         },
     )
+    cfg_atual["telhado"].setdefault("direcao_queda", "Norte / Sul (Cumeeira X)")
     cfg_atual.setdefault(
         "simbolo_vista",
         {
@@ -119,6 +155,290 @@ def _nome_seguro_arquivo(texto: str) -> str:
     limpo = mdxf.normalizar_texto(texto)
     limpo = re.sub(r"[^A-Za-z0-9]+", "_", limpo).strip("_")
     return limpo or "VISTA"
+
+
+def _chamar_processar_planta_dxf(dxf_bytes: bytes, mapa_layers: dict, **kwargs) -> dict:
+    """Chama mdxf.processar_planta_dxf enviando apenas os parâmetros aceitos pela assinatura atual."""
+    sig = inspect.signature(mdxf.processar_planta_dxf)
+    aceita_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())
+    if aceita_var_kw:
+        return mdxf.processar_planta_dxf(dxf_bytes, mapa_layers, **kwargs)
+    filtrados = {k: v for k, v in kwargs.items() if k in sig.parameters}
+    return mdxf.processar_planta_dxf(dxf_bytes, mapa_layers, **filtrados)
+
+
+def _chamar_mesclar_projeto_dxf(dados_antigos: dict, dados_novos: dict, operacoes_ambientes: list, reaplicar_ops: bool):
+    sig = inspect.signature(mdxf.mesclar_projeto_dxf)
+    kwargs = {}
+    if "operacoes_ambientes" in sig.parameters:
+        kwargs["operacoes_ambientes"] = operacoes_ambientes
+    if "reaplicar_ops_ambientes" in sig.parameters:
+        kwargs["reaplicar_ops_ambientes"] = reaplicar_ops
+    return mdxf.mesclar_projeto_dxf(dados_antigos, dados_novos, **kwargs)
+
+
+def _sugerir_layers_telhado(layers_disp: list[str], sugestoes: dict) -> list[str]:
+    if sugestoes.get("telhados"):
+        return list(sugestoes["telhados"])
+    if sugestoes.get("telhado"):
+        return list(sugestoes["telhado"])
+    out = []
+    for ly in layers_disp:
+        ln = mdxf.normalizar_texto(ly)
+        if any(k in ln for k in ["TELH", "COBERT", "ROOF", "CUMEEIR", "AGUA", "BEIRAL"]) and not any(
+            ex in ln for ex in ["COTA", "TEXT", "DIM", "HIDR", "ESG"]
+        ):
+            out.append(ly)
+    return out
+
+
+def _normalizar_num_aguas_str(valor) -> str:
+    s = str(valor or "2 Águas").strip()
+    if s in ("0", "Sem Telhado") or "SEM" in s.upper():
+        return "Sem Telhado"
+    if s.startswith("1") or "1 AGUA" in mdxf.normalizar_texto(s):
+        return "1 Água"
+    if s.startswith("4") or "4 AGUA" in mdxf.normalizar_texto(s):
+        return "4 Águas"
+    return "2 Águas"
+
+
+def _num_aguas_para_int(num_aguas_str: str) -> int:
+    if num_aguas_str == "1 Água":
+        return 1
+    if num_aguas_str == "2 Águas":
+        return 2
+    if num_aguas_str == "4 Águas":
+        return 4
+    return 0
+
+
+def _sincronizar_aliases_telhado(t: dict, z_topo_laje: float):
+    """Mantém aliases comuns sincronizados no dicionário do telhado para total compatibilidade com os motores."""
+    num_str = _normalizar_num_aguas_str(t.get("num_aguas", t.get("aguas", t.get("tipo_geometria", "2 Águas"))))
+    t["num_aguas"] = num_str
+    num_int = _num_aguas_para_int(num_str)
+    if "aguas" in t and isinstance(t["aguas"], str):
+        t["aguas"] = num_str
+    else:
+        t["aguas"] = num_int
+
+    dir_q = str(t.get("direcao_queda", t.get("direcao", "Norte / Sul (Cumeeira X)"))).strip()
+    t["direcao_queda"] = dir_q
+    t["direcao"] = dir_q
+
+    if num_str == "Sem Telhado":
+        t["tipo_geometria"] = "Sem Telhado"
+    elif num_str == "1 Água":
+        t["tipo_geometria"] = "1 Água"
+    elif num_str == "4 Águas":
+        t["tipo_geometria"] = "4 Águas"
+    else:
+        du = mdxf.normalizar_texto(dir_q)
+        if "LESTE" in du or "OESTE" in du or "CUMEEIRA Y" in du:
+            t["tipo_geometria"] = "2 Águas (Cumeeira Y)"
+        else:
+            t["tipo_geometria"] = "2 Águas (Cumeeira X)"
+
+    t["tipo_telha"] = str(t.get("tipo_telha", t.get("material", "Telha Colonial")))
+    t["modo_altura"] = str(t.get("modo_altura", "Por Inclinação (%)"))
+    t["inclinacao_pct"] = round(float(t.get("inclinacao_pct", t.get("inclinacao", 30.0))), 2)
+    t["inclinacao"] = t["inclinacao_pct"]
+    t["altura_cumeeira"] = round(float(t.get("altura_cumeeira", t.get("h_cumeeira", 1.20))), 3)
+    t["h_cumeeira"] = t["altura_cumeeira"]
+    t["beiral"] = round(float(t.get("beiral", 0.00)), 3)
+    t["z_base"] = round(float(t.get("z_base", t.get("nivel_base", z_topo_laje))), 3)
+    t["nivel_base"] = t["z_base"]
+    t["ativo"] = bool(t.get("ativo", True))
+
+
+def _garantir_telhados_estrutura(dados_atual: dict, cfg_atual: dict):
+    z_topo_laje = float(cfg_atual.get("nivel_laje_sup", 2.90)) + float(cfg_atual.get("espessura_laje_sup", 0.12))
+    dados_atual.setdefault("telhados", [])
+    for i, t in enumerate(dados_atual["telhados"], start=1):
+        t.setdefault("id", f"TEL_{i:02d}")
+        t.setdefault("nome", f"Telhado {i:02d}")
+        t.setdefault("area", 0.0)
+        poly = t.get("poligono", [])
+        if poly and "bounds" not in t:
+            xs = [p[0] for p in poly]
+            ys = [p[1] for p in poly]
+            t["bounds"] = [round(min(xs), 4), round(min(ys), 4), round(max(xs), 4), round(max(ys), 4)]
+        if "bounds" in t and ("cx" not in t or "cy" not in t):
+            bx0, by0, bx1, by1 = t["bounds"]
+            t["cx"] = round(0.5 * (bx0 + bx1), 4)
+            t["cy"] = round(0.5 * (by0 + by1), 4)
+        _sincronizar_aliases_telhado(t, z_topo_laje)
+
+
+def _estimar_resumo_telhado(t: dict) -> tuple[float, float]:
+    """Calcula (altura_cumeeira_resultante_m, inclinacao_resultante_pct) a partir dos limites do polígono."""
+    b = t.get("bounds", [0.0, 0.0, 6.0, 6.0])
+    lx = max(0.20, float(b[2]) - float(b[0]) + 2.0 * float(t.get("beiral", 0.0)))
+    ly = max(0.20, float(b[3]) - float(b[1]) + 2.0 * float(t.get("beiral", 0.0)))
+    num_str = _normalizar_num_aguas_str(t.get("num_aguas", "2 Águas"))
+    du = mdxf.normalizar_texto(t.get("direcao_queda", ""))
+
+    if num_str == "Sem Telhado":
+        return 0.0, 0.0
+    if num_str == "1 Água":
+        vao = lx if ("LESTE" in du or "OESTE" in du) else ly
+    elif num_str == "2 Águas":
+        vao = (lx / 2.0) if ("LESTE" in du or "OESTE" in du or "CUMEEIRA Y" in du) else (ly / 2.0)
+    else:
+        vao = min(lx, ly) / 2.0
+    vao = max(0.10, vao)
+
+    if t.get("modo_altura") == "Por Altura Fixa (m)":
+        h = max(0.0, float(t.get("altura_cumeeira", 1.20)))
+        incl = (h / vao) * 100.0
+        return round(h, 2), round(incl, 1)
+
+    incl = max(0.0, float(t.get("inclinacao_pct", 30.0)))
+    h = vao * (incl / 100.0)
+    return round(h, 2), round(incl, 1)
+
+
+def _criar_figura_telhados_2d_plotly(dados_atual: dict) -> go.Figure:
+    """Mapa 2D dos polígonos de telhado circunscritos à layer escolhida + setas de direção das quedas."""
+    fig = go.Figure()
+
+    wx, wy = [], []
+    for w in dados_atual.get("paredes", []):
+        wx.extend([w["x1"], w["x2"], None])
+        wy.extend([w["y1"], w["y2"], None])
+    if wx:
+        fig.add_trace(
+            go.Scatter(
+                x=wx,
+                y=wy,
+                mode="lines",
+                line=dict(color="rgba(226, 232, 240, 0.55)", width=1.6),
+                name="Paredes",
+                hoverinfo="skip",
+            )
+        )
+
+    paleta = [
+        ("rgba(234, 88, 12, 0.28)", "#fb923c"),
+        ("rgba(14, 165, 233, 0.28)", "#38bdf8"),
+        ("rgba(34, 197, 94, 0.28)", "#4ade80"),
+        ("rgba(168, 85, 247, 0.28)", "#c084fc"),
+        ("rgba(234, 179, 8, 0.28)", "#facc15"),
+    ]
+
+    sx, sy = [], []
+    tx, ty, ttxt = [], [], []
+
+    for idx, tel in enumerate(dados_atual.get("telhados", [])):
+        poly = tel.get("poligono", [])
+        if len(poly) < 3:
+            b = tel.get("bounds")
+            if b:
+                poly = [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3]), (b[0], b[1])]
+            else:
+                continue
+
+        px = [p[0] for p in poly]
+        py = [p[1] for p in poly]
+        if px[0] != px[-1] or py[0] != py[-1]:
+            px.append(px[0])
+            py.append(py[0])
+
+        ativo = bool(tel.get("ativo", True))
+        fill_c, borda_c = paleta[idx % len(paleta)] if ativo else ("rgba(100,116,139,0.12)", "#64748b")
+        h_est, incl_est = _estimar_resumo_telhado(tel)
+
+        fig.add_trace(
+            go.Scatter(
+                x=px,
+                y=py,
+                mode="lines",
+                fill="toself",
+                fillcolor=fill_c,
+                line=dict(color=borda_c, width=2.6 if ativo else 1.2, dash="solid" if ativo else "dot"),
+                name=f"{tel['id']} • {tel['nome']}",
+                hovertext=(
+                    f"<b>{tel['id']} - {tel['nome']}</b><br>"
+                    f"{tel['num_aguas']} | {tel['tipo_telha']}<br>"
+                    f"Queda: {tel['direcao_queda']}<br>"
+                    f"Incl.: {incl_est:.1f}% | h={h_est:.2f}m | Base: +{tel['z_base']:.2f}m"
+                ),
+                hoverinfo="text",
+            )
+        )
+
+        cx = float(tel.get("cx", 0.5 * (min(px) + max(px))))
+        cy = float(tel.get("cy", 0.5 * (min(py) + max(py))))
+        tx.append(cx)
+        ty.append(cy)
+        ttxt.append(f"<b>{tel['id']}</b> ({tel['num_aguas']})<br>h={h_est:.2f}m | {incl_est:.0f}%")
+
+        if ativo and tel.get("num_aguas") != "Sem Telhado":
+            comp_seta = min(0.85, max(0.35, 0.22 * min(max(px) - min(px), max(py) - min(py))))
+            du = mdxf.normalizar_texto(tel.get("direcao_queda", ""))
+            num_s = tel.get("num_aguas", "2 Águas")
+            vetores = []
+            if num_s == "1 Água":
+                if "SUL" in du:
+                    vetores = [(0.0, -1.0)]
+                elif "LESTE" in du:
+                    vetores = [(1.0, 0.0)]
+                elif "OESTE" in du:
+                    vetores = [(-1.0, 0.0)]
+                else:
+                    vetores = [(0.0, 1.0)]
+            elif num_s == "2 Águas":
+                if "LESTE" in du or "OESTE" in du or "CUMEEIRA Y" in du:
+                    vetores = [(1.0, 0.0), (-1.0, 0.0)]
+                else:
+                    vetores = [(0.0, 1.0), (0.0, -1.0)]
+            else:
+                vetores = [(0.0, 1.0), (0.0, -1.0), (1.0, 0.0), (-1.0, 0.0)]
+
+            for vx, vy in vetores:
+                x_e = cx + vx * comp_seta
+                y_e = cy + vy * comp_seta
+                px_l, py_l = -vy * 0.14, vx * 0.14
+                sx.extend([cx, x_e, None, x_e - vx * 0.16 + px_l, x_e, x_e - vx * 0.16 - px_l, None])
+                sy.extend([cy, y_e, None, y_e - vy * 0.16 + py_l, y_e, y_e - vy * 0.16 - py_l, None])
+
+    if sx:
+        fig.add_trace(
+            go.Scatter(
+                x=sx,
+                y=sy,
+                mode="lines",
+                line=dict(color="#fde047", width=2.4),
+                name="Direção das Quedas",
+                hoverinfo="skip",
+            )
+        )
+
+    if tx:
+        fig.add_trace(
+            go.Scatter(
+                x=tx,
+                y=ty,
+                mode="text",
+                text=ttxt,
+                textfont=dict(color="#ffffff", size=10),
+                showlegend=False,
+                hoverinfo="skip",
+            )
+        )
+
+    fig.update_layout(
+        plot_bgcolor="#263238",
+        paper_bgcolor="#1e272e",
+        font=dict(color="#eceff1"),
+        xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#37474f", title="X (m)"),
+        yaxis=dict(gridcolor="#37474f", title="Y (m)"),
+        margin=dict(l=10, r=10, t=25, b=10),
+        height=420,
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, x=0),
+    )
+    return fig
 
 
 def _gerar_dxf_ambiente_completo(
@@ -395,8 +715,11 @@ def _carregar_bytes_dxf(conteudo: bytes):
 
 def _defaults_layer_com_memoria(chave: str, layers_disp: list[str], sugestoes: dict, mapa_salvo: dict) -> list[str]:
     if chave in mapa_salvo:
-        validas = [ly for ly in mapa_salvo.get(chave, []) if ly in layers_disp]
-        return validas
+        return [ly for ly in mapa_salvo.get(chave, []) if ly in layers_disp]
+    if chave == "telhados":
+        if "telhado" in mapa_salvo:
+            return [ly for ly in mapa_salvo.get("telhado", []) if ly in layers_disp]
+        return _sugerir_layers_telhado(layers_disp, sugestoes)
     sug_cat = sugestoes.get(chave, [])
     if chave == "paredes" and not sug_cat:
         return layers_disp[:1]
@@ -404,7 +727,7 @@ def _defaults_layer_com_memoria(chave: str, layers_disp: list[str], sugestoes: d
 
 
 # ==============================================================================
-# SIDEBAR: NEON / JSON + UPLOAD DXF + SMART SYNC
+# SIDEBAR: NEON / JSON + UPLOAD DXF + SMART SYNC + LAYER DE TELHADOS
 # ==============================================================================
 with st.sidebar:
     st.title("🏛️ Gerador BIM & Vistas")
@@ -440,6 +763,7 @@ with st.sidebar:
                         st.session_state.resumo_sync_dxf = ""
                         st.session_state.versao_editor_esq += 1
                         st.session_state.versao_editor_amb += 1
+                        st.session_state.versao_editor_tel += 1
                         st.session_state.versao_widgets_dxf += 1
                         _limpar_cache_lotes()
                         st.rerun()
@@ -476,6 +800,7 @@ with st.sidebar:
             st.session_state.resumo_sync_dxf = ""
             st.session_state.versao_editor_esq += 1
             st.session_state.versao_editor_amb += 1
+            st.session_state.versao_editor_tel += 1
             st.session_state.versao_widgets_dxf += 1
             _limpar_cache_lotes()
             st.rerun()
@@ -490,10 +815,13 @@ with st.sidebar:
         _carregar_bytes_dxf(mdxf.gerar_dxf_exemplo())
         insp = st.session_state.inspecao
         pe = st.session_state.cfg_global["padrao_esquadrias"]
-        st.session_state.cfg_global["entrada_dxf"]["mapa_layers"] = insp["sugestoes"]
-        st.session_state.dados_planta = mdxf.processar_planta_dxf(
+        sug_ex = dict(insp["sugestoes"])
+        sug_ex.setdefault("telhados", _sugerir_layers_telhado(insp["layers"], sug_ex))
+        sug_ex["telhado"] = sug_ex["telhados"]
+        st.session_state.cfg_global["entrada_dxf"]["mapa_layers"] = sug_ex
+        st.session_state.dados_planta = _chamar_processar_planta_dxf(
             st.session_state.dxf_bytes,
-            insp["sugestoes"],
+            sug_ex,
             escala=1.0,
             exigir_vao_aberto_janelas=True,
             soleira_padrao=pe["soleira_porta"],
@@ -508,6 +836,7 @@ with st.sidebar:
         st.session_state.resumo_sync_dxf = ""
         st.session_state.versao_editor_esq += 1
         st.session_state.versao_editor_amb += 1
+        st.session_state.versao_editor_tel += 1
         st.session_state.versao_widgets_dxf += 1
         _limpar_cache_lotes()
         st.rerun()
@@ -556,6 +885,12 @@ with st.sidebar:
             default=_defaults_layer_com_memoria("soleiras", layers_disp, sug, mapa_salvo),
             key=f"ms_sol_{vw}",
         )
+        l_telhados = st.multiselect(
+            "Telhados / Cobertura (Polilinhas Fechadas)",
+            layers_disp,
+            default=_defaults_layer_com_memoria("telhados", layers_disp, sug, mapa_salvo),
+            key=f"ms_tel_{vw}",
+        )
         l_pilares = st.multiselect(
             "Pilares (Opcional)",
             layers_disp,
@@ -586,6 +921,8 @@ with st.sidebar:
             "portas": l_portas,
             "janelas": l_janelas,
             "soleiras": l_soleiras,
+            "telhados": l_telhados,
+            "telhado": l_telhados,
             "pilares": l_pilares,
             "vigas": l_vigas,
             "eletrica": l_eletrica,
@@ -604,7 +941,7 @@ with st.sidebar:
                 ent_cfg["mapa_layers"] = mapa_atual
                 pe = st.session_state.cfg_global["padrao_esquadrias"]
 
-                dados_novos = mdxf.processar_planta_dxf(
+                dados_novos = _chamar_processar_planta_dxf(
                     st.session_state.dxf_bytes,
                     mapa_atual,
                     escala=escala,
@@ -616,21 +953,22 @@ with st.sidebar:
                     alt_verga_padrao=pe["altura_verga"],
                     ext_verga_padrao=pe["extensao_verga"],
                 )
-                dados_sync, resumo = mdxf.mesclar_projeto_dxf(
+                dados_sync, resumo = _chamar_mesclar_projeto_dxf(
                     st.session_state.dados_planta,
                     dados_novos,
                     operacoes_ambientes=st.session_state.operacoes_ambientes,
-                    reaplicar_ops_ambientes=reaplicar_ops,
+                    reaplicar_ops=reaplicar_ops,
                 )
                 st.session_state.dados_planta = dados_sync
                 st.session_state.historico_ambientes = []
                 st.session_state.versao_editor_esq += 1
                 st.session_state.versao_editor_amb += 1
+                st.session_state.versao_editor_tel += 1
                 _limpar_cache_lotes()
                 st.session_state.resumo_sync_dxf = (
-                    f"Smart Sync concluído: {resumo['amb_mantidos']} amb. mantidos ({resumo['amb_novos']} novos) | "
-                    f"{resumo['esq_mantidas']} esq. mantidas ({resumo['esq_novas']} novas, {resumo['esq_removidas']} remov.) | "
-                    f"{resumo['el_mantidos']} elét. mantidos | {resumo['ops_reaplicadas']} div./uniões reaplicadas."
+                    f"Smart Sync concluído: {resumo.get('amb_mantidos', 0)} amb. mantidos ({resumo.get('amb_novos', 0)} novos) | "
+                    f"{resumo.get('esq_mantidas', 0)} esq. mantidas ({resumo.get('esq_novas', 0)} novas, {resumo.get('esq_removidas', 0)} remov.) | "
+                    f"{len(dados_sync.get('telhados', []))} telhado(s) | {resumo.get('el_mantidos', 0)} elét. mantidos."
                 )
                 st.toast("DXF sincronizado preservando suas edições!", icon="✅")
                 st.rerun()
@@ -640,7 +978,7 @@ with st.sidebar:
                 ent_cfg["exigir_vao_aberto_janelas"] = exigir_vao_jan
                 ent_cfg["mapa_layers"] = mapa_atual
                 pe = st.session_state.cfg_global["padrao_esquadrias"]
-                st.session_state.dados_planta = mdxf.processar_planta_dxf(
+                st.session_state.dados_planta = _chamar_processar_planta_dxf(
                     st.session_state.dxf_bytes,
                     mapa_atual,
                     escala=escala,
@@ -657,6 +995,7 @@ with st.sidebar:
                 st.session_state.resumo_sync_dxf = "Planta recarregada do zero a partir do DXF."
                 st.session_state.versao_editor_esq += 1
                 st.session_state.versao_editor_amb += 1
+                st.session_state.versao_editor_tel += 1
                 _limpar_cache_lotes()
                 st.rerun()
         else:
@@ -665,7 +1004,7 @@ with st.sidebar:
                 ent_cfg["exigir_vao_aberto_janelas"] = exigir_vao_jan
                 ent_cfg["mapa_layers"] = mapa_atual
                 pe = st.session_state.cfg_global["padrao_esquadrias"]
-                st.session_state.dados_planta = mdxf.processar_planta_dxf(
+                st.session_state.dados_planta = _chamar_processar_planta_dxf(
                     st.session_state.dxf_bytes,
                     mapa_atual,
                     escala=escala,
@@ -682,6 +1021,7 @@ with st.sidebar:
                 st.session_state.resumo_sync_dxf = ""
                 st.session_state.versao_editor_esq += 1
                 st.session_state.versao_editor_amb += 1
+                st.session_state.versao_editor_tel += 1
                 _limpar_cache_lotes()
                 st.success("Planta lida com sucesso!")
                 st.rerun()
@@ -696,7 +1036,7 @@ with st.sidebar:
 if st.session_state.dados_planta is None:
     st.info(
         "👈 Carregue um projeto salvo no **Neon / `.bim.json`** ou suba o arquivo **.DXF** na barra lateral, "
-        "mapeie as layers de **Paredes**, **Portas**, **Janelas** e **Soleiras** e clique em **Processar DXF**."
+        "mapeie as layers de **Paredes**, **Portas**, **Janelas**, **Soleiras** e **Telhados** e clique em **Processar DXF**."
     )
     st.stop()
 
@@ -711,6 +1051,7 @@ for a_chk in dados.get("ambientes", []):
     if "tem_gesso" not in a_chk:
         nome_u = mdxf.normalizar_texto(a_chk.get("nome", ""))
         a_chk["tem_gesso"] = not any(k in nome_u for k in ["VARAND", "SACAD", "GARAG", "QUINTAL", "EXTER"])
+_garantir_telhados_estrutura(dados, cfg)
 
 # Aplica imediatamente qualquer edição enviada pelo clique no gráfico 3D
 if _processar_comando_edicao_3d(dados):
@@ -720,11 +1061,12 @@ if st.session_state.resumo_sync_dxf:
     st.info(f"🔄 **{st.session_state.resumo_sync_dxf}** — salve no Neon ou em `.bim.json` para persistir a nova versão.")
 
 esq_ativas = [e for e in dados.get("esquadrias", []) if e.get("ativa", True)]
+tel_ativos = [t for t in dados.get("telhados", []) if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"]
 m1, m2, m3, m4, m5, m6 = st.columns(6)
 m1.metric("Faces de Paredes", len(dados["paredes"]))
-m2.metric("Portas Ativas", sum(1 for e in esq_ativas if e["tipo"] == "Porta"))
-m3.metric("Janelas Ativas", sum(1 for e in esq_ativas if e["tipo"] == "Janela"))
-m4.metric("Ambientes", len(dados["ambientes"]))
+m2.metric("Portas / Janelas", f"{sum(1 for e in esq_ativas if e['tipo'] == 'Porta')} / {sum(1 for e in esq_ativas if e['tipo'] == 'Janela')}")
+m3.metric("Ambientes", len(dados["ambientes"]))
+m4.metric("Telhados Ativos", len(tel_ativos))
 m5.metric("Pilares / Vigas", f"{len(dados['pilares'])} / {len(dados['vigas'])}")
 m6.metric("Pontos Elétricos", len(dados["eletrica"]))
 
@@ -732,7 +1074,7 @@ aba_3d, aba_esq, aba_param, aba_cortes, aba_export = st.tabs(
     [
         "🧊 Maquete 3D (Raio-X BIM)",
         "🚪🪟 Portas & Janelas (Uma por Uma)",
-        "⚙️ Ambientes, Elétrica, Estrutura & Telhado",
+        "⚙️ Ambientes, Telhados, Elétrica & Estrutura",
         "✂️ Cortes, Vistas Internas & Fachadas",
         "📦 Exportar Lote DXF & Maquete 3D / IFC",
     ]
@@ -919,7 +1261,7 @@ with aba_esq:
 
 
 # ==============================================================================
-# ABA 3: AMBIENTES (GESSO OPCIONAL + DIVIDIR/UNIR), ELÉTRICA, VIGAS E TELHADO
+# ABA 3: AMBIENTES, MULTI-TELHADOS (POR POLILINHAS), ELÉTRICA E VIGAS
 # ==============================================================================
 with aba_param:
     st.subheader("1. Lajes e Níveis Estruturais")
@@ -928,6 +1270,8 @@ with aba_param:
     cfg["espessura_laje_piso"] = c2.number_input("Espessura Laje Piso (m)", 0.05, 0.50, float(cfg["espessura_laje_piso"]), 0.01)
     cfg["nivel_laje_sup"] = c3.number_input("Nível Fundo Laje Superior (m)", 2.0, 10.0, float(cfg["nivel_laje_sup"]), 0.05)
     cfg["espessura_laje_sup"] = c4.number_input("Espessura Laje Superior (m)", 0.05, 0.50, float(cfg["espessura_laje_sup"]), 0.01)
+
+    z_topo_laje_atual = float(cfg["nivel_laje_sup"]) + float(cfg["espessura_laje_sup"])
 
     st.divider()
     st.subheader("2. Ambientes Reconhecidos (Nível do Piso e Forro de Gesso 1,5 cm)")
@@ -991,8 +1335,7 @@ with aba_param:
         st.success("Alturas das esquadrias atualizadas por ambiente!")
         st.rerun()
 
-    # Ferramenta Interativa: Dividir ou Unir Ambientes Manualmente (gravado para Smart Sync)
-    with st.expander("✂️ Dividir Ambiente Aberto ou 🔗 Unir Dois Ambientes Manualmente", expanded=True):
+    with st.expander("✂️ Dividir Ambiente Aberto ou 🔗 Unir Dois Ambientes Manualmente", expanded=False):
         col_ferr, col_mapa_amb = st.columns([1.05, 1.35])
         nomes_amb_atual = [a["nome"] for a in dados["ambientes"]]
         destaques_mapa = []
@@ -1147,43 +1490,197 @@ with aba_param:
             )
             st.plotly_chart(fig_amb, use_container_width=True)
 
+    # ==========================================================================
+    # SEÇÃO 3: SISTEMA MULTI-TELHADOS (CIRCUNSCRITOS ÀS POLILINHAS FECHADAS)
+    # ==========================================================================
     st.divider()
-    st.subheader("3. Pontos Elétricos nas Vistas (Caixas 4x2 e 4x4)")
-    if dados["eletrica"]:
-        df_el = pd.DataFrame(dados["eletrica"])
-        ed_el = st.data_editor(
-            df_el[["id", "bloco_dxf", "ambiente", "caixa", "funcao", "altura_m"]],
+    st.subheader("3. Telhados (Circunscritos às Polilinhas Fechadas da Layer Escolhida)")
+    st.caption(
+        "Cada polilinha fechada encontrada na layer **Telhados / Cobertura** gera um telhado independente, circunscrito aos seus limites internos. "
+        "Defina abaixo o tipo de telha, quantidade de águas, direção das quedas, inclinação (%) ou altura da cumeeira."
+    )
+
+    if dados["telhados"]:
+        op_telha_dyn = list(dict.fromkeys(OPCOES_TELHA + [str(t.get("tipo_telha", "")) for t in dados["telhados"] if t.get("tipo_telha")]))
+        op_aguas_dyn = list(dict.fromkeys(OPCOES_AGUAS + [str(t.get("num_aguas", "")) for t in dados["telhados"] if t.get("num_aguas")]))
+        op_dir_dyn = list(dict.fromkeys(OPCOES_DIRECAO_QUEDA + [str(t.get("direcao_queda", "")) for t in dados["telhados"] if t.get("direcao_queda")]))
+        op_modo_dyn = list(dict.fromkeys(OPCOES_MODO_ALTURA_TEL + [str(t.get("modo_altura", "")) for t in dados["telhados"] if t.get("modo_altura")]))
+
+        df_tel = pd.DataFrame(
+            [
+                {
+                    "ativo": bool(t.get("ativo", True)),
+                    "id": t["id"],
+                    "nome": t.get("nome", t["id"]),
+                    "area": float(t.get("area", 0.0)),
+                    "tipo_telha": t.get("tipo_telha", "Telha Colonial"),
+                    "num_aguas": t.get("num_aguas", "2 Águas"),
+                    "direcao_queda": t.get("direcao_queda", "Norte / Sul (Cumeeira X)"),
+                    "modo_altura": t.get("modo_altura", "Por Inclinação (%)"),
+                    "inclinacao_pct": float(t.get("inclinacao_pct", 30.0)),
+                    "altura_cumeeira": float(t.get("altura_cumeeira", 1.20)),
+                    "beiral": float(t.get("beiral", 0.00)),
+                    "z_base": float(t.get("z_base", z_topo_laje_atual)),
+                }
+                for t in dados["telhados"]
+            ]
+        )
+
+        ed_tel = st.data_editor(
+            df_tel,
             use_container_width=True,
             hide_index=True,
-            key="ed_eletrica",
+            key=f"ed_telhados_v{st.session_state.versao_editor_tel}",
             column_config={
+                "ativo": st.column_config.CheckboxColumn("Ativo"),
                 "id": st.column_config.TextColumn("ID", disabled=True),
-                "bloco_dxf": st.column_config.TextColumn("Bloco DXF", disabled=True),
-                "ambiente": st.column_config.TextColumn("Ambiente"),
-                "caixa": st.column_config.SelectboxColumn("Caixa", options=["4x2", "4x4"]),
-                "funcao": st.column_config.SelectboxColumn(
-                    "Função / Módulos",
-                    options=[
-                        "Tomada Simples", "Tomada Dupla", "Tomada Tripla",
-                        "Interruptor Simples", "Interruptor Duplo",
-                        "Interruptor + Tomada", "Interruptor Duplo + Tomada",
-                    ],
-                ),
-                "altura_m": st.column_config.NumberColumn("Altura do Piso (m)", min_value=0.10, max_value=2.80, step=0.05, format="%.2f"),
+                "nome": st.column_config.TextColumn("Nome do Telhado"),
+                "area": st.column_config.NumberColumn("Área (m²)", disabled=True, format="%.2f"),
+                "tipo_telha": st.column_config.SelectboxColumn("Tipo de Telha", options=op_telha_dyn),
+                "num_aguas": st.column_config.SelectboxColumn("Águas", options=op_aguas_dyn),
+                "direcao_queda": st.column_config.SelectboxColumn("Direção das Quedas", options=op_dir_dyn),
+                "modo_altura": st.column_config.SelectboxColumn("Definir por", options=op_modo_dyn),
+                "inclinacao_pct": st.column_config.NumberColumn("Inclinação (%)", min_value=2.0, max_value=80.0, step=1.0, format="%.1f"),
+                "altura_cumeeira": st.column_config.NumberColumn("Alt. Cumeeira (m)", min_value=0.10, max_value=6.00, step=0.10, format="%.2f"),
+                "beiral": st.column_config.NumberColumn("Beiral (m)", min_value=-0.50, max_value=2.00, step=0.05, format="%.2f"),
+                "z_base": st.column_config.NumberColumn("Nível Base Z (m)", min_value=0.0, max_value=20.0, step=0.05, format="%.2f"),
             },
         )
-        for i, row in ed_el.iterrows():
-            dados["eletrica"][i]["ambiente"] = row["ambiente"]
-            dados["eletrica"][i]["caixa"] = row["caixa"]
-            dados["eletrica"][i]["funcao"] = row["funcao"]
-            dados["eletrica"][i]["altura_m"] = float(row["altura_m"])
+
+        for i, row in ed_tel.iterrows():
+            tel = dados["telhados"][i]
+            tel["ativo"] = bool(row["ativo"])
+            tel["nome"] = str(row["nome"]).strip() or tel["id"]
+            tel["tipo_telha"] = str(row["tipo_telha"])
+            tel["num_aguas"] = str(row["num_aguas"])
+            tel["direcao_queda"] = str(row["direcao_queda"])
+            tel["modo_altura"] = str(row["modo_altura"])
+            tel["inclinacao_pct"] = float(row["inclinacao_pct"])
+            tel["altura_cumeeira"] = float(row["altura_cumeeira"])
+            tel["beiral"] = float(row["beiral"])
+            tel["z_base"] = float(row["z_base"])
+            _sincronizar_aliases_telhado(tel, z_topo_laje_atual)
+
+        c_tmap1, c_tmap2 = st.columns([1.4, 1.0])
+        with c_tmap1:
+            st.plotly_chart(_criar_figura_telhados_2d_plotly(dados), use_container_width=True)
+        with c_tmap2:
+            st.markdown("**📐 Resumo Calculado de Cada Telhado:**")
+            for tel in dados["telhados"]:
+                h_res, incl_res = _estimar_resumo_telhado(tel)
+                z_cum = float(tel["z_base"]) + h_res
+                status_t = "Ativo" if tel["ativo"] else "Oculto"
+                st.markdown(
+                    f"* **{tel['id']} ({tel['nome']})** — `{status_t}`  \n"
+                    f"  {tel['num_aguas']} • {tel['tipo_telha']} • Queda: *{tel['direcao_queda']}*  \n"
+                    f"  Base: `+{tel['z_base']:.2f}m` | Cumeeira: `+{z_cum:.2f}m` (`h={h_res:.2f}m`, `{incl_res:.1f}%`)"
+                )
+
+            if st.button("🔄 Alinhar Nível Base de Todos os Telhados ao Topo da Laje", use_container_width=True):
+                for tel in dados["telhados"]:
+                    tel["z_base"] = round(z_topo_laje_atual, 3)
+                    tel["nivel_base"] = tel["z_base"]
+                st.session_state.versao_editor_tel += 1
+                _limpar_cache_lotes()
+                st.rerun()
     else:
-        st.caption("Nenhum bloco elétrico detectado nas layers selecionadas.")
+        st.info(
+            "Nenhuma polilinha fechada de telhado foi detectada ainda. Mapeie a layer em **Telhados / Cobertura (Polilinhas Fechadas)** na barra lateral e clique em **Sincronizar DXF**, "
+            "ou use a configuração global abaixo / crie um telhado pelo perímetro geral."
+        )
+        c_tsem1, c_tsem2 = st.columns([1.0, 1.2])
+        with c_tsem1:
+            if st.button("➕ Criar Telhado Retangular pelo Perímetro Geral", use_container_width=True):
+                bx0, by0, bx1, by1 = dados.get("bounds_gerais", [0.0, 0.0, 8.0, 6.0])
+                poly_g = [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1), (bx0, by0)]
+                novo_t = {
+                    "id": "TEL_01",
+                    "nome": "Telhado Principal",
+                    "ativo": True,
+                    "area": round((bx1 - bx0) * (by1 - by0), 2),
+                    "poligono": poly_g,
+                    "bounds": [bx0, by0, bx1, by1],
+                    "cx": round(0.5 * (bx0 + bx1), 4),
+                    "cy": round(0.5 * (by0 + by1), 4),
+                    "tipo_telha": cfg["telhado"].get("tipo_telha", "Telha Colonial"),
+                    "num_aguas": "2 Águas",
+                    "direcao_queda": cfg["telhado"].get("direcao_queda", "Norte / Sul (Cumeeira X)"),
+                    "modo_altura": cfg["telhado"].get("modo_altura", "Por Inclinação (%)"),
+                    "inclinacao_pct": float(cfg["telhado"].get("inclinacao_pct", 30.0)),
+                    "altura_cumeeira": float(cfg["telhado"].get("altura_cumeeira", 1.20)),
+                    "beiral": 0.00,
+                    "z_base": round(z_topo_laje_atual, 3),
+                }
+                _sincronizar_aliases_telhado(novo_t, z_topo_laje_atual)
+                dados["telhados"] = [novo_t]
+                st.session_state.versao_editor_tel += 1
+                _limpar_cache_lotes()
+                st.rerun()
+
+        with c_tsem2:
+            with st.expander("⚙️ Configuração Global de Telhado (Fallback sem polilinhas)", expanded=False):
+                tcfg = cfg["telhado"]
+                op_geom = ["Sem Telhado", "1 Água", "2 Águas (Cumeeira X)", "2 Águas (Cumeeira Y)", "4 Águas"]
+                tcfg["tipo_geometria"] = st.selectbox(
+                    "Geometria do Telhado",
+                    op_geom,
+                    index=op_geom.index(tcfg["tipo_geometria"]) if tcfg.get("tipo_geometria") in op_geom else 2,
+                )
+                tcfg["tipo_telha"] = st.selectbox(
+                    "Tipo de Telha",
+                    OPCOES_TELHA,
+                    index=OPCOES_TELHA.index(tcfg["tipo_telha"]) if tcfg.get("tipo_telha") in OPCOES_TELHA else 0,
+                )
+                tcfg["direcao_queda"] = st.selectbox(
+                    "Direção das Quedas",
+                    OPCOES_DIRECAO_QUEDA,
+                    index=OPCOES_DIRECAO_QUEDA.index(tcfg["direcao_queda"]) if tcfg.get("direcao_queda") in OPCOES_DIRECAO_QUEDA else 4,
+                )
+                tcfg["modo_altura"] = st.radio("Definir Cumeeira por:", OPCOES_MODO_ALTURA_TEL, horizontal=True)
+                ct1, ct2 = st.columns(2)
+                if tcfg["modo_altura"] == "Por Inclinação (%)":
+                    tcfg["inclinacao_pct"] = ct1.number_input("Inclinação (%)", 2.0, 80.0, float(tcfg["inclinacao_pct"]), 1.0)
+                else:
+                    tcfg["altura_cumeeira"] = ct1.number_input("Altura da Cumeeira (m)", 0.10, 6.00, float(tcfg["altura_cumeeira"]), 0.10)
+                tcfg["beiral"] = ct2.number_input("Beiral (m)", 0.0, 2.0, float(tcfg["beiral"]), 0.05)
 
     st.divider()
-    col_vig, col_tel = st.columns(2)
+    col_ele, col_vig = st.columns([1.35, 1.0])
+    with col_ele:
+        st.subheader("4. Pontos Elétricos nas Vistas (Caixas 4x2 e 4x4)")
+        if dados["eletrica"]:
+            df_el = pd.DataFrame(dados["eletrica"])
+            ed_el = st.data_editor(
+                df_el[["id", "bloco_dxf", "ambiente", "caixa", "funcao", "altura_m"]],
+                use_container_width=True,
+                hide_index=True,
+                key="ed_eletrica",
+                column_config={
+                    "id": st.column_config.TextColumn("ID", disabled=True),
+                    "bloco_dxf": st.column_config.TextColumn("Bloco DXF", disabled=True),
+                    "ambiente": st.column_config.TextColumn("Ambiente"),
+                    "caixa": st.column_config.SelectboxColumn("Caixa", options=["4x2", "4x4"]),
+                    "funcao": st.column_config.SelectboxColumn(
+                        "Função / Módulos",
+                        options=[
+                            "Tomada Simples", "Tomada Dupla", "Tomada Tripla",
+                            "Interruptor Simples", "Interruptor Duplo",
+                            "Interruptor + Tomada", "Interruptor Duplo + Tomada",
+                        ],
+                    ),
+                    "altura_m": st.column_config.NumberColumn("Altura do Piso (m)", min_value=0.10, max_value=2.80, step=0.05, format="%.2f"),
+                },
+            )
+            for i, row in ed_el.iterrows():
+                dados["eletrica"][i]["ambiente"] = row["ambiente"]
+                dados["eletrica"][i]["caixa"] = row["caixa"]
+                dados["eletrica"][i]["funcao"] = row["funcao"]
+                dados["eletrica"][i]["altura_m"] = float(row["altura_m"])
+        else:
+            st.caption("Nenhum bloco elétrico detectado nas layers selecionadas.")
+
     with col_vig:
-        st.subheader("4. Vigas Estruturais")
+        st.subheader("5. Vigas Estruturais")
         if dados["vigas"]:
             df_v = pd.DataFrame(dados["vigas"])
             ed_v = st.data_editor(
@@ -1205,28 +1702,14 @@ with aba_param:
         else:
             st.caption("Nenhuma viga detectada.")
 
-    with col_tel:
-        st.subheader("5. Configuração do Telhado")
-        tcfg = cfg["telhado"]
-        op_geom = ["Sem Telhado", "1 Água", "2 Águas (Cumeeira X)", "2 Águas (Cumeeira Y)", "4 Águas"]
-        op_telha = ["Telha Colonial", "Telha Metálica Trapezoidal", "Telha Sanduíche"]
-        tcfg["tipo_geometria"] = st.selectbox("Geometria do Telhado", op_geom, index=op_geom.index(tcfg["tipo_geometria"]))
-        tcfg["tipo_telha"] = st.selectbox("Tipo de Telha", op_telha, index=op_telha.index(tcfg["tipo_telha"]))
-        tcfg["modo_altura"] = st.radio("Definir Cumeeira por:", ["Por Inclinação (%)", "Por Altura Fixa (m)"], horizontal=True)
-        ct1, ct2 = st.columns(2)
-        if tcfg["modo_altura"] == "Por Inclinação (%)":
-            tcfg["inclinacao_pct"] = ct1.number_input("Inclinação (%)", 3.0, 60.0, float(tcfg["inclinacao_pct"]), 1.0)
-        else:
-            tcfg["altura_cumeeira"] = ct1.number_input("Altura da Cumeeira (m)", 0.20, 5.00, float(tcfg["altura_cumeeira"]), 0.10)
-        tcfg["beiral"] = ct2.number_input("Beiral (m)", 0.0, 2.0, float(tcfg["beiral"]), 0.10)
-
 dados_ativos = {
     **dados,
     "esquadrias": [e for e in dados.get("esquadrias", []) if e.get("ativa", True)],
+    "telhados": [t for t in dados.get("telhados", []) if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"],
 }
 
 modelo_3d = m3d.construir_modelo_3d(dados_ativos, cfg)
-telhado_info = modelo_3d["telhado_info"]
+telhado_info = modelo_3d.get("telhado_info", {})
 
 # ==============================================================================
 # ABA 4: CORTES, VISTAS INTERNAS E FACHADAS (OCLUSÃO + AVANÇO + LOTE DXF/ZIP)
@@ -2025,7 +2508,7 @@ with aba_export:
         st.subheader("🧊 Exportar Maquete 3D (Vértices Mínimos)")
         st.markdown(
             """
-            * **DXF 3D (`3DFACE` Quadrilátero):** Faces reais das paredes + fechamentos de peitoril/bandeira + vergas/contravergas (`3D_VERGAS_CONTRAVERGAS`), pronto para **SketchUp**, **AutoCAD** e **Ingetrazo**.
+            * **DXF 3D (`3DFACE` Quadrilátero):** Faces reais das paredes + fechamentos de peitoril/bandeira + vergas/contravergas (`3D_VERGAS_CONTRAVERGAS`) + telhados circunscritos às polilinhas, pronto para **SketchUp**, **AutoCAD** e **Ingetrazo**.
             * **IFC4 Nativo:** Paredes, portas, janelas, vergas (`IfcBeam`), pilares, vigas, lajes e forro de gesso (apenas nos ambientes com gesso ativo) para **Blender (Bonsai)** e plataformas BIM.
             """
         )
