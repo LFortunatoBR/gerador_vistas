@@ -41,6 +41,8 @@ if "versao_editor_amb" not in st.session_state:
     st.session_state.versao_editor_amb = 0
 if "versao_editor_tel" not in st.session_state:
     st.session_state.versao_editor_tel = 0
+if "versao_editor_ele" not in st.session_state:
+    st.session_state.versao_editor_ele = 0
 if "versao_widgets_dxf" not in st.session_state:
     st.session_state.versao_widgets_dxf = 0
 if "historico_ambientes" not in st.session_state:
@@ -536,6 +538,41 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         st.toast(f"Ambiente '{amb_alvo['nome']}' atualizado (Piso {amb_alvo['nivel_piso']:+.2f}m | {txt_g})!", icon="✅")
         return True
 
+    if acao == "EDIT_ELE":
+        elid = str(cmd.get("id", ""))
+        el_alvo = next((el for el in dados_atual.get("eletrica", []) if el["id"] == elid), None)
+        if not el_alvo:
+            return False
+
+        caixa_n = "4x4" if cmd.get("caixa") == "4x4" else "4x2"
+        funcao_n = str(cmd.get("funcao", el_alvo.get("funcao", "Tomada Simples"))).strip() or "Tomada Simples"
+        amb_sel = str(cmd.get("ambiente_sel", "")).strip()
+        novo_nome_amb = str(cmd.get("novo_nome_amb", "")).strip()
+        altura_n = max(0.05, min(4.00, float(cmd.get("altura_m", el_alvo.get("altura_m", 0.30)))))
+        ativa_n = bool(cmd.get("ativa", True))
+        aplicar_amb = bool(cmd.get("aplicar_ambiente", False))
+
+        amb_final = amb_sel
+        if amb_sel and novo_nome_amb and novo_nome_amb != amb_sel:
+            amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
+
+        el_alvo["caixa"] = caixa_n
+        el_alvo["funcao"] = funcao_n
+        el_alvo["ambiente"] = amb_final
+        el_alvo["altura_m"] = round(altura_n, 3)
+        el_alvo["ativa"] = ativa_n
+
+        if aplicar_amb and amb_final:
+            for el in dados_atual.get("eletrica", []):
+                if el.get("ambiente") == amb_final and el.get("funcao") == funcao_n:
+                    el["altura_m"] = round(altura_n, 3)
+
+        st.session_state.versao_editor_ele += 1
+        st.session_state.versao_editor_amb += 1
+        _limpar_cache_lotes()
+        st.toast(f"{elid} atualizado ({caixa_n} • {funcao_n} • h={altura_n:.2f}m • {amb_final or 'Sem ambiente'})!", icon="⚡")
+        return True
+        
     return False
 
 
@@ -883,6 +920,8 @@ cfg = st.session_state.cfg_global
 for e_chk in dados.get("esquadrias", []):
     e_chk.setdefault("ativa", True)
     e_chk.setdefault("largura_dxf", e_chk.get("largura", 0.80))
+for el_chk in dados.get("eletrica", []):
+    el_chk.setdefault("ativa", True)
 for a_chk in dados.get("ambientes", []):
     if "tem_gesso" not in a_chk:
         nome_u = mdxf.normalizar_texto(a_chk.get("nome", ""))
@@ -904,7 +943,7 @@ m2.metric("Portas / Janelas", f"{sum(1 for e in esq_ativas if e['tipo'] == 'Port
 m3.metric("Ambientes", len(dados["ambientes"]))
 m4.metric("Telhados Ativos", len(tel_ativos))
 m5.metric("Pilares / Vigas", f"{len(dados['pilares'])} / {len(dados['vigas'])}")
-m6.metric("Pontos Elétricos", len(dados["eletrica"]))
+m6.metric("Pontos Elétricos", sum(1 for el in dados.get("eletrica", []) if el.get("ativa", True)))
 
 aba_3d, aba_esq, aba_param, aba_cortes, aba_export = st.tabs(
     [
@@ -1786,11 +1825,12 @@ with aba_param:
         if dados["eletrica"]:
             df_el = pd.DataFrame(dados["eletrica"])
             ed_el = st.data_editor(
-                df_el[["id", "bloco_dxf", "ambiente", "caixa", "funcao", "altura_m"]],
+                df_el[["ativa", "id", "bloco_dxf", "ambiente", "caixa", "funcao", "altura_m"]],
                 use_container_width=True,
                 hide_index=True,
-                key="ed_eletrica",
+                key=f"ed_eletrica_v{st.session_state.versao_editor_ele}_{st.session_state.versao_editor_amb}_{st.session_state.versao_editor_tel}",
                 column_config={
+                    "ativa": st.column_config.CheckboxColumn("Ativa"),
                     "id": st.column_config.TextColumn("ID", disabled=True),
                     "bloco_dxf": st.column_config.TextColumn("Bloco DXF", disabled=True),
                     "ambiente": st.column_config.TextColumn("Ambiente"),
@@ -1803,10 +1843,11 @@ with aba_param:
                             "Interruptor + Tomada", "Interruptor Duplo + Tomada",
                         ],
                     ),
-                    "altura_m": st.column_config.NumberColumn("Altura do Piso (m)", min_value=0.10, max_value=2.80, step=0.05, format="%.2f"),
+                    "altura_m": st.column_config.NumberColumn("Altura do Piso (m)", min_value=0.05, max_value=4.00, step=0.05, format="%.2f"),
                 },
             )
             for i, row in ed_el.iterrows():
+                dados["eletrica"][i]["ativa"] = bool(row["ativa"])
                 dados["eletrica"][i]["ambiente"] = row["ambiente"]
                 dados["eletrica"][i]["caixa"] = row["caixa"]
                 dados["eletrica"][i]["funcao"] = row["funcao"]
@@ -1840,6 +1881,7 @@ with aba_param:
 dados_ativos = {
     **dados,
     "esquadrias": [e for e in dados.get("esquadrias", []) if e.get("ativa", True)],
+    "eletrica": [el for el in dados.get("eletrica", []) if el.get("ativa", True)],
     "telhados": [t for t in dados.get("telhados", []) if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"],
 }
 
@@ -2098,9 +2140,8 @@ with aba_cortes:
 # ==============================================================================
 # ABA 1: MAQUETE 3D RAIO-X BIM COM EDIÇÃO DIRETA POR CLIQUE (MODAL FLUTUANTE)
 # ==============================================================================
-with aba_3d:
-    st.caption(
-        "Arraste para orbitar • Scroll para zoom • **Clique em qualquer linha azul (Janela), laranja (Porta) ou no marcador do Ambiente** para editar nome, altura, peitoril/soleira e opção de forro de gesso direto na tela."
+st.caption(
+        "Arraste para orbitar • Scroll para zoom • **Clique em qualquer linha azul (Janela), laranja (Porta), caixa vermelha (Elétrica 4x2/4x4) ou marcador do Ambiente** para editar diretamente na tela."
     )
     fig_3d = m3d.criar_figura_3d_plotly(modelo_3d, plano_corte=plano_ativo)
     st.plotly_chart(fig_3d, use_container_width=True, key="grafico_3d_vistas_bim")
@@ -2139,16 +2180,17 @@ with aba_3d:
         }
         for e in dados.get("esquadrias", [])
     }
-    meta_amb_3d = {
-        a["id"]: {
-            "id": a["id"],
-            "nome": a["nome"],
-            "area": round(float(a.get("area", 0.0)), 2),
-            "nivel_piso": round(float(a.get("nivel_piso", 0.0)), 3),
-            "tem_gesso": bool(a.get("tem_gesso", True)),
-            "altura_gesso": round(float(a.get("altura_gesso", 2.70)), 3),
+    meta_ele_3d = {
+        el["id"]: {
+            "id": el["id"],
+            "bloco_dxf": el.get("bloco_dxf", ""),
+            "ambiente": el.get("ambiente", ""),
+            "caixa": el.get("caixa", "4x2"),
+            "funcao": el.get("funcao", "Tomada Simples"),
+            "altura_m": round(float(el.get("altura_m", 0.30)), 3),
+            "ativa": bool(el.get("ativa", True)),
         }
-        for a in dados.get("ambientes", [])
+        for el in dados.get("eletrica", [])
     }
     lista_nomes_amb = [a["nome"] for a in dados.get("ambientes", [])]
 
@@ -2160,6 +2202,7 @@ with aba_3d:
 
         parentWin.__gvMetaEsq = __JSON_ESQ__;
         parentWin.__gvMetaAmb = __JSON_AMB__;
+        parentWin.__gvMetaEle = __JSON_ELE__;
         parentWin.__gvListaAmbs = __JSON_LISTA_AMBS__;
 
         function obterPlot3D() {
@@ -2274,6 +2317,40 @@ with aba_3d:
             modal.style.display = 'none';
         };
 
+        parentWin.__gvSyncEleAmbInput = function() {
+            const sel = parentDoc.getElementById('gv-ele-amb-sel');
+            const inp = parentDoc.getElementById('gv-ele-amb-rename');
+            if (sel && inp) inp.value = sel.value;
+        };
+
+        parentWin.__gvSetEleAlt = function(val) {
+            const inp = parentDoc.getElementById('gv-ele-alt');
+            if (inp) inp.value = Number(val).toFixed(2);
+        };
+
+        parentWin.__gvSalvarEle = function(elid) {
+            const caixa = parentDoc.getElementById('gv-ele-caixa').value;
+            const funcao = parentDoc.getElementById('gv-ele-funcao').value;
+            const ambSel = parentDoc.getElementById('gv-ele-amb-sel').value;
+            const novoNomeAmb = parentDoc.getElementById('gv-ele-amb-rename').value;
+            const alturaM = parseFloat(String(parentDoc.getElementById('gv-ele-alt').value).replace(',', '.'));
+            const ativa = parentDoc.getElementById('gv-ele-ativa').checked;
+            const aplicarAmb = parentDoc.getElementById('gv-ele-all-amb').checked;
+
+            enviarParaStreamlit({
+                action: 'EDIT_ELE',
+                id: elid,
+                caixa: caixa,
+                funcao: funcao,
+                ambiente_sel: ambSel,
+                novo_nome_amb: novoNomeAmb,
+                altura_m: isNaN(alturaM) ? 0.30 : alturaM,
+                ativa: ativa,
+                aplicar_ambiente: aplicarAmb
+            });
+            modal.style.display = 'none';
+        };
+        
         function abrirModalEsq(eid) {
             const info = parentWin.__gvMetaEsq[eid];
             if (!info) return;
@@ -2393,11 +2470,95 @@ with aba_3d:
             modal.style.display = 'block';
         }
 
+        function abrirModalEle(elid) {
+            const info = parentWin.__gvMetaEle[elid];
+            if (!info) return;
+            const ambs = parentWin.__gvListaAmbs || [];
+            let optsAmb = '<option value="">(Sem ambiente)</option>';
+            for (const a of ambs) {
+                const sel = (a === info.ambiente) ? ' selected' : '';
+                optsAmb += '<option value="' + escHtml(a) + '"' + sel + '>' + escHtml(a) + '</option>';
+            }
+
+            const funcoesPadrao = [
+                'Tomada Simples', 'Tomada Dupla', 'Tomada Tripla',
+                'Interruptor Simples', 'Interruptor Duplo',
+                'Interruptor + Tomada', 'Interruptor Duplo + Tomada'
+            ];
+            if (info.funcao && !funcoesPadrao.includes(info.funcao)) {
+                funcoesPadrao.unshift(info.funcao);
+            }
+            let optsFunc = '';
+            for (const f of funcoesPadrao) {
+                const selF = (f === info.funcao) ? ' selected' : '';
+                optsFunc += '<option value="' + escHtml(f) + '"' + selF + '>' + escHtml(f) + '</option>';
+            }
+
+            modal.innerHTML = `
+                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:12px;">
+                    <span style="font-size:16px; font-weight:bold; color:#f87171;">⚡ Editar ${escHtml(info.id)} (Caixa ${escHtml(info.caixa)})</span>
+                    <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
+                </div>
+
+                <div style="display:grid; grid-template-columns:0.8fr 1.6fr; gap:10px; margin-bottom:12px;">
+                    <div>
+                        <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Caixa:</label>
+                        <select id="gv-ele-caixa" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px;">
+                            <option value="4x2"${info.caixa === '4x2' ? ' selected' : ''}>4x2</option>
+                            <option value="4x4"${info.caixa === '4x4' ? ' selected' : ''}>4x4</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Função / Módulos:</label>
+                        <select id="gv-ele-funcao" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px;">
+                            ${optsFunc}
+                        </select>
+                    </div>
+                </div>
+
+                <div style="background:#1e293b; padding:10px 12px; border-radius:8px; margin-bottom:12px;">
+                    <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Ambiente Associado:</label>
+                    <select id="gv-ele-amb-sel" onchange="window.__gvSyncEleAmbInput()" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px; margin-bottom:8px;">
+                        ${optsAmb}
+                    </select>
+                    <label style="display:block; font-size:12px; color:#fde047; margin-bottom:4px;">Nome do Ambiente (edite para renomear no projeto):</label>
+                    <input id="gv-ele-amb-rename" type="text" value="${escHtml(info.ambiente)}" placeholder="Ex: Sala, Cozinha, Quarto..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px 10px;" />
+                </div>
+
+                <div style="margin-bottom:10px;">
+                    <label style="display:block; font-size:12px; font-weight:bold; color:#e2e8f0; margin-bottom:5px;">Altura do Piso (m):</label>
+                    <div style="display:flex; gap:6px; margin-bottom:7px;">
+                        <button onclick="window.__gvStepInput('gv-ele-alt', -0.05, 0.05)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
+                        <input id="gv-ele-alt" type="number" step="0.05" value="${Number(info.altura_m).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #f87171; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
+                        <button onclick="window.__gvStepInput('gv-ele-alt', 0.05, 0.05)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                    </div>
+                    <div style="display:flex; gap:6px;">
+                        <button onclick="window.__gvSetEleAlt(0.30)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Baixa 0.30</button>
+                        <button onclick="window.__gvSetEleAlt(1.10)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Média 1.10</button>
+                        <button onclick="window.__gvSetEleAlt(1.20)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Bancada 1.20</button>
+                        <button onclick="window.__gvSetEleAlt(2.00)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Alta 2.00</button>
+                    </div>
+                </div>
+
+                <div style="margin-bottom:14px; display:flex; flex-direction:column; gap:6px; font-size:12px; color:#cbd5e1;">
+                    <label style="cursor:pointer;"><input id="gv-ele-all-amb" type="checkbox" /> Aplicar altura a todos os pontos desta mesma função neste ambiente</label>
+                    <label style="cursor:pointer;"><input id="gv-ele-ativa" type="checkbox" ${info.ativa ? 'checked' : ''} /> Ponto elétrico ativo no 3D e nas vistas (desmarque para remover)</label>
+                </div>
+
+                <div style="display:flex; gap:8px;">
+                    <button onclick="window.__gvSalvarEle('${escHtml(info.id)}')" style="flex:2; background:#dc2626; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar e Atualizar 3D</button>
+                    <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
+                </div>
+            `;
+            modal.style.display = 'block';
+        }
+        
         function abrirPorCodigo(cod) {
             if (!cod) return;
             const s = String(cod);
             if (s.startsWith('ESQ:')) abrirModalEsq(s.slice(4));
             else if (s.startsWith('AMB:')) abrirModalAmb(s.slice(4));
+            else if (s.startsWith('ELE:')) abrirModalEle(s.slice(4));
         }
 
         if (!parentWin.__gvEscListener) {
@@ -2427,10 +2588,9 @@ with aba_3d:
             function extrairCod(pt) {
                 if (!pt || !pt.customdata) return null;
                 const cd = Array.isArray(pt.customdata) ? String(pt.customdata[0]) : String(pt.customdata);
-                if (cd.startsWith('ESQ:') || cd.startsWith('AMB:')) return cd;
+                if (cd.startsWith('ESQ:') || cd.startsWith('AMB:') || cd.startsWith('ELE:')) return cd;
                 return null;
             }
-
             if (typeof plot3d.on === 'function') {
                 plot3d.on('plotly_hover', function(data) {
                     if (data && data.points && data.points.length > 0) {
@@ -2487,6 +2647,7 @@ with aba_3d:
     html_modal_3d = (
         html_modal_3d.replace("__JSON_ESQ__", json.dumps(meta_esq_3d, ensure_ascii=False))
         .replace("__JSON_AMB__", json.dumps(meta_amb_3d, ensure_ascii=False))
+        .replace("__JSON_ELE__", json.dumps(meta_ele_3d, ensure_ascii=False))
         .replace("__JSON_LISTA_AMBS__", json.dumps(lista_nomes_amb, ensure_ascii=False))
     )
     components.html(html_modal_3d, height=0)
