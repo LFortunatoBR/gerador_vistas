@@ -2140,7 +2140,8 @@ with aba_cortes:
 # ==============================================================================
 # ABA 1: MAQUETE 3D RAIO-X BIM COM EDIÇÃO DIRETA POR CLIQUE (MODAL FLUTUANTE)
 # ==============================================================================
-st.caption(
+with aba_3d:
+    st.caption(
         "Arraste para orbitar • Scroll para zoom • **Clique em qualquer linha azul (Janela), laranja (Porta), caixa vermelha (Elétrica 4x2/4x4) ou marcador do Ambiente** para editar diretamente na tela."
     )
     fig_3d = m3d.criar_figura_3d_plotly(modelo_3d, plano_corte=plano_ativo)
