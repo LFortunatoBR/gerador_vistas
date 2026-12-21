@@ -828,6 +828,243 @@ def calcular_metricas_telhado(tel: dict, z_topo_laje: float = 3.02) -> dict:
         "aguas_detalhe": aguas_detalhe,
     }
 
+def preparar_superficies_telhados(dados: dict, cfg_global: dict, z_topo_laje: float | None = None) -> list[dict]:
+    """
+    Prepara as superfícies planas dos telhados ativos para corte automático de paredes,
+    vergas/bandeiras e pilares/colunas (no 3D, DXF 3D, IFC4, Cortes e Fachadas).
+    """
+    tcfg = cfg_global.get("telhado", {})
+    if not bool(tcfg.get("cortar_paredes_colunas", True)):
+        return []
+
+    if z_topo_laje is None:
+        z_topo_laje = float(cfg_global.get("nivel_laje_sup", 2.90)) + float(cfg_global.get("espessura_laje_sup", 0.12))
+
+    lista_cfg = [
+        t for t in dados.get("telhados", [])
+        if bool(t.get("ativo", t.get("ativa", True)))
+        and ("Sem" not in str(t.get("num_aguas", t.get("tipo_geometria", "2 Águas"))))
+    ]
+
+    if not lista_cfg and not dados.get("telhados"):
+        if tcfg.get("tipo_geometria", "Sem Telhado") != "Sem Telhado":
+            b = dados.get("bounds_gerais", [0.0, 0.0, 8.0, 6.0])
+            lista_cfg = [
+                normalizar_telhado_dict(
+                    {
+                        "id": "TEL_01",
+                        "ativo": True,
+                        "nome": "Telhado Geral",
+                        "bounds": b,
+                        "poligono": [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3]), (b[0], b[1])],
+                        "tipo_telha": tcfg.get("tipo_telha", "Telha Colonial"),
+                        "tipo_geometria": tcfg.get("tipo_geometria", "2 Águas (Cumeeira X)"),
+                        "direcao_queda": tcfg.get("direcao_queda", ""),
+                        "modo_altura": tcfg.get("modo_altura", "Por Inclinação (%)"),
+                        "inclinacao_pct": float(tcfg.get("inclinacao_pct", 30.0)),
+                        "altura_cumeeira": float(tcfg.get("altura_cumeeira", 1.20)),
+                        "beiral": float(tcfg.get("beiral", 0.00)),
+                        "z_base": z_topo_laje,
+                    },
+                    z_topo_laje=z_topo_laje,
+                    idx=1,
+                )
+            ]
+
+    superficies = []
+    for t_cfg in lista_cfg:
+        an = calcular_analise_telhado(t_cfg, z_topo_laje=z_topo_laje)
+        if not an["aguas"]:
+            continue
+        poly_ef = an["poly_ef"]
+        aguas_prep = []
+        bordas_corte = [poly_ef.boundary]
+        for ag in an["aguas"]:
+            for sub in ag["polys_2d"]:
+                if sub.area < 0.005:
+                    continue
+                aguas_prep.append({"poly": sub, "z_fn": ag["z_fn"]})
+                bordas_corte.append(sub.boundary)
+        if not aguas_prep:
+            continue
+        superficies.append(
+            {
+                "id": an["tel"]["id"],
+                "poly_ef": poly_ef,
+                "poly_inner": poly_ef.buffer(-0.005),
+                "poly_outer": poly_ef.buffer(0.025),
+                "aguas": aguas_prep,
+                "bordas": bordas_corte,
+            }
+        )
+    return superficies
+
+
+def _avaliar_z_superficie_telhado(x: float, y: float, sup: dict) -> float:
+    """Retorna a cota Z exata do plano do telhado `sup` no ponto (x, y)."""
+    pt = Point(x, y)
+    melhor_z = None
+    melhor_d = 1e18
+    for ag in sup["aguas"]:
+        d = ag["poly"].distance(pt)
+        if d < melhor_d - 1e-6:
+            melhor_d = d
+            melhor_z = float(ag["z_fn"](x, y))
+        elif abs(d - melhor_d) <= 1e-6 and melhor_z is not None:
+            melhor_z = min(melhor_z, float(ag["z_fn"](x, y)))
+    return melhor_z if melhor_z is not None else 1e9
+
+
+def consultar_cota_telhado_no_ponto(x: float, y: float, superficies: list[dict], folga_corte: float = 0.0) -> float | None:
+    """
+    Retorna a cota Z de corte do telhado no ponto (x, y), ou None se o ponto estiver fora de todos os telhados.
+    - Estritamente dentro de 1 ou mais telhados: usa o menor Z (nada fura o telhado).
+    - Na borda (<= 2,5 cm) de 1 telhado: corta por ele (cobre faces de perímetro).
+    - Na borda compartilhada entre telhado alto e telhado baixo encostado: usa o maior Z.
+    """
+    if not superficies:
+        return None
+    pt = Point(x, y)
+    zs_inner = []
+    zs_outer = []
+
+    for sup in superficies:
+        if not sup["poly_outer"].contains(pt):
+            continue
+        z_val = _avaliar_z_superficie_telhado(x, y, sup) - folga_corte
+        if not sup["poly_inner"].is_empty and sup["poly_inner"].contains(pt):
+            zs_inner.append(z_val)
+        else:
+            zs_outer.append(z_val)
+
+    if zs_inner:
+        return min(zs_inner)
+    if zs_outer:
+        return max(zs_outer) if len(zs_outer) > 1 else zs_outer[0]
+    return None
+
+
+def _coletar_parametros_corte_linha(p1, p2, superficies: list[dict]) -> list[float]:
+    """Encontra todos os parâmetros t em [0, 1] onde o segmento p1->p2 cruza bordas, cumeeiras ou espigões."""
+    L = dist_2d(p1, p2)
+    if L < 1e-5 or not superficies:
+        return [0.0, 1.0]
+    linha = LineString([p1, p2])
+    ts = [0.0, 1.0]
+
+    def _add_pt(px, py):
+        t = ((px - p1[0]) * (p2[0] - p1[0]) + (py - p1[1]) * (p2[1] - p1[1])) / (L * L)
+        if 0.0005 < t < 0.9995:
+            ts.append(t)
+
+    def _extrair_inter(geom):
+        if geom is None or geom.is_empty:
+            return
+        gt = geom.geom_type
+        if gt == "Point":
+            _add_pt(geom.x, geom.y)
+        elif gt == "LineString":
+            for c in geom.coords:
+                _add_pt(c[0], c[1])
+        elif hasattr(geom, "geoms"):
+            for g in geom.geoms:
+                _extrair_inter(g)
+
+    for sup in superficies:
+        if not linha.intersects(sup["poly_outer"]):
+            continue
+        for borda in sup["bordas"]:
+            if linha.intersects(borda):
+                _extrair_inter(linha.intersection(borda))
+
+    ts.sort()
+    limpos = [ts[0]]
+    for t in ts[1:]:
+        if t - limpos[-1] > 1e-4:
+            limpos.append(t)
+    if limpos[-1] < 1.0:
+        limpos[-1] = 1.0
+    return limpos
+
+
+def recortar_segmento_vertical_por_telhados(
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    z_bot: float,
+    z_top: float,
+    superficies: list[dict],
+) -> list[tuple[tuple[float, float], tuple[float, float], float, float, float]]:
+    """
+    Fatia o segmento vertical (p1->p2, de z_bot até z_top) contra todos os planos de telhado ativos.
+    Retorna lista de sub-trechos exatos [(qa, qb, z_bot, z_top_a, z_top_b)], cada um com topo perfeitamente linear.
+    """
+    if z_top <= z_bot + 0.005 or dist_2d(p1, p2) < 1e-4:
+        return []
+    if not superficies:
+        return [(tuple(p1), tuple(p2), z_bot, z_top, z_top)]
+
+    ts = _coletar_parametros_corte_linha(p1, p2, superficies)
+    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+    saida = []
+
+    for i in range(len(ts) - 1):
+        ta, tb = ts[i], ts[i + 1]
+        if tb - ta < 1e-4:
+            continue
+        qa = (p1[0] + dx * ta, p1[1] + dy * ta)
+        qb = (p1[0] + dx * tb, p1[1] + dy * tb)
+        tm = 0.5 * (ta + tb)
+        qm = (p1[0] + dx * tm, p1[1] + dy * tm)
+
+        pt_m = Point(qm[0], qm[1])
+        sups_inner = [s for s in superficies if not s["poly_inner"].is_empty and s["poly_inner"].contains(pt_m)]
+        sups_outer = [s for s in superficies if s["poly_outer"].contains(pt_m)] if not sups_inner else []
+
+        if sups_inner:
+            sup_alvo = min(sups_inner, key=lambda s: _avaliar_z_superficie_telhado(qm[0], qm[1], s))
+        elif sups_outer:
+            sup_alvo = max(sups_outer, key=lambda s: _avaliar_z_superficie_telhado(qm[0], qm[1], s)) if len(sups_outer) > 1 else sups_outer[0]
+        else:
+            saida.append((qa, qb, z_bot, z_top, z_top))
+            continue
+
+        ag_alvo = min(sup_alvo["aguas"], key=lambda a: a["poly"].distance(pt_m))
+        z_ra = float(ag_alvo["z_fn"](qa[0], qa[1]))
+        z_rb = float(ag_alvo["z_fn"](qb[0], qb[1]))
+
+        if z_ra >= z_top - 1e-4 and z_rb >= z_top - 1e-4:
+            saida.append((qa, qb, z_bot, z_top, z_top))
+            continue
+
+        if z_ra <= z_bot + 0.005 and z_rb <= z_bot + 0.005:
+            continue
+
+        sub_ts = [0.0, 1.0]
+        dz_r = z_rb - z_ra
+        if abs(dz_r) > 1e-6:
+            for z_lim in (z_bot, z_top):
+                t_c = (z_lim - z_ra) / dz_r
+                if 0.0005 < t_c < 0.9995:
+                    sub_ts.append(t_c)
+        sub_ts.sort()
+
+        for k in range(len(sub_ts) - 1):
+            sa_t, sb_t = sub_ts[k], sub_ts[k + 1]
+            if sb_t - sa_t < 1e-4:
+                continue
+            pa_s = (qa[0] + (qb[0] - qa[0]) * sa_t, qa[1] + (qb[1] - qa[1]) * sa_t)
+            pb_s = (qa[0] + (qb[0] - qa[0]) * sb_t, qa[1] + (qb[1] - qa[1]) * sb_t)
+            za_s = min(z_top, z_ra + dz_r * sa_t)
+            zb_s = min(z_top, z_ra + dz_r * sb_t)
+            if max(za_s, zb_s) <= z_bot + 0.005:
+                continue
+            za_s = max(z_bot, za_s)
+            zb_s = max(z_bot, zb_s)
+            if (za_s - z_bot) < 0.005 and (zb_s - z_bot) < 0.005:
+                continue
+            saida.append((pa_s, pb_s, z_bot, round(za_s, 4), round(zb_s, 4)))
+
+    return saida
 
 def _ler_doc_dxf(dxf_bytes: bytes):
     tmp_path = None
