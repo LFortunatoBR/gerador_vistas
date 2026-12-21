@@ -2903,6 +2903,7 @@ def mesclar_projeto_dxf(
         en["caixa"] = ea.get("caixa", en["caixa"])
         en["funcao"] = ea.get("funcao", en["funcao"])
         en["altura_m"] = float(ea.get("altura_m", en["altura_m"]))
+        en["ativa"] = bool(ea.get("ativa", True))
         if ea.get("ambiente") in nomes_amb_usados:
             en["ambiente"] = ea["ambiente"]
 
