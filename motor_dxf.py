@@ -45,7 +45,8 @@ OPCOES_DIRECAO_QUEDA = [
 
 OPCOES_MODO_ALTURA_TEL = [
     "Por Inclinação (%)",
-    "Por Altura Fixa (m)",
+    "Por Cota Ponta Z e Cota Cumeeira Z",
+    "Por Altura Relativa (h)",
 ]
 
 
@@ -93,7 +94,6 @@ def normalizar_direcao_queda(num_aguas: str, direcao: str, lx: float = 1.0, ly: 
         if "OESTE" in du or "-X" in du:
             return "Oeste (-X)"
         return "Sul (-Y)"
-    # 2 Águas ou Sem Telhado
     if "LESTE" in du or "OESTE" in du or "CUMEEIRA Y" in du or "EIXO Y" in du:
         return "Leste / Oeste (Cumeeira Y)"
     if "NORTE" in du or "SUL" in du or "CUMEEIRA X" in du or "EIXO X" in du:
@@ -101,10 +101,30 @@ def normalizar_direcao_queda(num_aguas: str, direcao: str, lx: float = 1.0, ly: 
     return "Norte / Sul (Cumeeira X)" if lx >= ly else "Leste / Oeste (Cumeeira Y)"
 
 
+def _iterar_poligonos(geom):
+    if geom is None or geom.is_empty:
+        return
+    gt = geom.geom_type
+    if gt == "Polygon":
+        yield geom
+    elif gt in ("MultiPolygon", "GeometryCollection"):
+        for g in geom.geoms:
+            yield from _iterar_poligonos(g)
+
+
+def _normalizar_modo_altura_tel(valor) -> str:
+    s = normalizar_texto(str(valor or "Por Inclinação (%)"))
+    if "PONTA" in s or "COTA" in s:
+        return "Por Cota Ponta Z e Cota Cumeeira Z"
+    if "RELATIVA" in s or "FIXA" in s or "ALTURA" in s:
+        return "Por Altura Relativa (h)"
+    return "Por Inclinação (%)"
+
+
 def normalizar_telhado_dict(tel: dict, z_topo_laje: float = 3.02, idx: int = 1) -> dict:
     """
-    Garante o contrato único de chaves para um telhado em todos os 4 módulos,
-    migrando automaticamente chaves antigas de projetos salvos no Neon ou .bim.json.
+    Garante o contrato único de chaves para um telhado em todos os 4 módulos com 4 casas decimais,
+    suportando cota absoluta da cumeeira e posição (X, Y) personalizada da cumeeira.
     """
     poly = tel.get("poligono") or []
     bounds = tel.get("bounds")
@@ -118,8 +138,9 @@ def normalizar_telhado_dict(tel: dict, z_topo_laje: float = 3.02, idx: int = 1) 
         bx0, by0, bx1, by1 = bounds
         poly = [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1), (bx0, by0)]
 
-    lx = max(0.10, float(bounds[2]) - float(bounds[0]))
-    ly = max(0.10, float(bounds[3]) - float(bounds[1]))
+    bx0, by0, bx1, by1 = [float(v) for v in bounds]
+    lx = max(0.10, bx1 - bx0)
+    ly = max(0.10, by1 - by0)
 
     if "ativo" in tel:
         ativo = bool(tel["ativo"])
@@ -157,9 +178,7 @@ def normalizar_telhado_dict(tel: dict, z_topo_laje: float = 3.02, idx: int = 1) 
         else:
             tipo_telha = "Telha Colonial"
 
-    modo_altura = str(tel.get("modo_altura", "Por Inclinação (%)"))
-    if modo_altura not in OPCOES_MODO_ALTURA_TEL:
-        modo_altura = "Por Altura Fixa (m)" if "Altura" in modo_altura else "Por Inclinação (%)"
+    modo_altura = _normalizar_modo_altura_tel(tel.get("modo_altura", "Por Inclinação (%)"))
 
     area_val = float(tel.get("area", 0.0))
     if area_val <= 0.0 and len(poly) >= 3:
@@ -168,8 +187,35 @@ def normalizar_telhado_dict(tel: dict, z_topo_laje: float = 3.02, idx: int = 1) 
         except Exception:
             area_val = lx * ly
 
-    cx = float(tel.get("cx", 0.5 * (bounds[0] + bounds[2])))
-    cy = float(tel.get("cy", 0.5 * (bounds[1] + bounds[3])))
+    cx = float(tel.get("cx", 0.5 * (bx0 + bx1)))
+    cy = float(tel.get("cy", 0.5 * (by0 + by1)))
+
+    beiral = round(max(-0.50, min(2.50, float(tel.get("beiral", 0.0)))), 4)
+    inclinacao_pct = round(max(0.0, min(150.0, float(tel.get("inclinacao_pct", 30.0)))), 2)
+    altura_cumeeira = round(max(0.0, min(12.0, float(tel.get("altura_cumeeira", 1.20)))), 4)
+
+    if tel.get("cota_cumeeira_z") is not None:
+        cota_cumeeira_z = round(float(tel["cota_cumeeira_z"]), 4)
+    else:
+        cota_cumeeira_z = round(z_base + altura_cumeeira, 4)
+
+    xm_def = round(0.5 * (bx0 + bx1), 4)
+    ym_def = round(0.5 * (by0 + by1), 4)
+
+    cum_x_raw = tel.get("cumeeira_x")
+    cum_y_raw = tel.get("cumeeira_y")
+    cumeeira_x = round(float(cum_x_raw), 4) if cum_x_raw is not None else xm_def
+    cumeeira_y = round(float(cum_y_raw), 4) if cum_y_raw is not None else ym_def
+
+    # Mantém a cumeeira dentro da extensão do telhado (+ beiral)
+    minx_lim = bx0 - max(0.0, beiral) + 0.02
+    maxx_lim = bx1 + max(0.0, beiral) - 0.02
+    miny_lim = by0 - max(0.0, beiral) + 0.02
+    maxy_lim = by1 + max(0.0, beiral) - 0.02
+    if maxx_lim > minx_lim:
+        cumeeira_x = round(min(maxx_lim, max(minx_lim, cumeeira_x)), 4)
+    if maxy_lim > miny_lim:
+        cumeeira_y = round(min(maxy_lim, max(miny_lim, cumeeira_y)), 4)
 
     tel["id"] = str(tel.get("id") or f"TEL_{idx:02d}")
     tel["ativo"] = ativo
@@ -178,18 +224,216 @@ def normalizar_telhado_dict(tel: dict, z_topo_laje: float = 3.02, idx: int = 1) 
     tel["area"] = round(area_val, 2)
     tel["cx"] = round(cx, 4)
     tel["cy"] = round(cy, 4)
-    tel["bounds"] = [round(float(v), 4) for v in bounds]
+    tel["bounds"] = [round(bx0, 4), round(by0, 4), round(bx1, 4), round(by1, 4)]
     tel["poligono"] = [(round(float(p[0]), 4), round(float(p[1]), 4)) for p in poly]
     tel["tipo_telha"] = tipo_telha
     tel["num_aguas"] = num_aguas
     tel["direcao_queda"] = direcao_queda
     tel["modo_altura"] = modo_altura
-    tel["inclinacao_pct"] = round(max(1.0, min(85.0, float(tel.get("inclinacao_pct", 30.0)))), 2)
-    tel["altura_cumeeira"] = round(max(0.05, min(8.0, float(tel.get("altura_cumeeira", 1.20)))), 3)
-    tel["beiral"] = round(max(-0.50, min(2.50, float(tel.get("beiral", 0.00)))), 3)
-    tel["z_base"] = round(z_base, 3)
+    tel["inclinacao_pct"] = inclinacao_pct
+    tel["altura_cumeeira"] = altura_cumeeira
+    tel["cota_cumeeira_z"] = cota_cumeeira_z
+    tel["beiral"] = beiral
+    tel["z_base"] = round(z_base, 4)
+    tel["cumeeira_x"] = cumeeira_x
+    tel["cumeeira_y"] = cumeeira_y
     tel["incluir_oitoes"] = bool(tel.get("incluir_oitoes", True))
     return tel
+
+
+def poligono_efetivo_telhado(tel_norm: dict) -> Polygon:
+    """Retorna o polígono 2D efetivo do telhado já considerando o beiral."""
+    poly_base = Polygon(tel_norm["poligono"]).buffer(0)
+    if poly_base.is_empty:
+        bx0, by0, bx1, by1 = tel_norm["bounds"]
+        poly_base = box(bx0, by0, bx1, by1)
+
+    beiral = float(tel_norm.get("beiral", 0.0))
+    if abs(beiral) > 1e-4:
+        poly_ef = poly_base.buffer(beiral, join_style=2, mitre_limit=2.0)
+        if not poly_ef.is_empty:
+            if poly_ef.geom_type == "Polygon":
+                return poly_ef
+            subs = list(_iterar_poligonos(poly_ef))
+            if subs:
+                return max(subs, key=lambda g: g.area)
+    return poly_base
+
+
+def calcular_metricas_telhado(tel: dict, z_topo_laje: float = 3.02) -> dict:
+    """
+    Fonte única de cálculo de telhados (usada no 3D, cortes, fachadas, planta 2D e resumos):
+    - 4 casas decimais em todas as cotas e dimensões reais;
+    - Suporta posição personalizada (cumeeira_x, cumeeira_y) em 2 e 4 águas;
+    - Calcula automaticamente vão horizontal, comprimento inclinado real e inclinação (%) de cada água.
+    """
+    t = normalizar_telhado_dict(dict(tel), z_topo_laje=z_topo_laje)
+    poly_ef = poligono_efetivo_telhado(t)
+    minx, miny, maxx, maxy = poly_ef.bounds
+    lx = max(0.10, maxx - minx)
+    ly = max(0.10, maxy - miny)
+
+    num_norm = t["num_aguas"]
+    direcao = t["direcao_queda"]
+    z_b = float(t["z_base"])
+
+    x_cum = min(maxx - 0.05, max(minx + 0.05, float(t["cumeeira_x"]))) if lx > 0.12 else 0.5 * (minx + maxx)
+    y_cum = min(maxy - 0.05, max(miny + 0.05, float(t["cumeeira_y"]))) if ly > 0.12 else 0.5 * (miny + maxy)
+
+    if (not t["ativo"]) or num_norm == "Sem Telhado":
+        return {
+            "tel_norm": t,
+            "poly_ef": poly_ef,
+            "bounds_exp": [round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)],
+            "lx": round(lx, 4),
+            "ly": round(ly, 4),
+            "vao": 0.0,
+            "z_base": round(z_b, 4),
+            "z_cumeeira": round(z_b, 4),
+            "h_cumeeira": 0.0,
+            "inclinacao_efetiva": 0.0,
+            "num_aguas_norm": "Sem Telhado",
+            "direcao_norm": direcao,
+            "cumeeira_x": round(x_cum, 4),
+            "cumeeira_y": round(y_cum, 4),
+            "ridge_p0": (round(x_cum, 4), round(y_cum, 4)),
+            "ridge_p1": (round(x_cum, 4), round(y_cum, 4)),
+            "orientacao_cumeeira": "X",
+            "aguas_detalhe": [],
+        }
+
+    # Determina vãos horizontais e segmentos da cumeeira conforme geometria e (x_cum, y_cum)
+    aguas_vaos = []  # lista de (nome_agua, vao_horizontal)
+    ridge_p0 = (x_cum, y_cum)
+    ridge_p1 = (x_cum, y_cum)
+    orient_cum = "X"
+
+    if num_norm == "1 Água":
+        if direcao == "Norte (+Y)":
+            vao_ref = ly
+            ridge_p0, ridge_p1 = (minx, miny), (maxx, miny)
+            aguas_vaos = [("Norte (+Y)", ly)]
+        elif direcao == "Leste (+X)":
+            vao_ref = lx
+            orient_cum = "Y"
+            ridge_p0, ridge_p1 = (minx, miny), (minx, maxy)
+            aguas_vaos = [("Leste (+X)", lx)]
+        elif direcao == "Oeste (-X)":
+            vao_ref = lx
+            orient_cum = "Y"
+            ridge_p0, ridge_p1 = (maxx, miny), (maxx, maxy)
+            aguas_vaos = [("Oeste (-X)", lx)]
+        else:  # Sul (-Y)
+            vao_ref = ly
+            ridge_p0, ridge_p1 = (minx, maxy), (maxx, maxy)
+            aguas_vaos = [("Sul (-Y)", ly)]
+
+    elif num_norm == "2 Águas":
+        if "Y" in direcao:
+            orient_cum = "Y"
+            d_oeste = max(0.05, x_cum - minx)
+            d_leste = max(0.05, maxx - x_cum)
+            vao_ref = max(d_oeste, d_leste)
+            ridge_p0, ridge_p1 = (x_cum, miny), (x_cum, maxy)
+            aguas_vaos = [("Oeste (-X)", d_oeste), ("Leste (+X)", d_leste)]
+        else:
+            orient_cum = "X"
+            d_sul = max(0.05, y_cum - miny)
+            d_norte = max(0.05, maxy - y_cum)
+            vao_ref = max(d_sul, d_norte)
+            ridge_p0, ridge_p1 = (minx, y_cum), (maxx, y_cum)
+            aguas_vaos = [("Sul (-Y)", d_sul), ("Norte (+Y)", d_norte)]
+
+    else:  # 4 Águas
+        if lx >= ly:
+            orient_cum = "X"
+            hr = max(0.0, (lx - ly) / 2.0)
+            rx0 = max(minx + 0.05, min(maxx - 0.05, x_cum - hr))
+            rx1 = max(minx + 0.05, min(maxx - 0.05, x_cum + hr))
+            if rx1 < rx0:
+                rx0 = rx1 = x_cum
+            d_sul = max(0.05, y_cum - miny)
+            d_norte = max(0.05, maxy - y_cum)
+            d_oeste = max(0.05, rx0 - minx)
+            d_leste = max(0.05, maxx - rx1)
+            vao_ref = max(d_sul, d_norte, d_oeste, d_leste)
+            ridge_p0, ridge_p1 = (rx0, y_cum), (rx1, y_cum)
+            aguas_vaos = [
+                ("Sul (-Y)", d_sul),
+                ("Norte (+Y)", d_norte),
+                ("Oeste (-X)", d_oeste),
+                ("Leste (+X)", d_leste),
+            ]
+        else:
+            orient_cum = "Y"
+            hr = max(0.0, (ly - lx) / 2.0)
+            ry0 = max(miny + 0.05, min(maxy - 0.05, y_cum - hr))
+            ry1 = max(miny + 0.05, min(maxy - 0.05, y_cum + hr))
+            if ry1 < ry0:
+                ry0 = ry1 = y_cum
+            d_oeste = max(0.05, x_cum - minx)
+            d_leste = max(0.05, maxx - x_cum)
+            d_sul = max(0.05, ry0 - miny)
+            d_norte = max(0.05, maxy - ry1)
+            vao_ref = max(d_sul, d_norte, d_oeste, d_leste)
+            ridge_p0, ridge_p1 = (x_cum, ry0), (x_cum, ry1)
+            aguas_vaos = [
+                ("Oeste (-X)", d_oeste),
+                ("Leste (+X)", d_leste),
+                ("Sul (-Y)", d_sul),
+                ("Norte (+Y)", d_norte),
+            ]
+
+    modo = t["modo_altura"]
+    if modo == "Por Cota Ponta Z e Cota Cumeeira Z":
+        z_cum = float(t["cota_cumeeira_z"])
+        h_cum = max(0.0, z_cum - z_b)
+        z_cum = z_b + h_cum
+        incl_ef = (h_cum / max(vao_ref, 0.05)) * 100.0
+    elif modo == "Por Altura Relativa (h)":
+        h_cum = max(0.0, float(t["altura_cumeeira"]))
+        z_cum = z_b + h_cum
+        incl_ef = (h_cum / max(vao_ref, 0.05)) * 100.0
+    else:  # Por Inclinação (%)
+        incl_ef = max(0.0, float(t["inclinacao_pct"]))
+        h_cum = vao_ref * (incl_ef / 100.0)
+        z_cum = z_b + h_cum
+
+    aguas_detalhe = []
+    for nome_ag, d_horiz in aguas_vaos:
+        incl_ag = (h_cum / max(d_horiz, 0.01)) * 100.0
+        comp_real = math.hypot(d_horiz, h_cum)
+        ang_deg = math.degrees(math.atan2(h_cum, max(d_horiz, 0.01)))
+        aguas_detalhe.append(
+            {
+                "agua": nome_ag,
+                "vao_horiz_m": round(d_horiz, 4),
+                "comp_real_m": round(comp_real, 4),
+                "inclinacao_pct": round(incl_ag, 2),
+                "angulo_graus": round(ang_deg, 2),
+            }
+        )
+
+    return {
+        "tel_norm": t,
+        "poly_ef": poly_ef,
+        "bounds_exp": [round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)],
+        "lx": round(lx, 4),
+        "ly": round(ly, 4),
+        "vao": round(vao_ref, 4),
+        "z_base": round(z_b, 4),
+        "z_cumeeira": round(z_cum, 4),
+        "h_cumeeira": round(h_cum, 4),
+        "inclinacao_efetiva": round(incl_ef, 2),
+        "num_aguas_norm": num_norm,
+        "direcao_norm": direcao,
+        "cumeeira_x": round(x_cum, 4),
+        "cumeeira_y": round(y_cum, 4),
+        "ridge_p0": (round(ridge_p0[0], 4), round(ridge_p0[1], 4)),
+        "ridge_p1": (round(ridge_p1[0], 4), round(ridge_p1[1], 4)),
+        "orientacao_cumeeira": orient_cum,
+        "aguas_detalhe": aguas_detalhe,
+    }
 
 
 def _ler_doc_dxf(dxf_bytes: bytes):
@@ -840,17 +1084,6 @@ def _extrair_textos(msp, layers_textos: list[str], escala: float) -> list[dict]:
     return textos
 
 
-def _iterar_poligonos(geom):
-    if geom is None or geom.is_empty:
-        return
-    gt = geom.geom_type
-    if gt == "Polygon":
-        yield geom
-    elif gt in ("MultiPolygon", "GeometryCollection"):
-        for g in geom.geoms:
-            yield from _iterar_poligonos(g)
-
-
 def _detectar_ambientes(
     paredes_segs: list,
     esquadrias: list[dict],
@@ -999,6 +1232,9 @@ def criar_telhado_dict(
     modo_altura: str = "Por Inclinação (%)",
     inclinacao_pct: float = 30.0,
     altura_cumeeira: float = 1.20,
+    cota_cumeeira_z: float | None = None,
+    cumeeira_x: float | None = None,
+    cumeeira_y: float | None = None,
     beiral: float = 0.00,
     incluir_oitoes: bool = True,
 ) -> dict:
@@ -1015,6 +1251,9 @@ def criar_telhado_dict(
 
     na = normalizar_num_aguas(num_aguas)
     dir_ok = normalizar_direcao_queda(na, direcao_queda or "", lx=lx, ly=ly)
+    z_b_ok = round(float(z_base), 4)
+    h_ok = round(float(altura_cumeeira), 4)
+    z_c_ok = round(float(cota_cumeeira_z), 4) if cota_cumeeira_z is not None else round(z_b_ok + h_ok, 4)
 
     tel = {
         "id": f"TEL_{idx:02d}",
@@ -1029,14 +1268,17 @@ def criar_telhado_dict(
         "tipo_telha": tipo_telha,
         "num_aguas": na,
         "direcao_queda": dir_ok,
-        "z_base": round(float(z_base), 3),
+        "z_base": z_b_ok,
+        "cota_cumeeira_z": z_c_ok,
         "modo_altura": modo_altura,
         "inclinacao_pct": round(float(inclinacao_pct), 2),
-        "altura_cumeeira": round(float(altura_cumeeira), 3),
-        "beiral": round(float(beiral), 3),
+        "altura_cumeeira": h_ok,
+        "cumeeira_x": round(float(cumeeira_x), 4) if cumeeira_x is not None else round(0.5 * (minx + maxx), 4),
+        "cumeeira_y": round(float(cumeeira_y), 4) if cumeeira_y is not None else round(0.5 * (miny + maxy), 4),
+        "beiral": round(float(beiral), 4),
         "incluir_oitoes": bool(incluir_oitoes),
     }
-    return normalizar_telhado_dict(tel, z_topo_laje=z_base, idx=idx)
+    return normalizar_telhado_dict(tel, z_topo_laje=z_b_ok, idx=idx)
 
 
 def _extrair_telhados_por_polilinhas(
@@ -1047,13 +1289,6 @@ def _extrair_telhados_por_polilinhas(
     tipo_telha_padrao: str = "Telha Colonial",
     inclinacao_padrao: float = 30.0,
 ) -> list[dict]:
-    """
-    Extrai múltiplos telhados circunscritos aos limites internos das layers escolhidas:
-    1) Coleta polilinhas fechadas explícitas (LWPOLYLINE / POLYLINE). Se houver anéis concêntricos
-       de parede/platibanda dupla (faixa <= 45 cm), mantém automaticamente apenas o contorno INTERNO.
-    2) Caso a layer contenha linhas/segmentos abertos formando perímetros fechados (ex.: platibandas),
-       usa fechamento morfológico para extrair cada área interna livre (descartando a espessura da alvenaria).
-    """
     if not layers_telhados:
         return []
 
@@ -1502,7 +1737,6 @@ def gerar_dxf_exemplo() -> bytes:
     ]:
         msp.add_line((x1, y1), (x2, y2), dxfattribs={"layer": "ARQ_JANELAS"})
 
-    # 2 Polilinhas fechadas independentes na layer ARQ_TELHADO (corpo principal + varanda frontal)
     msp.add_lwpolyline([(0.075, 0.075), (7.925, 0.075), (7.925, 6.425), (0.075, 6.425)], close=True, dxfattribs={"layer": "ARQ_TELHADO"})
     msp.add_lwpolyline([(4.2, -2.4), (8.0, -2.4), (8.0, -0.075), (4.2, -0.075)], close=True, dxfattribs={"layer": "ARQ_TELHADO"})
 
@@ -1780,7 +2014,7 @@ def mesclar_projeto_dxf(
     """
     Smart Sync (Atualização Diferencial):
     Combina a geometria recém-lida do AutoCAD (.dxf) com todas as edições salvas
-    (ambientes, gesso, portas/janelas, múltiplos telhados, pontos elétricos e vigas).
+    (ambientes, gesso, portas/janelas, múltiplos telhados com cumeeira X/Y, pontos elétricos e vigas).
     """
     if not dados_antigos:
         return dados_novos, {
@@ -1935,7 +2169,7 @@ def mesclar_projeto_dxf(
             en["id"] = f"J{max_num_j:02d}"
         ids_usados_esq.add(en["id"])
 
-    # 3. MESCLAGEM DE TELHADOS (contrato único padronizado)
+    # 3. MESCLAGEM DE TELHADOS (preserva cota_cumeeira_z, cumeeira_x, cumeeira_y e 4 casas decimais)
     tels_ant = [normalizar_telhado_dict(dict(t), idx=i) for i, t in enumerate(dados_antigos.get("telhados", []), start=1)]
     tels_nov = [normalizar_telhado_dict(dict(t), idx=i) for i, t in enumerate(dados_novos.get("telhados", []), start=1)]
     dados_novos["telhados"] = tels_nov
@@ -1979,9 +2213,12 @@ def mesclar_projeto_dxf(
                 "num_aguas",
                 "direcao_queda",
                 "z_base",
+                "cota_cumeeira_z",
                 "modo_altura",
                 "inclinacao_pct",
                 "altura_cumeeira",
+                "cumeeira_x",
+                "cumeeira_y",
                 "beiral",
                 "incluir_oitoes",
             ):
