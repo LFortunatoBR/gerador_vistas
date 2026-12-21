@@ -6,7 +6,13 @@ import numpy as np
 import plotly.graph_objects as go
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
-from motor_dxf import calcular_analise_telhado, normalizar_telhado_dict
+from motor_dxf import (
+    calcular_analise_telhado,
+    consultar_cota_telhado_no_ponto,
+    normalizar_telhado_dict,
+    preparar_superficies_telhados,
+    recortar_segmento_vertical_por_telhados,
+)
 
 
 LAYERS_PADRAO_SAIDA = {
@@ -159,6 +165,42 @@ def _clip_segmentos_contra_oclusor(segs_list: list[dict], occluder) -> list[dict
             saida.append(seg)
     return saida
 
+def _trapezio_linhas_e_hachura(u0: float, u1: float, z_bot: float, z_ta: float, z_tb: float, camada: str, mat_hach: str | None = None):
+    """Desenha um quadrilátero vertical (retângulo ou trapézio cortado pelo telhado) e sua hachura opcional."""
+    if (u1 - u0) < 0.005 or max(z_ta, z_tb) <= z_bot + 0.005:
+        return [], None
+    za = max(z_bot, float(z_ta))
+    zb = max(z_bot, float(z_tb))
+    poly_pts = [(u0, z_bot), (u1, z_bot), (u1, zb), (u0, za)]
+    segs = [{"camada": camada, "pts": poly_pts + [(u0, z_bot)]}]
+    hach = {"tipo": mat_hach, "camada": f"hachura_{mat_hach}", "poly": poly_pts} if mat_hach else None
+    return segs, hach
+
+
+def _recortar_segmento_profundidade_com_z(u1: float, v1: float, z1: float, u2: float, v2: float, z2: float, v_min: float, v_max: float):
+    """Recorta (u, v, z_top) ao intervalo de profundidade [v_min, v_max], interpolando z_top linearmente."""
+    if max(v1, v2) < v_min or min(v1, v2) > v_max:
+        return None
+    dv = v2 - v1
+    if abs(dv) < 1e-6:
+        if v_min <= v1 <= v_max:
+            return u1, v1, z1, u2, v2, z2
+        return None
+    t0 = (v_min - v1) / dv
+    t1 = (v_max - v1) / dv
+    tmin, tmax = (t0, t1) if t0 <= t1 else (t1, t0)
+    a = max(0.0, tmin)
+    b = min(1.0, tmax)
+    if b <= a + 1e-5:
+        return None
+    return (
+        u1 + a * (u2 - u1),
+        v1 + a * dv,
+        z1 + a * (z2 - z1),
+        u1 + b * (u2 - u1),
+        v1 + b * dv,
+        z1 + b * (z2 - z1),
+    )
 
 def _recortar_segmento_profundidade(u1: float, v1: float, u2: float, v2: float, v_min: float, v_max: float):
     """Recorta um segmento (u, v) ao intervalo de profundidade [v_min, v_max]."""
@@ -937,7 +979,8 @@ def gerar_vista_ou_corte(
     esp_laje_sup = float(cfg_global.get("espessura_laje_sup", 0.12))
     z_topo_laje = z_laje_sup + esp_laje_sup
     amb_por_nome = {a["nome"]: a for a in dados.get("ambientes", [])}
-
+    superficies_tel = preparar_superficies_telhados(dados, cfg_global, z_topo_laje=z_topo_laje)
+    
     segmentos = []
     hachuras = []
     cotas_verticais = []
@@ -1031,16 +1074,21 @@ def gerar_vista_ou_corte(
         esp_w = float(esq.get("espessura", 0.15))
 
         z_inf = z_ref + (sol if eh_porta else peit)
-        z_sup = min(z_laje_sup, z_inf + alt)
+        z_teto_e1 = consultar_cota_telhado_no_ponto(p1[0], p1[1], superficies_tel)
+        z_teto_e2 = consultar_cota_telhado_no_ponto(p2[0], p2[1], superficies_tel)
+        z_teto_em = consultar_cota_telhado_no_ponto(0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]), superficies_tel)
+        zs_tel_e = [zv for zv in (z_teto_e1, z_teto_e2, z_teto_em) if zv is not None]
+        z_topo_esq_lim = min(z_laje_sup, min(zs_tel_e)) if zs_tel_e else z_laje_sup
+        z_sup = min(z_topo_esq_lim, z_inf + alt)
 
         cruza = (v1 <= 0.08 and v2 >= -0.08) or (v2 <= 0.08 and v1 >= -0.08)
-        if not eh_fachada and cruza and abs(v2 - v1) > 0.10:
+        if not eh_fachada and cruza and abs(v2 - v1) > 0.10 and z_sup > z_inf + 0.02:
             t_int = (0.0 - v1) / (v2 - v1)
             if -0.05 <= t_int <= 1.05:
                 uc = u1 + t_int * (u2 - u1)
                 if -0.05 <= uc <= L_plano + 0.05:
                     hw = esp_w / 2.0
-                    z_tvg = min(z_laje_sup, z_sup + alt_vg) if (z_sup < z_laje_sup - 0.01 and alt_vg > 0.005) else z_sup
+                    z_tvg = min(z_topo_esq_lim, z_sup + alt_vg) if (z_sup < z_topo_esq_lim - 0.01 and alt_vg > 0.005) else z_sup
                     z_bcv = max(z_piso_base, z_inf - alt_vg) if (not eh_porta and peit >= 0.15 and alt_vg > 0.005) else z_inf
 
                     segmentos.extend(_retangulo_linhas(uc - hw, z_inf, uc + hw, z_sup, "esquadrias_corte"))
@@ -1054,25 +1102,37 @@ def gerar_vista_ou_corte(
 
                     esquadrias_cortadas.append((uc, hw, z_bcv, z_tvg))
 
-        rec_e = _recortar_segmento_profundidade(u1, v1, u2, v2, 0.02, profundidade)
-        if rec_e is not None:
-            ru1, rv1, ru2, rv2 = rec_e
+        z_te1 = min(z_laje_sup, z_teto_e1) if z_teto_e1 is not None else z_laje_sup
+        z_te2 = min(z_laje_sup, z_teto_e2) if z_teto_e2 is not None else z_laje_sup
+        rec_e = _recortar_segmento_profundidade_com_z(u1, v1, z_te1, u2, v2, z_te2, 0.02, profundidade)
+        if rec_e is not None and z_sup > z_inf + 0.02:
+            ru1, rv1, rz1, ru2, rv2, rz2 = rec_e
             if abs(ru2 - ru1) > 0.15:
-                e_min, e_max = max(0.0, min(ru1, ru2)), min(L_plano, max(ru1, ru2))
+                if ru1 <= ru2:
+                    ua_r, za_r, ub_r, zb_r = ru1, rz1, ru2, rz2
+                else:
+                    ua_r, za_r, ub_r, zb_r = ru2, rz2, ru1, rz1
+                e_min, e_max = max(0.0, ua_r), min(L_plano, ub_r)
                 if e_max - e_min >= 0.10:
+                    du_r = max(1e-6, ub_r - ua_r)
+                    z_top_a = za_r + (zb_r - za_r) * ((e_min - ua_r) / du_r)
+                    z_top_b = za_r + (zb_r - za_r) * ((e_max - ua_r) / du_r)
                     v_front = max(0.02, 0.5 * (rv1 + rv2) - esp_w / 2.0)
                     z_bot_col = min(z_piso_base, z_ref)
+                    poly_col_e = Polygon(
+                        [(e_min, z_bot_col), (e_max, z_bot_col), (e_max, max(z_bot_col + 0.01, z_top_b)), (e_min, max(z_bot_col + 0.01, z_top_a))]
+                    ).buffer(0)
                     itens_vista.append(
                         {
                             "kind": "esquadria",
                             "v": v_front,
-                            "poly": box(e_min, z_bot_col, e_max, z_laje_sup),
+                            "poly": poly_col_e,
                             "poly_ab": box(e_min, z_inf, e_max, z_sup),
                             "data": (e_min, e_max, z_ref, z_inf, z_sup, eh_porta, sol, alt, esq),
                         }
                     )
 
-    # 3. Paredes em corte (v = 0) e em vista
+    # 3. Paredes em corte (v = 0) e em vista (com corte automático pelos telhados)
     cortes_u = []
     for w in dados.get("paredes", []):
         u1, v1 = proj(w["x1"], w["y1"])
@@ -1088,19 +1148,44 @@ def gerar_vista_ou_corte(
                     if -0.05 <= uc <= L_plano + 0.05:
                         cortes_u.append(uc)
 
-        rec_w = _recortar_segmento_profundidade(u1, v1, u2, v2, 0.02, profundidade)
-        if rec_w is not None:
-            ru1, rv1, ru2, rv2 = rec_w
-            if abs(ru2 - ru1) > 0.08:
-                ua, ub = max(0.0, min(ru1, ru2)), min(L_plano, max(ru1, ru2))
-                if ub > ua + 0.04:
-                    itens_vista.append(
-                        {
-                            "kind": "parede",
-                            "v": 0.5 * (rv1 + rv2),
-                            "poly": box(ua, z_piso_base, ub, z_laje_sup),
-                        }
-                    )
+        trechos_w = recortar_segmento_vertical_por_telhados(
+            (w["x1"], w["y1"]), (w["x2"], w["y2"]), z_piso_base, z_laje_sup, superficies_tel
+        )
+        for sa, sb, zb_w, zta_w, ztb_w in trechos_w:
+            su1, sv1 = proj(sa[0], sa[1])
+            su2, sv2 = proj(sb[0], sb[1])
+            rec_w = _recortar_segmento_profundidade_com_z(su1, sv1, zta_w, su2, sv2, ztb_w, 0.02, profundidade)
+            if rec_w is not None:
+                ru1, rv1, rz1, ru2, rv2, rz2 = rec_w
+                if abs(ru2 - ru1) > 0.04:
+                    if ru1 <= ru2:
+                        ua_r, za_r, ub_r, zb_r = ru1, rz1, ru2, rz2
+                    else:
+                        ua_r, za_r, ub_r, zb_r = ru2, rz2, ru1, rz1
+                    ua, ub = max(0.0, ua_r), min(L_plano, ub_r)
+                    if ub > ua + 0.02:
+                        du_r = max(1e-6, ub_r - ua_r)
+                        za_c = za_r + (zb_r - za_r) * ((ua - ua_r) / du_r)
+                        zb_c = za_r + (zb_r - za_r) * ((ub - ua_r) / du_r)
+                        if max(za_c, zb_c) > zb_w + 0.005:
+                            poly_w = Polygon(
+                                [(ua, zb_w), (ub, zb_w), (ub, max(zb_w + 0.002, zb_c)), (ua, max(zb_w + 0.002, za_c))]
+                            ).buffer(0)
+                            if not poly_w.is_empty and poly_w.area >= 0.002:
+                                itens_vista.append(
+                                    {
+                                        "kind": "parede",
+                                        "v": 0.5 * (rv1 + rv2),
+                                        "poly": poly_w,
+                                    }
+                                )
+
+    def _z_topo_no_corte(u_val: float) -> float:
+        if not superficies_tel:
+            return z_laje_sup
+        xw, yw = x1 + u_val * tx, y1 + u_val * ty
+        zt = consultar_cota_telhado_no_ponto(xw, yw, superficies_tel)
+        return min(z_laje_sup, zt) if zt is not None else z_laje_sup
 
     cortes_u.sort()
     i = 0
@@ -1108,40 +1193,71 @@ def gerar_vista_ou_corte(
         if i + 1 < len(cortes_u) and 0.05 <= (cortes_u[i + 1] - cortes_u[i]) <= 0.36:
             ua_c, ub_c = cortes_u[i], cortes_u[i + 1]
             um_c = 0.5 * (ua_c + ub_c)
-            recortes_locais = [
-                (z_bcv, z_tvg)
-                for (uc_e, hw_e, z_bcv, z_tvg) in esquadrias_cortadas
-                if abs(uc_e - um_c) <= (hw_e + 0.16)
-            ]
-            trechos_alv = _subtrair_intervalos_z(z_piso_base, z_laje_sup, recortes_locais)
-            for za, zb in trechos_alv:
-                segmentos.extend(_retangulo_linhas(ua_c, za, ub_c, zb, "paredes_corte"))
-                add_hachura(ua_c, za, ub_c, zb, "alvenaria")
+            z_ta_c = _z_topo_no_corte(ua_c)
+            z_tb_c = _z_topo_no_corte(ub_c)
+            z_t_max = max(z_ta_c, z_tb_c)
+            if z_t_max > z_piso_base + 0.01:
+                recortes_locais = [
+                    (z_bcv, z_tvg)
+                    for (uc_e, hw_e, z_bcv, z_tvg) in esquadrias_cortadas
+                    if abs(uc_e - um_c) <= (hw_e + 0.16)
+                ]
+                trechos_alv = _subtrair_intervalos_z(z_piso_base, z_t_max, recortes_locais)
+                for za, zb in trechos_alv:
+                    za_top = min(zb, z_ta_c)
+                    zb_top = min(zb, z_tb_c)
+                    if max(za_top, zb_top) <= za + 0.005:
+                        continue
+                    segs_t, h_t = _trapezio_linhas_e_hachura(ua_c, ub_c, za, za_top, zb_top, "paredes_corte", "alvenaria")
+                    segmentos.extend(segs_t)
+                    if incluir_hachuras and h_t:
+                        hachuras.append(h_t)
             i += 2
         else:
-            segmentos.append({"camada": "paredes_corte", "pts": [(cortes_u[i], z_piso_base), (cortes_u[i], z_laje_sup)]})
+            z_tl = _z_topo_no_corte(cortes_u[i])
+            if z_tl > z_piso_base + 0.01:
+                segmentos.append({"camada": "paredes_corte", "pts": [(cortes_u[i], z_piso_base), (cortes_u[i], z_tl)]})
             i += 1
 
-    # 4. Pilares em corte ou em vista
+    # 4. Pilares / Colunas em corte ou em vista (com corte automático pelos telhados)
     for pil in dados.get("pilares", []):
         up, vp = proj(pil["cx"], pil["cy"])
         if -0.2 <= up <= L_plano + 0.2 and -0.25 <= vp <= profundidade:
             em_corte = (not eh_fachada) and (abs(vp) <= max(pil["bx"], pil["by"]) * 0.7)
             larg_p = pil["bx"] if abs(tx) >= abs(ty) else pil["by"]
             prof_p = pil["by"] if abs(tx) >= abs(ty) else pil["bx"]
+            p_esq = (pil["cx"] - 0.5 * larg_p * tx, pil["cy"] - 0.5 * larg_p * ty)
+            p_dir = (pil["cx"] + 0.5 * larg_p * tx, pil["cy"] + 0.5 * larg_p * ty)
+            zt_e = consultar_cota_telhado_no_ponto(p_esq[0], p_esq[1], superficies_tel)
+            zt_d = consultar_cota_telhado_no_ponto(p_dir[0], p_dir[1], superficies_tel)
+            zt_c = consultar_cota_telhado_no_ponto(pil["cx"], pil["cy"], superficies_tel)
+            z_top_e = min(z_laje_sup, zt_e) if zt_e is not None else (min(z_laje_sup, zt_c) if zt_c is not None else z_laje_sup)
+            z_top_d = min(z_laje_sup, zt_d) if zt_d is not None else (min(z_laje_sup, zt_c) if zt_c is not None else z_laje_sup)
+
+            if max(z_top_e, z_top_d) <= z_piso_base + 0.01:
+                continue
+
             if em_corte:
-                segmentos.extend(_retangulo_linhas(up - larg_p / 2.0, z_piso_base, up + larg_p / 2.0, z_laje_sup, "pilares_corte"))
-                add_hachura(up - larg_p / 2.0, z_piso_base, up + larg_p / 2.0, z_laje_sup, "concreto")
+                segs_p, h_p = _trapezio_linhas_e_hachura(
+                    up - larg_p / 2.0, up + larg_p / 2.0, z_piso_base, z_top_e, z_top_d, "pilares_corte", "concreto"
+                )
+                segmentos.extend(segs_p)
+                if incluir_hachuras and h_p:
+                    hachuras.append(h_p)
             elif vp > 0.02:
                 pa, pb = max(0.0, up - larg_p / 2.0), min(L_plano, up + larg_p / 2.0)
                 if pb > pa + 0.02:
-                    itens_vista.append(
-                        {
-                            "kind": "pilar",
-                            "v": max(0.02, vp - prof_p / 2.0),
-                            "poly": box(pa, z_piso_base, pb, z_laje_sup),
-                        }
-                    )
+                    poly_p = Polygon(
+                        [(pa, z_piso_base), (pb, z_piso_base), (pb, max(z_piso_base + 0.005, z_top_d)), (pa, max(z_piso_base + 0.005, z_top_e))]
+                    ).buffer(0)
+                    if not poly_p.is_empty and poly_p.area >= 0.002:
+                        itens_vista.append(
+                            {
+                                "kind": "pilar",
+                                "v": max(0.02, vp - prof_p / 2.0),
+                                "poly": poly_p,
+                            }
+                        )
 
     # 5. Vigas em corte ou em vista
     for vg in dados.get("vigas", []):
@@ -1233,8 +1349,8 @@ def gerar_vista_ou_corte(
             else:
                 for it in grupo:
                     if it["kind"] == "parede":
-                        b0, b1, b2, b3 = it["poly"].bounds
-                        segmentos.extend(_retangulo_linhas(b0, b1, b2, b3, "paredes_vista"))
+                        segmentos.extend(_poligonos_para_segmentos(it["poly"], "paredes_vista"))
+                        b0, _, b2, _ = it["poly"].bounds
                         u_vis_lista.extend([b0, b2])
 
         for it in grupo:
