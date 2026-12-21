@@ -6,6 +6,7 @@ import numpy as np
 import plotly.graph_objects as go
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
+from motor_dxf import calcular_analise_telhado, normalizar_telhado_dict
 
 
 LAYERS_PADRAO_SAIDA = {
@@ -242,40 +243,32 @@ def _desenhar_caixa_eletrica_2d(u_c: float, z_c: float, caixa: str, funcao: str,
 
 def calcular_metricas_telhado(tel: dict, z_topo_laje: float) -> dict:
     """
-    Calcula altura real da cumeeira, inclinação efetiva e cota Z de base/topo para um telhado
-    circunscrito à sua polilinha fechada, respeitando número de águas e direção das quedas.
+    Calcula altura real da cumeeira, inclinações por água e cotas Z (4 casas decimais)
+    usando o motor analítico unificado (pontas individuais e cumeeira X/Y).
     """
-    bounds = tel.get("bounds")
-    poly_pts = tel.get("poligono") or []
-    if (not bounds or len(bounds) != 4) and len(poly_pts) >= 3:
-        xs = [p[0] for p in poly_pts]
-        ys = [p[1] for p in poly_pts]
-        bounds = [min(xs), min(ys), max(xs), max(ys)]
-    if not bounds or len(bounds) != 4:
-        bounds = [0.0, 0.0, 8.0, 6.0]
-
-    beiral = float(tel.get("beiral", 0.0))
-    x0, y0, x1, y1 = bounds[0] - beiral, bounds[1] - beiral, bounds[2] + beiral, bounds[3] + beiral
-    lx = max(0.20, x1 - x0)
-    ly = max(0.20, y1 - y0)
-
-    num_aguas = str(tel.get("num_aguas") or tel.get("tipo_geometria") or "2 Águas")
-    direcao = str(tel.get("direcao_queda") or "")
-
-    if "Sem" in num_aguas:
-        z_b = z_topo_laje + float(tel.get("nivel_base_offset", 0.0))
-        return {
-            "bounds_exp": [x0, y0, x1, y1],
-            "lx": lx,
-            "ly": ly,
-            "vao": 0.0,
-            "z_base": round(z_b, 3),
-            "z_cumeeira": round(z_b, 3),
-            "h_cumeeira": 0.0,
-            "inclinacao_efetiva": 0.0,
-            "num_aguas_norm": "Sem Telhado",
-            "direcao_norm": direcao,
-        }
+    analise = calcular_analise_telhado(tel, z_topo_laje=z_topo_laje)
+    t = analise["tel"]
+    aguas = analise["aguas"]
+    vao_max = max([a["projecao_horiz_m"] for a in aguas], default=0.0)
+    return {
+        "bounds_exp": analise["bounds_ef"],
+        "lx": analise["lx"],
+        "ly": analise["ly"],
+        "vao": round(vao_max, 4),
+        "rx": analise["rx"],
+        "ry": analise["ry"],
+        "linha_cumeeira": analise["linha_cumeeira"],
+        "z_base": analise["z_base"],
+        "z_base_min": analise["z_base_min"],
+        "z_cumeeira": analise["z_cumeeira"],
+        "h_cumeeira": analise["h_cumeeira"],
+        "inclinacao_efetiva": analise["inclinacao_efetiva_pct"],
+        "inclinacao_resumo_txt": analise["inclinacao_resumo_txt"],
+        "num_aguas_norm": t["num_aguas"],
+        "direcao_norm": t["direcao_queda"],
+        "aguas": aguas,
+        "analise": analise,
+    }
 
     if "1" in num_aguas:
         num_norm = "1 Água"
@@ -356,6 +349,41 @@ def _desenhar_detalhe_telha_trecho(p0, p1, esp_telha: float, tipo_telha: str, mo
     return segs
 
 
+def _fatiar_poligono_3d_em_v0(pts_3d: list[tuple[float, float, float]], proj_fn) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """Interseca um polígono 3D (x, y, z) com o plano de corte v = 0, retornando segmentos 2D [(u0, z0), (u1, z1)]."""
+    if len(pts_3d) < 3:
+        return []
+    uvz = [(proj_fn(x, y)[0], proj_fn(x, y)[1], z) for x, y, z in pts_3d]
+    if uvz[0] == uvz[-1]:
+        uvz = uvz[:-1]
+    n = len(uvz)
+    if n < 3:
+        return []
+
+    inter_pts = []
+    tol = 1e-5
+    for i in range(n):
+        u1, v1, z1 = uvz[i]
+        u2, v2, z2 = uvz[(i + 1) % n]
+        if abs(v1) <= tol:
+            inter_pts.append((u1, z1))
+        if (v1 > tol and v2 < -tol) or (v1 < -tol and v2 > tol):
+            t = -v1 / (v2 - v1)
+            inter_pts.append((u1 + t * (u2 - u1), z1 + t * (z2 - z1)))
+
+    if len(inter_pts) < 2:
+        return []
+
+    inter_pts.sort(key=lambda p: (p[0], p[1]))
+    unicos = [inter_pts[0]]
+    for pt in inter_pts[1:]:
+        if math.hypot(pt[0] - unicos[-1][0], pt[1] - unicos[-1][1]) > 1e-4:
+            unicos.append(pt)
+    if len(unicos) < 2:
+        return []
+    return [(unicos[0], unicos[-1])]
+
+
 def _desenhar_telhado_em_vista_2d(
     tel: dict,
     z_topo_laje: float,
@@ -368,174 +396,494 @@ def _desenhar_telhado_em_vista_2d(
     profundidade: float,
     modo_corte: bool,
 ) -> tuple[list[dict], float, float]:
-    """
-    Projeta um telhado circunscrito à sua polilinha fechada no plano de corte ou fachada,
-    respeitando número de águas (1, 2 ou 4), direção de queda e tipo de telha.
-    """
+    """Projeta com precisão geométrica telhados com cumeeira X/Y personalizada e pontas individuais em cortes e fachadas."""
     met = calcular_metricas_telhado(tel, z_topo_laje)
-    if met["num_aguas_norm"] == "Sem Telhado" or met["h_cumeeira"] <= 0.02:
+    analise = met["analise"]
+    aguas = analise["aguas"]
+    if met["num_aguas_norm"] == "Sem Telhado" or not aguas:
         return [], met["z_base"], met["z_base"]
 
-    x0, y0, x1, y1 = met["bounds_exp"]
-    poly_pts = tel.get("poligono") or [(x0, y0), (x1, y0), (x1, y1), (x0, y1)]
-    beiral = float(tel.get("beiral", 0.0))
-    if beiral > 1e-4 and len(poly_pts) >= 3:
-        try:
-            p_exp = Polygon(poly_pts).buffer(beiral, join_style=2, mitre_limit=2.0)
-            if not p_exp.is_empty and p_exp.geom_type == "Polygon":
-                poly_pts = list(p_exp.exterior.coords)
-        except Exception:
-            pass
-
-    uvs = [proj_fn(px, py) for px, py in poly_pts]
-    us = [p[0] for p in uvs]
-    vs = [p[1] for p in uvs]
+    poly_ef = analise["poly_ef"]
+    uvs_ext = [proj_fn(px, py) for px, py in list(poly_ef.exterior.coords)]
+    us_ext = [p[0] for p in uvs_ext]
+    vs_ext = [p[1] for p in uvs_ext]
 
     if modo_corte:
-        # Em corte, o telhado precisa ser cortado pelo plano ou estar visível dentro da profundidade
-        if max(vs) < -0.15 or min(vs) > profundidade:
-            return [], met["z_base"], met["z_base"]
+        if max(vs_ext) < -0.15 or min(vs_ext) > profundidade:
+            return [], met["z_base_min"], met["z_base_min"]
     else:
-        if max(vs) < 0.0 or min(vs) > profundidade:
-            return [], met["z_base"], met["z_base"]
+        if max(vs_ext) < -0.05 or min(vs_ext) > profundidade:
+            return [], met["z_base_min"], met["z_base_min"]
 
-    u_a = min(us)
-    u_b = max(us)
-    if u_b < -0.5 or u_a > L_plano + 0.5 or (u_b - u_a) < 0.15:
-        return [], met["z_base"], met["z_base"]
+    if max(us_ext) < -0.5 or min(us_ext) > L_plano + 0.5 or (max(us_ext) - min(us_ext)) < 0.15:
+        return [], met["z_base_min"], met["z_base_min"]
 
-    v_span = max(0.20, max(vs) - min(vs))
-    z0 = met["z_base"]
-    zc = met["z_cumeeira"]
-    tipo_telha = str(tel.get("tipo_telha") or "Telha Colonial")
+    tipo_telha = str(analise["tel"].get("tipo_telha") or "Telha Colonial")
     esp_telha = 0.08 if "Sanduíche" in tipo_telha else (0.06 if "Colonial" in tipo_telha else 0.04)
-    num_norm = met["num_aguas_norm"]
-    direcao = met["direcao_norm"]
-
+    z_base_min = float(analise["z_base_min"])
+    z_cum_max = float(analise["z_cumeeira"])
     segs = []
-    perfil_topo = []
-    face_frontal_retangular = False
 
-    if num_norm == "1 Água":
-        if "Norte" in direcao or "+Y" in direcao:
-            dqx, dqy = 0.0, 1.0
-        elif "Leste" in direcao or "+X" in direcao:
-            dqx, dqy = 1.0, 0.0
-        elif "Oeste" in direcao or "-X" in direcao:
-            dqx, dqy = -1.0, 0.0
-        else:
-            dqx, dqy = 0.0, -1.0  # Sul (-Y)
+    # 1) CORTE: fatiamento exato de cada plano de água em v = 0
+    if modo_corte and min(vs_ext) <= 0.05 and max(vs_ext) >= -0.05:
+        cortes_segs = []
+        for agua in aguas:
+            z_fn = agua["z_fn"]
+            for poly_sub in agua["polys_2d"]:
+                coords = list(poly_sub.exterior.coords)
+                pts_3d = [(c[0], c[1], float(z_fn(c[0], c[1]))) for c in coords]
+                for pa, pb in _fatiar_poligono_3d_em_v0(pts_3d, proj_fn):
+                    if abs(pb[0] - pa[0]) > 0.02 or abs(pb[1] - pa[1]) > 0.01:
+                        cortes_segs.append((pa, pb))
 
-        dot_t = dqx * tx + dqy * ty
-        if abs(dot_t) >= 0.5:
-            # Queda visível de perfil (esquerda -> direita ou direita -> esquerda)
-            if dot_t > 0:
-                perfil_topo = [(u_a, zc), (u_b, z0)]
-            else:
-                perfil_topo = [(u_a, z0), (u_b, zc)]
-        else:
-            # Vista frontal ou posterior da água inclinada
-            face_frontal_retangular = True
-            perfil_topo = [(u_a, zc), (u_b, zc)]
+        if cortes_segs:
+            cortes_segs.sort(key=lambda s: min(s[0][0], s[1][0]))
+            u_min_c = min(min(pa[0], pb[0]) for pa, pb in cortes_segs)
+            u_max_c = max(max(pa[0], pb[0]) for pa, pb in cortes_segs)
+            z_min_c = min(min(pa[1], pb[1]) for pa, pb in cortes_segs)
+            z_max_c = max(max(pa[1], pb[1]) for pa, pb in cortes_segs)
 
-    elif num_norm == "2 Águas":
-        if any(k in direcao for k in ("Leste", "Oeste", "Cumeeira Y", "Eixo Y")):
-            rx, ry = 0.0, 1.0  # Cumeeira paralela a Y
-        else:
-            rx, ry = 1.0, 0.0  # Cumeeira paralela a X
+            z_apoio = min(z_base_min, z_min_c)
+            segs.append({"camada": "telhado", "pts": [(u_min_c, z_apoio), (u_max_c, z_apoio)]})
 
-        dot_r = abs(rx * tx + ry * ty)
-        if dot_r < 0.5:
-            # Oitão (triângulo de 2 águas)
-            um = 0.5 * (u_a + u_b)
-            perfil_topo = [(u_a, z0), (um, zc), (u_b, z0)]
-        else:
-            # Face longitudinal da água (cumeeira horizontal)
-            face_frontal_retangular = True
-            perfil_topo = [(u_a, zc), (u_b, zc)]
+            for pa, pb in cortes_segs:
+                segs.append({"camada": "telhado", "pts": [pa, pb]})
+                segs.append({"camada": "telhado", "pts": [(pa[0], pa[1] + esp_telha), (pb[0], pb[1] + esp_telha)]})
+                segs.extend(_desenhar_detalhe_telha_trecho(pa, pb, esp_telha, tipo_telha, modo_corte=True))
 
-    else:  # 4 Águas
-        W = u_b - u_a
-        if W > v_span + 0.15:
-            d_hip = v_span / 2.0
-            perfil_topo = [(u_a, z0), (u_a + d_hip, zc), (u_b - d_hip, zc), (u_b, z0)]
-        else:
-            um = 0.5 * (u_a + u_b)
-            perfil_topo = [(u_a, z0), (um, zc), (u_b, z0)]
+            for pa, pb in cortes_segs:
+                for u_e, z_e in (pa, pb):
+                    if abs(u_e - u_min_c) <= 0.03 or abs(u_e - u_max_c) <= 0.03:
+                        segs.append({"camada": "telhado", "pts": [(u_e, z_e), (u_e, z_e + esp_telha)]})
+                        if z_e > z_apoio + 0.015:
+                            segs.append({"camada": "telhado", "pts": [(u_e, z_apoio), (u_e, z_e)]})
 
-    # Base do telhado
-    segs.append({"camada": "telhado", "pts": [(u_a, z0), (u_b, z0)]})
+            return segs, round(z_apoio, 4), round(z_max_c + esp_telha, 4)
 
-    if face_frontal_retangular:
-        # Contorno fechado do plano inclinado visto de frente
-        segs.append({"camada": "telhado", "pts": [(u_a, z0), (u_a, zc), (u_b, zc), (u_b, z0)]})
-        segs.append({"camada": "telhado", "pts": [(u_a, zc + esp_telha), (u_b, zc + esp_telha)]})
-        # Linhas verticais das telhas/nervuras na fachada frontal
-        passo = 0.25 if "Colonial" in tipo_telha else 0.35
-        n_lin = max(3, int((u_b - u_a) / passo))
-        for k in range(1, n_lin):
-            uk = u_a + (u_b - u_a) * (k / n_lin)
-            segs.append({"camada": "telhado", "pts": [(uk, z0), (uk, zc)]})
-    else:
-        # Contorno de perfil (1 água inclinada, oitão 2 águas ou trapézio 4 águas)
-        if num_norm == "1 Água":
-            # Fechamento vertical do lado alto da água
-            if perfil_topo[0][1] > z0 + 0.01:
-                segs.append({"camada": "telhado", "pts": [(u_a, z0), (u_a, zc)]})
-            if perfil_topo[-1][1] > z0 + 0.01:
-                segs.append({"camada": "telhado", "pts": [(u_b, z0), (u_b, zc)]})
+    # 2) FACHADA (ou telhado em vista atrás do corte): projeção exata das faces 3D
+    polys_proj_total = []
+    faces_vis = []
+    z_min_vis = z_cum_max
+    z_max_vis = z_base_min
 
-        segs.append({"camada": "telhado", "pts": perfil_topo})
-        segs.append({"camada": "telhado", "pts": [(p[0], p[1] + esp_telha) for p in perfil_topo]})
-        for i in range(len(perfil_topo) - 1):
-            segs.extend(_desenhar_detalhe_telha_trecho(perfil_topo[i], perfil_topo[i + 1], esp_telha, tipo_telha, modo_corte))
+    for agua in aguas:
+        z_fn = agua["z_fn"]
+        vx, vy = agua["vetor_queda"]
+        voltada_para_observador = (vx * (-nx) + vy * (-ny)) > 0.25
 
-    return segs, z0, zc
+        for poly_sub in agua["polys_2d"]:
+            coords = list(poly_sub.exterior.coords)
+            pts_uvz = [(proj_fn(c[0], c[1])[0], proj_fn(c[0], c[1])[1], float(z_fn(c[0], c[1]))) for c in coords]
+            vs_sub = [p[1] for p in pts_uvz]
+            if max(vs_sub) < -0.05 or min(vs_sub) > profundidade + 0.05:
+                continue
+
+            pts_uz = [(p[0], p[2]) for p in pts_uvz]
+            for _, _, zv in pts_uvz:
+                z_min_vis = min(z_min_vis, zv)
+                z_max_vis = max(z_max_vis, zv)
+
+            p2d = Polygon(pts_uz).buffer(0)
+            v_medio = sum(vs_sub) / max(1, len(vs_sub))
+            faces_vis.append(
+                {
+                    "v_medio": v_medio,
+                    "pts_uz": pts_uz,
+                    "poly_2d": p2d,
+                    "frontal": voltada_para_observador,
+                    "z_ponta": agua["z_ponta"],
+                }
+            )
+            if not p2d.is_empty and p2d.area >= 0.005:
+                polys_proj_total.append(p2d)
+
+    if not faces_vis:
+        return [], z_base_min, z_base_min
+
+    faces_vis.sort(key=lambda f: f["v_medio"])
+    occ_tel = None
+    passo_telha = 0.28 if "Colonial" in tipo_telha else 0.38
+
+    for f_info in faces_vis:
+        p2d = f_info["poly_2d"]
+        if p2d.is_empty or p2d.area < 0.005:
+            pts_ord = sorted(f_info["pts_uz"], key=lambda p: p[0])
+            pa_l, pb_l = pts_ord[0], pts_ord[-1]
+            if math.hypot(pb_l[0] - pa_l[0], pb_l[1] - pa_l[1]) > 0.03:
+                segs.append({"camada": "telhado", "pts": [pa_l, pb_l]})
+                segs.append({"camada": "telhado", "pts": [(pa_l[0], pa_l[1] + esp_telha), (pb_l[0], pb_l[1] + esp_telha)]})
+                segs.extend(_desenhar_detalhe_telha_trecho(pa_l, pb_l, esp_telha, tipo_telha, modo_corte=False))
+            continue
+
+        vis_f = p2d.difference(occ_tel) if occ_tel is not None else p2d
+        if vis_f.is_empty:
+            continue
+
+        segs.extend(_poligonos_para_segmentos(vis_f, "telhado"))
+
+        if f_info["frontal"]:
+            for p_v in _extrair_poligonos_sh(vis_f):
+                if p_v.area < 0.05:
+                    continue
+                bx0, bz0, bx1, bz1 = p_v.bounds
+                if (bx1 - bx0) < 0.25 or (bz1 - bz0) < 0.08:
+                    continue
+                n_lin = max(2, min(60, int((bx1 - bx0) / passo_telha)))
+                for k in range(1, n_lin):
+                    uk = bx0 + (bx1 - bx0) * (k / n_lin)
+                    inter_l = p_v.intersection(LineString([(uk, bz0 - 0.1), (uk, bz1 + 0.1)]))
+                    for ls in _extrair_linhas_sh(inter_l):
+                        if ls.length >= 0.05:
+                            segs.append({"camada": "telhado", "pts": list(ls.coords)})
+
+        occ_tel = p2d if occ_tel is None else unary_union([occ_tel, p2d])
+
+    if polys_proj_total:
+        uniao_t = unary_union(polys_proj_total).buffer(0)
+        for p_u in _extrair_poligonos_sh(uniao_t):
+            coords_u = list(p_u.exterior.coords)
+            for i in range(len(coords_u) - 1):
+                pa, pb = coords_u[i], coords_u[i + 1]
+                if abs(pb[0] - pa[0]) < 0.02:
+                    continue
+                um, zm = 0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])
+                if not p_u.contains(Point(um, zm + 0.03)):
+                    p_esq, p_dir = (pa, pb) if pa[0] <= pb[0] else (pb, pa)
+                    segs.append({"camada": "telhado", "pts": [(p_esq[0], p_esq[1] + esp_telha), (p_dir[0], p_dir[1] + esp_telha)]})
+                    if abs(p_dir[1] - p_esq[1]) > 0.03:
+                        segs.extend(_desenhar_detalhe_telha_trecho(p_esq, p_dir, esp_telha, tipo_telha, modo_corte=False))
+
+        bx0_t, bz0_t, bx1_t, _ = uniao_t.bounds
+        z_ref_base = min(z_base_min, bz0_t)
+        segs.append({"camada": "telhado", "pts": [(bx0_t, z_ref_base), (bx1_t, z_ref_base)]})
+
+    return segs, round(min(z_base_min, z_min_vis), 4), round(max(z_cum_max, z_max_vis) + esp_telha, 4)
 
 
 def _coletar_telhados_ativos(dados: dict, cfg_global: dict, telhado_info) -> list[dict]:
     """Unifica múltiplos telhados (dados['telhados']) com compatibilidade ao telhado único legado."""
-    lista_dados = [t for t in dados.get("telhados", []) if t.get("ativa", True)]
+    z_topo_laje = float(cfg_global.get("nivel_laje_sup", 2.90)) + float(cfg_global.get("espessura_laje_sup", 0.12))
+
+    def _esta_ativo(t: dict) -> bool:
+        ativo_ok = bool(t.get("ativo", t.get("ativa", True)))
+        num_s = str(t.get("num_aguas", t.get("tipo_geometria", "2 Águas")))
+        return ativo_ok and ("Sem" not in num_s)
+
+    lista_dados = [normalizar_telhado_dict(dict(t), z_topo_laje=z_topo_laje, idx=i) for i, t in enumerate(dados.get("telhados", []), start=1) if _esta_ativo(t)]
     if lista_dados:
         return lista_dados
 
     if isinstance(telhado_info, list):
-        return [t for t in telhado_info if t.get("ativa", True)]
+        return [normalizar_telhado_dict(dict(t), z_topo_laje=z_topo_laje, idx=i) for i, t in enumerate(telhado_info, start=1) if _esta_ativo(t)]
 
     if isinstance(telhado_info, dict) and telhado_info.get("telhados"):
-        return [t for t in telhado_info["telhados"] if t.get("ativa", True)]
+        return [normalizar_telhado_dict(dict(t), z_topo_laje=z_topo_laje, idx=i) for i, t in enumerate(telhado_info["telhados"], start=1) if _esta_ativo(t)]
 
-    # Fallback para configuração única legada
+    if dados.get("telhados"):
+        return []
     tcfg = cfg_global.get("telhado", {})
     if tcfg.get("tipo_geometria", "Sem Telhado") == "Sem Telhado":
         return []
     b = dados.get("bounds_gerais", [0.0, 0.0, 8.0, 6.0])
     tg = str(tcfg.get("tipo_geometria", "2 Águas (Cumeeira X)"))
     if "1" in tg:
-        na, dq = "1 Água", "Sul (-Y)"
+        na, dq = "1 Água", tcfg.get("direcao_queda", "Sul (-Y)")
     elif "4" in tg:
-        na, dq = "4 Águas", "4 Águas (Todas)"
+        na, dq = "4 Águas", "4 Lados (Perimetral)"
     elif "Cumeeira Y" in tg:
         na, dq = "2 Águas", "Leste / Oeste (Cumeeira Y)"
     else:
         na, dq = "2 Águas", "Norte / Sul (Cumeeira X)"
 
     return [
-        {
-            "id": "TEL_01",
-            "ativa": True,
-            "nome": "Telhado Geral",
-            "bounds": b,
-            "poligono": [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3]), (b[0], b[1])],
-            "tipo_telha": tcfg.get("tipo_telha", "Telha Colonial"),
-            "num_aguas": na,
-            "direcao_queda": dq,
-            "modo_altura": tcfg.get("modo_altura", "Por Inclinação (%)"),
-            "inclinacao_pct": float(tcfg.get("inclinacao_pct", 30.0)),
-            "altura_cumeeira": float(tcfg.get("altura_cumeeira", 1.20)),
-            "beiral": float(tcfg.get("beiral", 0.60)),
-            "nivel_base_offset": 0.0,
-        }
+        normalizar_telhado_dict(
+            {
+                "id": "TEL_01",
+                "ativo": True,
+                "nome": "Telhado Geral",
+                "bounds": b,
+                "poligono": [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3]), (b[0], b[1])],
+                "tipo_telha": tcfg.get("tipo_telha", "Telha Colonial"),
+                "num_aguas": na,
+                "direcao_queda": dq,
+                "modo_altura": tcfg.get("modo_altura", "Por Inclinação (%)"),
+                "inclinacao_pct": float(tcfg.get("inclinacao_pct", 30.0)),
+                "altura_cumeeira": float(tcfg.get("altura_cumeeira", 1.20)),
+                "beiral": float(tcfg.get("beiral", 0.60)),
+                "z_base": z_topo_laje,
+            },
+            z_topo_laje=z_topo_laje,
+            idx=1,
+        )
+    ]
+
+
+def _fatiar_poligono_3d_em_v0(pts_3d: list[tuple[float, float, float]], proj_fn) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """Interseca um polígono 3D (x, y, z) com o plano de corte v = 0, retornando segmentos 2D [(u0, z0), (u1, z1)]."""
+    if len(pts_3d) < 3:
+        return []
+    uvz = [(proj_fn(x, y)[0], proj_fn(x, y)[1], z) for x, y, z in pts_3d]
+    if uvz[0] == uvz[-1]:
+        uvz = uvz[:-1]
+    n = len(uvz)
+    if n < 3:
+        return []
+
+    inter_pts = []
+    tol = 1e-5
+    for i in range(n):
+        u1, v1, z1 = uvz[i]
+        u2, v2, z2 = uvz[(i + 1) % n]
+        if abs(v1) <= tol:
+            inter_pts.append((u1, z1))
+        if (v1 > tol and v2 < -tol) or (v1 < -tol and v2 > tol):
+            t = -v1 / (v2 - v1)
+            inter_pts.append((u1 + t * (u2 - u1), z1 + t * (z2 - z1)))
+
+    if len(inter_pts) < 2:
+        return []
+
+    inter_pts.sort(key=lambda p: (p[0], p[1]))
+    unicos = [inter_pts[0]]
+    for pt in inter_pts[1:]:
+        if math.hypot(pt[0] - unicos[-1][0], pt[1] - unicos[-1][1]) > 1e-4:
+            unicos.append(pt)
+    if len(unicos) < 2:
+        return []
+    return [(unicos[0], unicos[-1])]
+
+
+def _desenhar_telhado_em_vista_2d(
+    tel: dict,
+    z_topo_laje: float,
+    proj_fn,
+    tx: float,
+    ty: float,
+    nx: float,
+    ny: float,
+    L_plano: float,
+    profundidade: float,
+    modo_corte: bool,
+) -> tuple[list[dict], float, float]:
+    """Projeta com precisão geométrica telhados com cumeeira X/Y personalizada e pontas individuais em cortes e fachadas."""
+    met = calcular_metricas_telhado(tel, z_topo_laje)
+    analise = met["analise"]
+    aguas = analise["aguas"]
+    if met["num_aguas_norm"] == "Sem Telhado" or not aguas:
+        return [], met["z_base"], met["z_base"]
+
+    poly_ef = analise["poly_ef"]
+    uvs_ext = [proj_fn(px, py) for px, py in list(poly_ef.exterior.coords)]
+    us_ext = [p[0] for p in uvs_ext]
+    vs_ext = [p[1] for p in uvs_ext]
+
+    if modo_corte:
+        if max(vs_ext) < -0.15 or min(vs_ext) > profundidade:
+            return [], met["z_base_min"], met["z_base_min"]
+    else:
+        if max(vs_ext) < -0.05 or min(vs_ext) > profundidade:
+            return [], met["z_base_min"], met["z_base_min"]
+
+    if max(us_ext) < -0.5 or min(us_ext) > L_plano + 0.5 or (max(us_ext) - min(us_ext)) < 0.15:
+        return [], met["z_base_min"], met["z_base_min"]
+
+    tipo_telha = str(analise["tel"].get("tipo_telha") or "Telha Colonial")
+    esp_telha = 0.08 if "Sanduíche" in tipo_telha else (0.06 if "Colonial" in tipo_telha else 0.04)
+    z_base_min = float(analise["z_base_min"])
+    z_cum_max = float(analise["z_cumeeira"])
+    segs = []
+
+    # 1) CORTE: fatiamento exato de cada plano de água em v = 0
+    if modo_corte and min(vs_ext) <= 0.05 and max(vs_ext) >= -0.05:
+        cortes_segs = []
+        for agua in aguas:
+            z_fn = agua["z_fn"]
+            for poly_sub in agua["polys_2d"]:
+                coords = list(poly_sub.exterior.coords)
+                pts_3d = [(c[0], c[1], float(z_fn(c[0], c[1]))) for c in coords]
+                for pa, pb in _fatiar_poligono_3d_em_v0(pts_3d, proj_fn):
+                    if abs(pb[0] - pa[0]) > 0.02 or abs(pb[1] - pa[1]) > 0.01:
+                        cortes_segs.append((pa, pb))
+
+        if cortes_segs:
+            cortes_segs.sort(key=lambda s: min(s[0][0], s[1][0]))
+            u_min_c = min(min(pa[0], pb[0]) for pa, pb in cortes_segs)
+            u_max_c = max(max(pa[0], pb[0]) for pa, pb in cortes_segs)
+            z_min_c = min(min(pa[1], pb[1]) for pa, pb in cortes_segs)
+            z_max_c = max(max(pa[1], pb[1]) for pa, pb in cortes_segs)
+
+            z_apoio = min(z_base_min, z_min_c)
+            segs.append({"camada": "telhado", "pts": [(u_min_c, z_apoio), (u_max_c, z_apoio)]})
+
+            for pa, pb in cortes_segs:
+                segs.append({"camada": "telhado", "pts": [pa, pb]})
+                segs.append({"camada": "telhado", "pts": [(pa[0], pa[1] + esp_telha), (pb[0], pb[1] + esp_telha)]})
+                segs.extend(_desenhar_detalhe_telha_trecho(pa, pb, esp_telha, tipo_telha, modo_corte=True))
+
+            for pa, pb in cortes_segs:
+                for u_e, z_e in (pa, pb):
+                    if abs(u_e - u_min_c) <= 0.03 or abs(u_e - u_max_c) <= 0.03:
+                        segs.append({"camada": "telhado", "pts": [(u_e, z_e), (u_e, z_e + esp_telha)]})
+                        if z_e > z_apoio + 0.015:
+                            segs.append({"camada": "telhado", "pts": [(u_e, z_apoio), (u_e, z_e)]})
+
+            return segs, round(z_apoio, 4), round(z_max_c + esp_telha, 4)
+
+    # 2) FACHADA (ou telhado em vista atrás do corte): projeção exata das faces 3D
+    polys_proj_total = []
+    faces_vis = []
+    z_min_vis = z_cum_max
+    z_max_vis = z_base_min
+
+    for agua in aguas:
+        z_fn = agua["z_fn"]
+        vx, vy = agua["vetor_queda"]
+        voltada_para_observador = (vx * (-nx) + vy * (-ny)) > 0.25
+
+        for poly_sub in agua["polys_2d"]:
+            coords = list(poly_sub.exterior.coords)
+            pts_uvz = [(proj_fn(c[0], c[1])[0], proj_fn(c[0], c[1])[1], float(z_fn(c[0], c[1]))) for c in coords]
+            vs_sub = [p[1] for p in pts_uvz]
+            if max(vs_sub) < -0.05 or min(vs_sub) > profundidade + 0.05:
+                continue
+
+            pts_uz = [(p[0], p[2]) for p in pts_uvz]
+            for _, _, zv in pts_uvz:
+                z_min_vis = min(z_min_vis, zv)
+                z_max_vis = max(z_max_vis, zv)
+
+            p2d = Polygon(pts_uz).buffer(0)
+            v_medio = sum(vs_sub) / max(1, len(vs_sub))
+            faces_vis.append(
+                {
+                    "v_medio": v_medio,
+                    "pts_uz": pts_uz,
+                    "poly_2d": p2d,
+                    "frontal": voltada_para_observador,
+                    "z_ponta": agua["z_ponta"],
+                }
+            )
+            if not p2d.is_empty and p2d.area >= 0.005:
+                polys_proj_total.append(p2d)
+
+    if not faces_vis:
+        return [], z_base_min, z_base_min
+
+    faces_vis.sort(key=lambda f: f["v_medio"])
+    occ_tel = None
+    passo_telha = 0.28 if "Colonial" in tipo_telha else 0.38
+
+    for f_info in faces_vis:
+        p2d = f_info["poly_2d"]
+        if p2d.is_empty or p2d.area < 0.005:
+            pts_ord = sorted(f_info["pts_uz"], key=lambda p: p[0])
+            pa_l, pb_l = pts_ord[0], pts_ord[-1]
+            if math.hypot(pb_l[0] - pa_l[0], pb_l[1] - pa_l[1]) > 0.03:
+                segs.append({"camada": "telhado", "pts": [pa_l, pb_l]})
+                segs.append({"camada": "telhado", "pts": [(pa_l[0], pa_l[1] + esp_telha), (pb_l[0], pb_l[1] + esp_telha)]})
+                segs.extend(_desenhar_detalhe_telha_trecho(pa_l, pb_l, esp_telha, tipo_telha, modo_corte=False))
+            continue
+
+        vis_f = p2d.difference(occ_tel) if occ_tel is not None else p2d
+        if vis_f.is_empty:
+            continue
+
+        segs.extend(_poligonos_para_segmentos(vis_f, "telhado"))
+
+        if f_info["frontal"]:
+            for p_v in _extrair_poligonos_sh(vis_f):
+                if p_v.area < 0.05:
+                    continue
+                bx0, bz0, bx1, bz1 = p_v.bounds
+                if (bx1 - bx0) < 0.25 or (bz1 - bz0) < 0.08:
+                    continue
+                n_lin = max(2, min(60, int((bx1 - bx0) / passo_telha)))
+                for k in range(1, n_lin):
+                    uk = bx0 + (bx1 - bx0) * (k / n_lin)
+                    inter_l = p_v.intersection(LineString([(uk, bz0 - 0.1), (uk, bz1 + 0.1)]))
+                    for ls in _extrair_linhas_sh(inter_l):
+                        if ls.length >= 0.05:
+                            segs.append({"camada": "telhado", "pts": list(ls.coords)})
+
+        occ_tel = p2d if occ_tel is None else unary_union([occ_tel, p2d])
+
+    if polys_proj_total:
+        uniao_t = unary_union(polys_proj_total).buffer(0)
+        for p_u in _extrair_poligonos_sh(uniao_t):
+            coords_u = list(p_u.exterior.coords)
+            for i in range(len(coords_u) - 1):
+                pa, pb = coords_u[i], coords_u[i + 1]
+                if abs(pb[0] - pa[0]) < 0.02:
+                    continue
+                um, zm = 0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])
+                if not p_u.contains(Point(um, zm + 0.03)):
+                    p_esq, p_dir = (pa, pb) if pa[0] <= pb[0] else (pb, pa)
+                    segs.append({"camada": "telhado", "pts": [(p_esq[0], p_esq[1] + esp_telha), (p_dir[0], p_dir[1] + esp_telha)]})
+                    if abs(p_dir[1] - p_esq[1]) > 0.03:
+                        segs.extend(_desenhar_detalhe_telha_trecho(p_esq, p_dir, esp_telha, tipo_telha, modo_corte=False))
+
+        bx0_t, bz0_t, bx1_t, _ = uniao_t.bounds
+        z_ref_base = min(z_base_min, bz0_t)
+        segs.append({"camada": "telhado", "pts": [(bx0_t, z_ref_base), (bx1_t, z_ref_base)]})
+
+    return segs, round(min(z_base_min, z_min_vis), 4), round(max(z_cum_max, z_max_vis) + esp_telha, 4)
+
+
+def _coletar_telhados_ativos(dados: dict, cfg_global: dict, telhado_info) -> list[dict]:
+    """Unifica múltiplos telhados (dados['telhados']) com compatibilidade ao telhado único legado."""
+    z_topo_laje = float(cfg_global.get("nivel_laje_sup", 2.90)) + float(cfg_global.get("espessura_laje_sup", 0.12))
+
+    def _esta_ativo(t: dict) -> bool:
+        ativo_ok = bool(t.get("ativo", t.get("ativa", True)))
+        num_s = str(t.get("num_aguas", t.get("tipo_geometria", "2 Águas")))
+        return ativo_ok and ("Sem" not in num_s)
+
+    lista_dados = [normalizar_telhado_dict(dict(t), z_topo_laje=z_topo_laje, idx=i) for i, t in enumerate(dados.get("telhados", []), start=1) if _esta_ativo(t)]
+    if lista_dados:
+        return lista_dados
+
+    if isinstance(telhado_info, list):
+        return [normalizar_telhado_dict(dict(t), z_topo_laje=z_topo_laje, idx=i) for i, t in enumerate(telhado_info, start=1) if _esta_ativo(t)]
+
+    if isinstance(telhado_info, dict) and telhado_info.get("telhados"):
+        return [normalizar_telhado_dict(dict(t), z_topo_laje=z_topo_laje, idx=i) for i, t in enumerate(telhado_info["telhados"], start=1) if _esta_ativo(t)]
+
+    if dados.get("telhados"):
+        return []
+    tcfg = cfg_global.get("telhado", {})
+    if tcfg.get("tipo_geometria", "Sem Telhado") == "Sem Telhado":
+        return []
+    b = dados.get("bounds_gerais", [0.0, 0.0, 8.0, 6.0])
+    tg = str(tcfg.get("tipo_geometria", "2 Águas (Cumeeira X)"))
+    if "1" in tg:
+        na, dq = "1 Água", tcfg.get("direcao_queda", "Sul (-Y)")
+    elif "4" in tg:
+        na, dq = "4 Águas", "4 Lados (Perimetral)"
+    elif "Cumeeira Y" in tg:
+        na, dq = "2 Águas", "Leste / Oeste (Cumeeira Y)"
+    else:
+        na, dq = "2 Águas", "Norte / Sul (Cumeeira X)"
+
+    return [
+        normalizar_telhado_dict(
+            {
+                "id": "TEL_01",
+                "ativo": True,
+                "nome": "Telhado Geral",
+                "bounds": b,
+                "poligono": [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3]), (b[0], b[1])],
+                "tipo_telha": tcfg.get("tipo_telha", "Telha Colonial"),
+                "num_aguas": na,
+                "direcao_queda": dq,
+                "modo_altura": tcfg.get("modo_altura", "Por Inclinação (%)"),
+                "inclinacao_pct": float(tcfg.get("inclinacao_pct", 30.0)),
+                "altura_cumeeira": float(tcfg.get("altura_cumeeira", 1.20)),
+                "beiral": float(tcfg.get("beiral", 0.60)),
+                "z_base": z_topo_laje,
+            },
+            z_topo_laje=z_topo_laje,
+            idx=1,
+        )
     ]
 
 
@@ -569,7 +917,8 @@ def gerar_vista_ou_corte(
 
     tx, ty = dx / L_plano, dy / L_plano
     nx, ny = plano["nx"], plano["ny"]
-    if (tx * ny - ty * nx) > 0:
+    # Orientação não-espelhada do observador (mão direita = +u): tx*ny - ty*nx deve ser > 0.
+    if (tx * ny - ty * nx) < 0:
         x1, y1, x2, y2 = x2, y2, x1, y1
         tx, ty = -tx, -ty
 
@@ -1081,10 +1430,10 @@ def gerar_planos_ambientes_lote(
         if not sequencial_global:
             contador = num_inicial
         definicoes = [
-            (cx, miny, cx, maxy, 1.0, 0.0, (maxx - cx) + 0.35, "E"),   # VISTA 1 -> Direita
-            (minx, cy, maxx, cy, 0.0, -1.0, (cy - miny) + 0.35, "S"),  # VISTA 2 -> Baixo
-            (cx, maxy, cx, miny, -1.0, 0.0, (cx - minx) + 0.35, "W"),  # VISTA 3 -> Esquerda
-            (maxx, cy, minx, cy, 0.0, 1.0, (maxy - cy) + 0.35, "N"),   # VISTA 4 -> Cima
+            (cx, maxy, cx, miny, 1.0, 0.0, (maxx - cx) + 0.35, "E"),   # VISTA 1 -> Direita (Leste: esq=Norte, dir=Sul)
+            (maxx, cy, minx, cy, 0.0, -1.0, (cy - miny) + 0.35, "S"),  # VISTA 2 -> Baixo (Sul: esq=Leste, dir=Oeste)
+            (cx, miny, cx, maxy, -1.0, 0.0, (cx - minx) + 0.35, "W"),  # VISTA 3 -> Esquerda (Oeste: esq=Sul, dir=Norte)
+            (minx, cy, maxx, cy, 0.0, 1.0, (maxy - cy) + 0.35, "N"),   # VISTA 4 -> Cima (Norte: esq=Oeste, dir=Leste)
         ]
         for x1, y1, x2, y2, nx, ny, prof, cod_dir in definicoes:
             planos.append(
@@ -1249,15 +1598,15 @@ def criar_figura_planta_2d_plotly(
     return fig
 
 
-def criar_figura_telhados_2d_plotly(dados: dict, cfg_global: dict) -> go.Figure:
+def criar_figura_telhados_2d_plotly(dados: dict, cfg_global: dict | None = None) -> go.Figure:
     """
-    Mapa 2D em planta dos telhados detectados (polilinhas fechadas), exibindo cumeeira,
-    espigões e setas indicando a direção exata das quedas d'água de cada telhado.
+    Mapa 2D em planta dos telhados exibindo a posição exata da cumeeira (X, Y),
+    divisões reais das águas (espigões) e setas com a % de inclinação e cota Z de cada ponta.
     """
     fig = go.Figure()
-    z_topo_laje = float(cfg_global.get("nivel_laje_sup", 2.90)) + float(cfg_global.get("espessura_laje_sup", 0.12))
+    cfg_uso = cfg_global or {}
+    z_topo_laje = float(cfg_uso.get("nivel_laje_sup", 2.90)) + float(cfg_uso.get("espessura_laje_sup", 0.12))
 
-    # Paredes de referência ao fundo
     wx, wy = [], []
     for w in dados.get("paredes", []):
         wx.extend([w["x1"], w["x2"], None])
@@ -1266,133 +1615,139 @@ def criar_figura_telhados_2d_plotly(dados: dict, cfg_global: dict) -> go.Figure:
         fig.add_trace(
             go.Scatter(
                 x=wx, y=wy, mode="lines",
-                line=dict(color="rgba(226, 232, 240, 0.35)", width=1.4),
+                line=dict(color="rgba(226, 232, 240, 0.38)", width=1.4),
                 name="Paredes", hoverinfo="skip",
             )
         )
 
     cores_telha = {
-        "Telha Colonial": ("rgba(217, 119, 6, 0.28)", "#f59e0b"),
-        "Telha Metálica Trapezoidal": ("rgba(56, 189, 248, 0.24)", "#38bdf8"),
-        "Telha Sanduíche": ("rgba(167, 139, 250, 0.26)", "#a78bfa"),
+        "Telha Colonial": ("rgba(217, 119, 6, 0.25)", "#f59e0b"),
+        "Telha Metálica Trapezoidal": ("rgba(56, 189, 248, 0.22)", "#38bdf8"),
+        "Telha Sanduíche": ("rgba(167, 139, 250, 0.24)", "#a78bfa"),
     }
 
     annotations = []
     cx_tx, cy_tx, txt_lbl = [], [], []
+    cum_pts_x, cum_pts_y, cum_pts_txt = [], [], []
 
     for tel in dados.get("telhados", []):
-        if not tel.get("ativa", True):
-            continue
-        poly = tel.get("poligono") or []
-        if len(poly) < 3:
-            b = tel.get("bounds", [0, 0, 4, 4])
-            poly = [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3]), (b[0], b[1])]
+        ativo = bool(tel.get("ativo", tel.get("ativa", True)))
+        analise = calcular_analise_telhado(tel, z_topo_laje=z_topo_laje)
+        t_norm = analise["tel"]
+        poly_ef = analise["poly_ef"]
+        coords_ext = list(poly_ef.exterior.coords)
+        px = [c[0] for c in coords_ext]
+        py = [c[1] for c in coords_ext]
 
-        met = calcular_metricas_telhado(tel, z_topo_laje)
-        x0, y0, x1, y1 = met["bounds_exp"]
-        xm, ym = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
-        lx, ly = met["lx"], met["ly"]
-        fill_c, borda_c = cores_telha.get(tel.get("tipo_telha", ""), ("rgba(244, 114, 182, 0.24)", "#f472b6"))
+        fill_c, borda_c = (
+            cores_telha.get(t_norm.get("tipo_telha", ""), ("rgba(244, 114, 182, 0.24)", "#f472b6"))
+            if ativo
+            else ("rgba(100,116,139,0.10)", "#64748b")
+        )
 
-        px = [p[0] for p in poly]
-        py = [p[1] for p in poly]
-        if px[0] != px[-1] or py[0] != py[-1]:
-            px.append(px[0])
-            py.append(py[0])
+        detalhes_hover = "<br>".join(
+            f"• {a['lado']}: i={a['inclinacao_pct']:.2f}% | Ponta Z={a['z_ponta']:.4f}m | Lh={a['projecao_horiz_m']:.4f}m | Lreal={a['comprimento_real_m']:.4f}m"
+            for a in analise["aguas"]
+        )
+        hover_tel = (
+            f"<b>{t_norm['id']} — {t_norm['nome']}</b><br>"
+            f"{t_norm['num_aguas']} | {t_norm['tipo_telha']}<br>"
+            f"Base Z: +{analise['z_base']:.4f}m | Cumeeira Z: +{analise['z_cumeeira']:.4f}m (h={analise['h_cumeeira']:.4f}m)<br>"
+            f"Cumeeira (X, Y): ({analise['rx']:.4f}, {analise['ry']:.4f})<br>"
+            f"{detalhes_hover}"
+        )
 
         fig.add_trace(
             go.Scatter(
                 x=px, y=py, mode="lines", fill="toself",
-                fillcolor=fill_c, line=dict(color=borda_c, width=2.4),
-                name=f"{tel['id']} - {tel.get('nome', 'Telhado')}",
-                hoverinfo="name",
+                fillcolor=fill_c,
+                line=dict(color=borda_c, width=2.4 if ativo else 1.2, dash="solid" if ativo else "dot"),
+                name=f"{t_norm['id']} - {t_norm['nome']}",
+                hovertext=hover_tel,
+                hoverinfo="text",
             )
         )
 
-        # Cumeeira / Espigões e Setas de queda d'água
-        num_norm = met["num_aguas_norm"]
-        direcao = met["direcao_norm"]
-        rx_l, ry_l = [], []
-        setas = []  # lista de ((ax, ay), (bx, by)) -> seta aponta de a para b (sentido da queda)
+        if not ativo or not analise["aguas"]:
+            continue
 
-        if num_norm == "1 Água":
-            if "Norte" in direcao or "+Y" in direcao:
-                setas.append(((xm, y0 + 0.25 * ly), (xm, y0 + 0.78 * ly)))
-            elif "Leste" in direcao or "+X" in direcao:
-                setas.append(((x0 + 0.25 * lx, ym), (x0 + 0.78 * lx, ym)))
-            elif "Oeste" in direcao or "-X" in direcao:
-                setas.append(((x0 + 0.75 * lx, ym), (x0 + 0.22 * lx, ym)))
-            else:  # Sul (-Y)
-                setas.append(((xm, y0 + 0.75 * ly), (xm, y0 + 0.22 * ly)))
+        div_x, div_y = [], []
+        for ag in analise["aguas"]:
+            for p_sub in ag["polys_2d"]:
+                cs = list(p_sub.exterior.coords)
+                div_x.extend([c[0] for c in cs] + [None])
+                div_y.extend([c[1] for c in cs] + [None])
 
-        elif num_norm == "2 Águas":
-            if any(k in direcao for k in ("Leste", "Oeste", "Cumeeira Y", "Eixo Y")):
-                rx_l = [xm, xm]
-                ry_l = [y0, y1]
-                setas.append(((xm - 0.10 * lx, ym), (x0 + 0.15 * lx, ym)))
-                setas.append(((xm + 0.10 * lx, ym), (x1 - 0.15 * lx, ym)))
-            else:
-                rx_l = [x0, x1]
-                ry_l = [ym, ym]
-                setas.append(((xm, ym + 0.10 * ly), (xm, y1 - 0.15 * ly)))
-                setas.append(((xm, ym - 0.10 * ly), (xm, y0 + 0.15 * ly)))
+                pt_r = p_sub.representative_point()
+                bx0, by0, bx1, by1 = p_sub.bounds
+                span_local = min(max(0.25, bx1 - bx0), max(0.25, by1 - by0))
+                comp_seta = min(0.85, max(0.22, 0.35 * span_local))
+                vx, vy = ag["vetor_queda"]
+                ax = pt_r.x - vx * (0.45 * comp_seta)
+                ay = pt_r.y - vy * (0.45 * comp_seta)
+                bx = pt_r.x + vx * (0.55 * comp_seta)
+                by = pt_r.y + vy * (0.55 * comp_seta)
 
-        elif num_norm == "4 Águas":
-            if lx >= ly:
-                d = ly / 2.0
-                rx0, rx1 = x0 + d, x1 - d
-                rx_l = [x0, rx0, rx1, x1, None, x0, rx0, None, x1, rx1]
-                ry_l = [y0, ym, ym, y0, None, y1, ym, None, y1, ym]
-            else:
-                d = lx / 2.0
-                ry0, ry1 = y0 + d, y1 - d
-                rx_l = [x0, xm, xm, x0, None, x1, xm, None, x1, xm]
-                ry_l = [y0, ry0, ry1, y0, None, y0, ry0, None, y1, ry1]
-            setas.extend(
-                [
-                    ((xm, ym + 0.08 * ly), (xm, y1 - 0.14 * ly)),
-                    ((xm, ym - 0.08 * ly), (xm, y0 + 0.14 * ly)),
-                    ((xm - 0.08 * lx, ym), (x0 + 0.14 * lx, ym)),
-                    ((xm + 0.08 * lx, ym), (x1 - 0.14 * lx, ym)),
-                ]
-            )
+                annotations.append(
+                    dict(
+                        x=bx, y=by, ax=ax, ay=ay,
+                        xref="x", yref="y", axref="x", ayref="y",
+                        showarrow=True, arrowhead=3, arrowsize=1.15, arrowwidth=2.0,
+                        arrowcolor="#00e676",
+                    )
+                )
+                cx_tx.append(pt_r.x)
+                cy_tx.append(pt_r.y)
+                txt_lbl.append(f"<b>{ag['codigo']}: {ag['inclinacao_pct']:.1f}%</b><br>Z={ag['z_ponta']:.4f}")
 
-        if rx_l:
+        if div_x:
             fig.add_trace(
                 go.Scatter(
-                    x=rx_l, y=ry_l, mode="lines",
-                    line=dict(color="#fde047", width=2.2, dash="dash"),
+                    x=div_x, y=div_y, mode="lines",
+                    line=dict(color="rgba(253, 224, 71, 0.65)", width=1.4, dash="dot"),
                     showlegend=False, hoverinfo="skip",
                 )
             )
 
-        for (ax, ay), (bx, by) in setas:
-            annotations.append(
-                dict(
-                    x=bx, y=by, ax=ax, ay=ay,
-                    xref="x", yref="y", axref="x", ayref="y",
-                    showarrow=True, arrowhead=3, arrowsize=1.2, arrowwidth=2.2,
-                    arrowcolor="#00e676",
+        lc = analise.get("linha_cumeeira", [])
+        if len(lc) >= 2:
+            fig.add_trace(
+                go.Scatter(
+                    x=[lc[0][0], lc[1][0]], y=[lc[0][1], lc[1][1]],
+                    mode="lines",
+                    line=dict(color="#fde047", width=3.0, dash="dash"),
+                    showlegend=False, hoverinfo="skip",
                 )
             )
 
-        cx_tx.append(xm)
-        cy_tx.append(ym)
-        txt_lbl.append(
-            f"<b>{tel['id']}</b> ({num_norm})<br>i={met['inclinacao_efetiva']:.0f}% | h={met['h_cumeeira']:.2f}m"
+        if t_norm["num_aguas"] in ("2 Águas", "4 Águas"):
+            cum_pts_x.append(analise["rx"])
+            cum_pts_y.append(analise["ry"])
+            cum_pts_txt.append(
+                f"<b>Cumeeira {t_norm['id']}</b><br>X={analise['rx']:.4f}m | Y={analise['ry']:.4f}m<br>Z={analise['z_cumeeira']:.4f}m"
+            )
+
+    if cum_pts_x:
+        fig.add_trace(
+            go.Scatter(
+                x=cum_pts_x, y=cum_pts_y, mode="markers",
+                marker=dict(size=9, color="#fde047", symbol="diamond", line=dict(color="#0f172a", width=1.2)),
+                name="Posição da Cumeeira (X, Y)",
+                hovertext=cum_pts_txt, hoverinfo="text",
+            )
         )
 
     if cx_tx:
         fig.add_trace(
             go.Scatter(
                 x=cx_tx, y=cy_tx, mode="text", text=txt_lbl,
-                textfont=dict(color="#ffffff", size=10),
+                textfont=dict(color="#ffffff", size=9.5),
                 showlegend=False, hoverinfo="skip",
             )
         )
 
     fig.update_layout(
-        title=dict(text="<b>Planta de Cobertura — Cumeeiras (amarelo) e Quedas d'Água (setas verdes)</b>", x=0.5, font=dict(size=13)),
+        title=dict(text="<b>Planta de Cobertura — Cumeeira (X, Y) em Amarelo e Inclinações por Água</b>", x=0.5, font=dict(size=13)),
         annotations=annotations,
         plot_bgcolor="#263238",
         paper_bgcolor="#1e272e",
@@ -1400,7 +1755,7 @@ def criar_figura_telhados_2d_plotly(dados: dict, cfg_global: dict) -> go.Figure:
         xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#37474f", title="X (m)"),
         yaxis=dict(gridcolor="#37474f", title="Y (m)"),
         margin=dict(l=10, r=10, t=40, b=10),
-        height=440,
+        height=460,
         legend=dict(orientation="h", yanchor="bottom", y=1.01, x=0),
     )
     return fig
