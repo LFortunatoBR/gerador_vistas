@@ -128,6 +128,7 @@ def _garantir_estrutura_cfg():
         },
     )
     cfg_atual["telhado"].setdefault("direcao_queda", "Norte / Sul (Cumeeira X)")
+    cfg_atual["telhado"].setdefault("cortar_paredes_colunas", True)
     cfg_atual.setdefault(
         "simbolo_vista",
         {
@@ -1335,6 +1336,11 @@ with aba_param:
         "Suporta **4 casas decimais** em alturas e nível base Z, modo **Por Cumeeira e Pontas (Z)** "
         "(com altura da ponta diferente em cada água) e escolha do **eixo X e Y da cumeeira** em 2 ou 4 águas "
         "com cálculo automático de todas as inclinações (%) e dimensões reais."
+    )
+    cfg["telhado"]["cortar_paredes_colunas"] = st.checkbox(
+        "✂️ Cortar automaticamente paredes, vergas/bandeiras e colunas/pilares pelos telhados (evita elementos atravessando a cobertura)",
+        value=bool(cfg["telhado"].get("cortar_paredes_colunas", True)),
+        key="chk_cortar_paredes_telhado",
     )
 
     if dados["telhados"]:
