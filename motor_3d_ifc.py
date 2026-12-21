@@ -7,6 +7,7 @@ from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import split
 
 from motor_dxf import (
+    calcular_analise_telhado,
     calcular_extensao_verga_na_parede,
     dist_2d,
     normalizar_telhado_dict,
@@ -252,13 +253,14 @@ def _levantar_poligono_plano(poly: Polygon, z_func, z0: float) -> tuple[list, li
 def gerar_geometria_um_telhado(telhado_cfg: dict, z_ref_laje_topo: float) -> dict:
     """
     Gera a geometria 3D exata de um único telhado circunscrito ao seu polígono fechado,
-    usando o contrato padronizado (num_aguas, direcao_queda, z_base, beiral, incluir_oitoes).
+    usando calcular_analise_telhado (4 casas decimais, pontas individuais por água e cumeeira X/Y).
     """
-    t = normalizar_telhado_dict(dict(telhado_cfg), z_topo_laje=z_ref_laje_topo)
-    z0 = float(t["z_base"])
+    analise = calcular_analise_telhado(telhado_cfg, z_topo_laje=z_ref_laje_topo)
+    t = analise["tel"]
+    z0 = float(analise["z_base"])
     num_aguas = t["num_aguas"]
 
-    if (not t["ativo"]) or num_aguas == "Sem Telhado":
+    if not analise["aguas"]:
         return {
             "id": t["id"],
             "nome": t["nome"],
@@ -268,68 +270,89 @@ def gerar_geometria_um_telhado(telhado_cfg: dict, z_ref_laje_topo: float) -> dic
             "faces": [],
             "oitoes": [],
             "arestas_contorno": [],
-            "z_base": z0,
-            "z_cumeeira": z0,
+            "aguas_detalhes": [],
+            "linha_cumeeira": [],
+            "cumeeira_x": analise["rx"],
+            "cumeeira_y": analise["ry"],
+            "z_base": round(z0, 4),
+            "z_base_min": round(z0, 4),
+            "z_cumeeira": round(z0, 4),
             "h_cumeeira": 0.0,
             "inclinacao_efetiva_pct": 0.0,
+            "inclinacao_resumo_txt": "0.0%",
         }
 
-    poly_base = Polygon(t["poligono"]).buffer(0)
-    if poly_base.is_empty:
-        return {
-            "id": t["id"],
-            "nome": t["nome"],
-            "tipo_telha": t["tipo_telha"],
-            "num_aguas": num_aguas,
-            "direcao_queda": t["direcao_queda"],
-            "faces": [],
-            "oitoes": [],
-            "arestas_contorno": [],
-            "z_base": z0,
-            "z_cumeeira": z0,
-            "h_cumeeira": 0.0,
-            "inclinacao_efetiva_pct": 0.0,
-        }
-
-    beiral = float(t["beiral"])
-    if abs(beiral) > 1e-4:
-        poly_ef = poly_base.buffer(beiral, join_style=2, mitre_limit=2.0)
-        if poly_ef.is_empty:
-            poly_ef = poly_base
-        elif poly_ef.geom_type != "Polygon":
-            subs = list(_iterar_poligonos_sh(poly_ef))
-            poly_ef = max(subs, key=lambda g: g.area) if subs else poly_base
-    else:
-        poly_ef = poly_base
-
-    minx, miny, maxx, maxy = poly_ef.bounds
-    lx = max(0.10, maxx - minx)
-    ly = max(0.10, maxy - miny)
-    xm, ym = 0.5 * (minx + maxx), 0.5 * (miny + maxy)
-
-    dir_queda = t["direcao_queda"]
-    tipo_telha = t["tipo_telha"]
-    modo_altura = t["modo_altura"]
-    incl_user = float(t["inclinacao_pct"])
-    h_user = float(t["altura_cumeeira"])
-
-    if num_aguas == "1 Água":
-        vao = ly if dir_queda in ("Sul (-Y)", "Norte (+Y)") else lx
-    elif num_aguas == "2 Águas":
-        vao = (ly / 2.0) if "X" in dir_queda else (lx / 2.0)
-    else:
-        vao = min(lx, ly) / 2.0
-
-    if modo_altura == "Por Inclinação (%)":
-        h_cum = vao * (incl_user / 100.0)
-        incl_ef = incl_user
-    else:
-        h_cum = h_user
-        incl_ef = (h_cum / max(vao, 0.05)) * 100.0
+    poly_ef = analise["poly_ef"]
+    minx, miny, maxx, maxy = analise["bounds_ef"]
+    z_oitao_ref = float(analise["z_base_min"])
 
     faces_total = []
     oitoes_total = []
     arestas_total = []
+    aguas_detalhes = []
+
+    for agua in analise["aguas"]:
+        z_fn = agua["z_fn"]
+        faces_agua = []
+        for sub in agua["polys_2d"]:
+            if sub.area < 0.01:
+                continue
+            f_sub, o_sub, a_sub = _levantar_poligono_plano(sub, z_fn, z_oitao_ref)
+            faces_total.extend(f_sub)
+            faces_agua.extend(f_sub)
+            oitoes_total.extend(o_sub)
+            arestas_total.extend(a_sub)
+
+        aguas_detalhes.append(
+            {
+                "codigo": agua["codigo"],
+                "lado": agua["lado"],
+                "z_cumeeira": agua["z_cumeeira"],
+                "z_ponta": agua["z_ponta"],
+                "desnivel_m": agua["desnivel_m"],
+                "projecao_horiz_m": agua["projecao_horiz_m"],
+                "comprimento_real_m": agua["comprimento_real_m"],
+                "inclinacao_pct": agua["inclinacao_pct"],
+                "angulo_graus": agua["angulo_graus"],
+                "area_proj_m2": agua["area_proj_m2"],
+                "area_real_m2": agua["area_real_m2"],
+                "faces": faces_agua,
+            }
+        )
+
+    oitoes_externos = []
+    if t.get("incluir_oitoes", True):
+        borda_ext = poly_ef.boundary
+        for f_o in oitoes_total:
+            xm_o = sum(p[0] for p in f_o) / len(f_o)
+            ym_o = sum(p[1] for p in f_o) / len(f_o)
+            if borda_ext.distance(Point(xm_o, ym_o)) <= 0.04:
+                oitoes_externos.append(f_o)
+
+    z_max_real = max([p[2] for f in faces_total for p in f] + [z0])
+    z_min_real = min([p[2] for f in faces_total for p in f] + [z0])
+    return {
+        "id": t["id"],
+        "nome": t["nome"],
+        "tipo_telha": t["tipo_telha"],
+        "num_aguas": num_aguas,
+        "direcao_queda": t["direcao_queda"],
+        "z_base": round(z0, 4),
+        "z_base_min": round(z_min_real, 4),
+        "z_cumeeira": round(z_max_real, 4),
+        "h_cumeeira": round(max(0.0, z_max_real - z0), 4),
+        "inclinacao_efetiva_pct": analise["inclinacao_efetiva_pct"],
+        "inclinacao_resumo_txt": analise["inclinacao_resumo_txt"],
+        "cumeeira_x": analise["rx"],
+        "cumeeira_y": analise["ry"],
+        "linha_cumeeira": analise["linha_cumeeira"],
+        "aguas_detalhes": aguas_detalhes,
+        "faces": faces_total,
+        "oitoes": oitoes_externos,
+        "arestas_contorno": arestas_total,
+        "poligono_efetivo": [(round(c[0], 4), round(c[1], 4)) for c in list(poly_ef.exterior.coords)],
+        "bounds_telhado": [round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)],
+    }
 
     def _aplicar_pano(regiao_clip: Polygon, z_fn):
         inter = poly_ef.intersection(regiao_clip)
@@ -476,9 +499,9 @@ def gerar_geometria_telhados(dados: dict, cfg_global: dict, z_base_padrao: float
         "lista": resultados,
         "faces": todas_faces,
         "oitoes": todos_oitoes,
-        "z_base": min(r["z_base"] for r in resultados),
-        "z_cumeeira": max(r["z_cumeeira"] for r in resultados),
-        "h_cumeeira": round(max(r["h_cumeeira"] for r in resultados), 3),
+        "z_base": round(min(r.get("z_base_min", r["z_base"]) for r in resultados), 4),
+        "z_cumeeira": round(max(r["z_cumeeira"] for r in resultados), 4),
+        "h_cumeeira": round(max(r["h_cumeeira"] for r in resultados), 4),
         "tipo_telha": resultados[0]["tipo_telha"],
         "tipo_geometria": resultados[0]["num_aguas"],
     }
@@ -873,12 +896,18 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
                     ti.append(off); tj.append(off + 2); tk.append(off + 3)
                 off += len(f)
 
-            rot_t = f"Telhado: {t_res['id']} ({t_res['num_aguas']} • {t_res['inclinacao_efetiva_pct']:.0f}%)"
+            resumo_incl_3d = t_res.get("inclinacao_resumo_txt", f"{t_res['inclinacao_efetiva_pct']:.1f}%")
+            linhas_ag_3d = "<br>".join(
+                f"• {ag['lado']}: i={ag['inclinacao_pct']:.2f}% | Ponta Z={ag['z_ponta']:.4f}m | L_real={ag['comprimento_real_m']:.4f}m"
+                for ag in t_res.get("aguas_detalhes", [])
+            )
+            rot_t = f"Telhado: {t_res['id']} ({t_res['num_aguas']} • {resumo_incl_3d})"
             hover_t = (
                 f"<b>{t_res['id']} — {t_res['nome']}</b><br>"
-                f"{tipo_telha} | {t_res['num_aguas']}<br>"
-                f"Queda: {t_res['direcao_queda']}<br>"
-                f"Base: +{t_res['z_base']:.2f}m | Cumeeira: +{t_res['z_cumeeira']:.2f}m (h={t_res['h_cumeeira']:.2f}m, {t_res['inclinacao_efetiva_pct']:.1f}%)"
+                f"{tipo_telha} | {t_res['num_aguas']} | Queda: {t_res['direcao_queda']}<br>"
+                f"Base Z: +{t_res['z_base']:.4f}m | Cumeeira Z: +{t_res['z_cumeeira']:.4f}m (h={t_res['h_cumeeira']:.4f}m)<br>"
+                f"Cumeeira (X, Y): ({t_res.get('cumeeira_x', 0.0):.4f}, {t_res.get('cumeeira_y', 0.0):.4f})<br>"
+                f"{linhas_ag_3d}"
             )
             if tx:
                 fig.add_trace(
