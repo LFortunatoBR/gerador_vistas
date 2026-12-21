@@ -57,10 +57,11 @@ if "cfg_global" not in st.session_state:
 
 def _garantir_estrutura_cfg():
     cfg_atual = st.session_state.cfg_global
-    cfg_atual.setdefault("nivel_piso_base", 0.00)
-    cfg_atual.setdefault("espessura_laje_piso", 0.12)
-    cfg_atual.setdefault("nivel_laje_sup", 2.90)
-    cfg_atual.setdefault("espessura_laje_sup", 0.12)
+    cfg_atual.setdefault("nivel_piso_base", 0.0000)
+    cfg_atual.setdefault("espessura_laje_piso", 0.1200)
+    cfg_atual.setdefault("nivel_laje_sup", 2.9000)
+    cfg_atual.setdefault("espessura_laje_sup", 0.1200)
+    cfg_atual.setdefault("cortar_paredes_no_telhado", True)
     cfg_atual.setdefault(
         "entrada_dxf",
         {
@@ -88,10 +89,10 @@ def _garantir_estrutura_cfg():
         {
             "tipo_geometria": "2 Águas (Cumeeira X)",
             "tipo_telha": "Telha Colonial",
-            "modo_altura": "Por Inclinação (%)",
+            "modo_altura": "Por Cotas (Ponta Z e Cumeeira Z)",
             "inclinacao_pct": 32.0,
-            "altura_cumeeira": 1.30,
-            "beiral": 0.00,
+            "altura_cumeeira": 1.3000,
+            "beiral": 0.0000,
             "direcao_queda": "Norte / Sul (Cumeeira X)",
         },
     )
@@ -116,7 +117,7 @@ _garantir_estrutura_cfg()
 
 
 def _z_topo_laje_cfg(cfg_atual: dict) -> float:
-    return round(float(cfg_atual.get("nivel_laje_sup", 2.90)) + float(cfg_atual.get("espessura_laje_sup", 0.12)), 3)
+    return round(float(cfg_atual.get("nivel_laje_sup", 2.90)) + float(cfg_atual.get("espessura_laje_sup", 0.12)), 4)
 
 
 def _limpar_cache_lotes():
@@ -954,15 +955,21 @@ with aba_esq:
 
 
 # ==============================================================================
-# ABA 3: AMBIENTES, MULTI-TELHADOS (POR POLILINHAS), ELÉTRICA E VIGAS
+# ABA 3: AMBIENTES, MULTI-TELHADOS (4 CASAS + COTAS + CUMEEIRA X/Y), ELÉTRICA E VIGAS
 # ==============================================================================
 with aba_param:
-    st.subheader("1. Lajes e Níveis Estruturais")
+    st.subheader("1. Lajes, Níveis Estruturais e Limite das Paredes")
     c1, c2, c3, c4 = st.columns(4)
-    cfg["nivel_piso_base"] = c1.number_input("Nível Piso Base (m)", -5.0, 20.0, float(cfg["nivel_piso_base"]), 0.05)
-    cfg["espessura_laje_piso"] = c2.number_input("Espessura Laje Piso (m)", 0.05, 0.50, float(cfg["espessura_laje_piso"]), 0.01)
-    cfg["nivel_laje_sup"] = c3.number_input("Nível Fundo Laje Superior (m)", 2.0, 10.0, float(cfg["nivel_laje_sup"]), 0.05)
-    cfg["espessura_laje_sup"] = c4.number_input("Espessura Laje Superior (m)", 0.05, 0.50, float(cfg["espessura_laje_sup"]), 0.01)
+    cfg["nivel_piso_base"] = c1.number_input("Nível Piso Base (m)", -5.0, 20.0, float(cfg["nivel_piso_base"]), 0.0001, format="%.4f")
+    cfg["espessura_laje_piso"] = c2.number_input("Espessura Laje Piso (m)", 0.05, 0.50, float(cfg["espessura_laje_piso"]), 0.005, format="%.4f")
+    cfg["nivel_laje_sup"] = c3.number_input("Nível Fundo Laje Superior (m)", 2.0, 10.0, float(cfg["nivel_laje_sup"]), 0.0001, format="%.4f")
+    cfg["espessura_laje_sup"] = c4.number_input("Espessura Laje Superior (m)", 0.05, 0.50, float(cfg["espessura_laje_sup"]), 0.005, format="%.4f")
+
+    cfg["cortar_paredes_no_telhado"] = st.toggle(
+        "✂️ Cortar / Estender Paredes e Pilares automaticamente até a altura exata do Telhado (fecha ambientes sem espaços abertos)",
+        value=bool(cfg.get("cortar_paredes_no_telhado", True)),
+        help="Quando ativo, o plano inclinado de cada telhado define exatamente o limite superior de todas as paredes, bandeiras de esquadrias e pilares sob ele.",
+    )
 
     z_topo_laje_atual = _z_topo_laje_cfg(cfg)
 
@@ -1184,13 +1191,13 @@ with aba_param:
             st.plotly_chart(fig_amb, use_container_width=True)
 
     # ==========================================================================
-    # SEÇÃO 3: SISTEMA MULTI-TELHADOS (CIRCUNSCRITOS ÀS POLILINHAS FECHADAS)
+    # SEÇÃO 3: SISTEMA MULTI-TELHADOS (4 CASAS DECIMAIS + COTAS + CUMEEIRA X/Y)
     # ==========================================================================
     st.divider()
-    st.subheader("3. Telhados (Circunscritos às Polilinhas Fechadas da Layer Escolhida)")
+    st.subheader("3. Telhados (4 Casas Decimais • Cotas Ponta/Cumeeira • Eixo X/Y da Cumeeira)")
     st.caption(
-        "Cada polilinha fechada encontrada na layer **Telhados / Cobertura** gera um telhado independente, circunscrito aos seus limites internos. "
-        "Defina tipo de telha, quantidade de águas, direção das quedas, inclinação (%) ou altura da cumeeira."
+        "Em **Definir por = `Por Cotas (Ponta Z e Cumeeira Z)`**, basta informar a cota da **Ponta / Base Z (m)** e a **Cota Cumeeira Z (m)** (com 4 casas decimais) — "
+        "sem precisar digitar `%` de inclinação. Em telhados de **2 ou 4 águas**, ajuste **Cumeeira X (m)** e **Cumeeira Y (m)** no projeto para calcular automaticamente os percentuais de inclinação e dimensões reais de cada água."
     )
 
     if dados["telhados"]:
@@ -1205,10 +1212,13 @@ with aba_param:
                     "num_aguas": t["num_aguas"],
                     "direcao_queda": t["direcao_queda"],
                     "modo_altura": t["modo_altura"],
+                    "z_base": float(t["z_base"]),
+                    "z_cumeeira_abs": float(t["z_cumeeira_abs"]),
                     "inclinacao_pct": float(t["inclinacao_pct"]),
                     "altura_cumeeira": float(t["altura_cumeeira"]),
+                    "cumeeira_x": float(t["cumeeira_x"]),
+                    "cumeeira_y": float(t["cumeeira_y"]),
                     "beiral": float(t["beiral"]),
-                    "z_base": float(t["z_base"]),
                     "incluir_oitoes": bool(t.get("incluir_oitoes", True)),
                 }
                 for t in dados["telhados"]
@@ -1224,15 +1234,18 @@ with aba_param:
                 "ativo": st.column_config.CheckboxColumn("Ativo"),
                 "id": st.column_config.TextColumn("ID", disabled=True),
                 "nome": st.column_config.TextColumn("Nome do Telhado"),
-                "area": st.column_config.NumberColumn("Área (m²)", disabled=True, format="%.2f"),
+                "area": st.column_config.NumberColumn("Área Proj. (m²)", disabled=True, format="%.2f"),
                 "tipo_telha": st.column_config.SelectboxColumn("Tipo de Telha", options=mdxf.OPCOES_TIPO_TELHA),
                 "num_aguas": st.column_config.SelectboxColumn("Águas", options=mdxf.OPCOES_QTD_AGUAS),
                 "direcao_queda": st.column_config.SelectboxColumn("Direção das Quedas", options=mdxf.OPCOES_DIRECAO_QUEDA),
                 "modo_altura": st.column_config.SelectboxColumn("Definir por", options=mdxf.OPCOES_MODO_ALTURA_TEL),
-                "inclinacao_pct": st.column_config.NumberColumn("Inclinação (%)", min_value=1.0, max_value=85.0, step=1.0, format="%.1f"),
-                "altura_cumeeira": st.column_config.NumberColumn("Alt. Cumeeira (m)", min_value=0.05, max_value=8.00, step=0.10, format="%.2f"),
-                "beiral": st.column_config.NumberColumn("Beiral (m)", min_value=-0.50, max_value=2.50, step=0.05, format="%.2f"),
-                "z_base": st.column_config.NumberColumn("Nível Base Z (m)", min_value=0.0, max_value=20.0, step=0.05, format="%.2f"),
+                "z_base": st.column_config.NumberColumn("Ponta / Base Z (m)", min_value=-5.0, max_value=30.0, step=0.0001, format="%.4f"),
+                "z_cumeeira_abs": st.column_config.NumberColumn("Cota Cumeeira Z (m)", min_value=-5.0, max_value=40.0, step=0.0001, format="%.4f"),
+                "inclinacao_pct": st.column_config.NumberColumn("Inclinação (%)", min_value=0.0, max_value=200.0, step=0.5, format="%.2f"),
+                "altura_cumeeira": st.column_config.NumberColumn("Desnível h (m)", min_value=0.0, max_value=15.0, step=0.0001, format="%.4f"),
+                "cumeeira_x": st.column_config.NumberColumn("Cumeeira X (m)", step=0.0001, format="%.4f"),
+                "cumeeira_y": st.column_config.NumberColumn("Cumeeira Y (m)", step=0.0001, format="%.4f"),
+                "beiral": st.column_config.NumberColumn("Beiral (m)", min_value=-0.50, max_value=2.50, step=0.0001, format="%.4f"),
                 "incluir_oitoes": st.column_config.CheckboxColumn("Oitões?"),
             },
         )
@@ -1245,29 +1258,69 @@ with aba_param:
             tel["num_aguas"] = str(row["num_aguas"])
             tel["direcao_queda"] = str(row["direcao_queda"])
             tel["modo_altura"] = str(row["modo_altura"])
+            tel["z_base"] = float(row["z_base"])
+            tel["z_cumeeira_abs"] = float(row["z_cumeeira_abs"])
             tel["inclinacao_pct"] = float(row["inclinacao_pct"])
             tel["altura_cumeeira"] = float(row["altura_cumeeira"])
+            tel["cumeeira_x"] = float(row["cumeeira_x"])
+            tel["cumeeira_y"] = float(row["cumeeira_y"])
             tel["beiral"] = float(row["beiral"])
-            tel["z_base"] = float(row["z_base"])
             tel["incluir_oitoes"] = bool(row["incluir_oitoes"])
             mdxf.normalizar_telhado_dict(tel, z_topo_laje=z_topo_laje_atual, idx=i + 1)
 
-        c_tmap1, c_tmap2 = st.columns([1.4, 1.0])
+        c_tmap1, c_tmap2 = st.columns([1.25, 1.15])
         with c_tmap1:
             st.plotly_chart(mvc.criar_figura_telhados_2d_plotly(dados, cfg), use_container_width=True)
         with c_tmap2:
-            st.markdown("**📐 Resumo Calculado de Cada Telhado:**")
+            st.markdown("**📐 Dimensões Reais e Inclinações Calculadas por Água:**")
+            linhas_dim_aguas = []
             for tel in dados["telhados"]:
                 met = mvc.calcular_metricas_telhado(tel, z_topo_laje_atual)
                 ativo_t = bool(tel["ativo"]) and met["num_aguas_norm"] != "Sem Telhado"
                 status_t = "Ativo" if ativo_t else "Oculto"
                 st.markdown(
-                    f"* **{tel['id']} ({tel['nome']})** — `{status_t}`  \n"
-                    f"  {met['num_aguas_norm']} • {tel['tipo_telha']} • Queda: *{met['direcao_norm']}*  \n"
-                    f"  Base: `+{met['z_base']:.2f}m` | Cumeeira: `+{met['z_cumeeira']:.2f}m` (`h={met['h_cumeeira']:.2f}m`, `{met['inclinacao_efetiva']:.1f}%`)"
+                    f"**{tel['id']} — {tel['nome']}** (`{status_t}` • {met['num_aguas_norm']} • {tel['tipo_telha']})  \n"
+                    f"Ponta Z: `+{met['z_base']:.4f} m` | Cumeeira Z: `+{met['z_cumeeira']:.4f} m` | Desnível h: `{met['h_cumeeira']:.4f} m` | "
+                    f"Eixo Cumeeira: `X={met['cumeeira_x']:.4f} m, Y={met['cumeeira_y']:.4f} m`"
+                )
+                for ad in met.get("aguas_detalhes", []):
+                    linhas_dim_aguas.append(
+                        {
+                            "Telhado": tel["id"],
+                            "Água": ad["agua"],
+                            "Vão Horiz. (m)": ad["vao_m"],
+                            "Comp. Real (m)": ad["comprimento_real_m"],
+                            "Incl. (%)": ad["inclinacao_pct"],
+                            "Ângulo (°)": ad["angulo_graus"],
+                            "Área Real (m²)": ad["area_real_m2"],
+                        }
+                    )
+
+            if linhas_dim_aguas:
+                st.dataframe(
+                    pd.DataFrame(linhas_dim_aguas),
+                    use_container_width=True,
+                    hide_index=True,
+                    column_config={
+                        "Vão Horiz. (m)": st.column_config.NumberColumn(format="%.4f"),
+                        "Comp. Real (m)": st.column_config.NumberColumn(format="%.4f"),
+                        "Incl. (%)": st.column_config.NumberColumn(format="%.2f"),
+                        "Ângulo (°)": st.column_config.NumberColumn(format="%.2f"),
+                        "Área Real (m²)": st.column_config.NumberColumn(format="%.2f"),
+                    },
                 )
 
-            if st.button("🔄 Alinhar Nível Base de Todos os Telhados ao Topo da Laje", use_container_width=True):
+            cb_t1, cb_t2 = st.columns(2)
+            if cb_t1.button("🎯 Centralizar Eixo X/Y das Cumeeiras", use_container_width=True):
+                for i, tel in enumerate(dados["telhados"], start=1):
+                    b = tel["bounds"]
+                    tel["cumeeira_x"] = round(0.5 * (b[0] + b[2]), 4)
+                    tel["cumeeira_y"] = round(0.5 * (b[1] + b[3]), 4)
+                    mdxf.normalizar_telhado_dict(tel, z_topo_laje=z_topo_laje_atual, idx=i)
+                st.session_state.versao_editor_tel += 1
+                _limpar_cache_lotes()
+                st.rerun()
+            if cb_t2.button("🔄 Alinhar Ponta Z ao Topo da Laje", use_container_width=True):
                 for i, tel in enumerate(dados["telhados"], start=1):
                     tel["z_base"] = z_topo_laje_atual
                     mdxf.normalizar_telhado_dict(tel, z_topo_laje=z_topo_laje_atual, idx=i)
@@ -1288,13 +1341,14 @@ with aba_param:
                     idx=1,
                     nome="Telhado Principal",
                     z_base=z_topo_laje_atual,
+                    z_cumeeira_abs=round(z_topo_laje_atual + 1.0000, 4),
                     tipo_telha=cfg["telhado"].get("tipo_telha", "Telha Colonial"),
                     num_aguas="2 Águas",
                     direcao_queda=cfg["telhado"].get("direcao_queda", "Norte / Sul (Cumeeira X)"),
-                    modo_altura=cfg["telhado"].get("modo_altura", "Por Inclinação (%)"),
+                    modo_altura="Por Cotas (Ponta Z e Cumeeira Z)",
                     inclinacao_pct=float(cfg["telhado"].get("inclinacao_pct", 30.0)),
-                    altura_cumeeira=float(cfg["telhado"].get("altura_cumeeira", 1.20)),
-                    beiral=0.00,
+                    altura_cumeeira=float(cfg["telhado"].get("altura_cumeeira", 1.0000)),
+                    beiral=0.0000,
                     incluir_oitoes=True,
                 )
                 dados["telhados"] = [novo_t]
@@ -1321,13 +1375,19 @@ with aba_param:
                     mdxf.OPCOES_DIRECAO_QUEDA,
                     index=mdxf.OPCOES_DIRECAO_QUEDA.index(tcfg["direcao_queda"]) if tcfg.get("direcao_queda") in mdxf.OPCOES_DIRECAO_QUEDA else 4,
                 )
-                tcfg["modo_altura"] = st.radio("Definir Cumeeira por:", mdxf.OPCOES_MODO_ALTURA_TEL, horizontal=True)
+                modo_fb_opts = ["Por Inclinação (%)", "Por Desnível Relativo (h)"]
+                tcfg["modo_altura"] = st.radio(
+                    "Definir Cumeeira por:",
+                    modo_fb_opts,
+                    index=0 if tcfg.get("modo_altura") not in modo_fb_opts else modo_fb_opts.index(tcfg["modo_altura"]),
+                    horizontal=True,
+                )
                 ct1, ct2 = st.columns(2)
                 if tcfg["modo_altura"] == "Por Inclinação (%)":
-                    tcfg["inclinacao_pct"] = ct1.number_input("Inclinação (%)", 1.0, 85.0, float(tcfg["inclinacao_pct"]), 1.0)
+                    tcfg["inclinacao_pct"] = ct1.number_input("Inclinação (%)", 0.0, 200.0, float(tcfg["inclinacao_pct"]), 1.0)
                 else:
-                    tcfg["altura_cumeeira"] = ct1.number_input("Altura da Cumeeira (m)", 0.05, 8.00, float(tcfg["altura_cumeeira"]), 0.10)
-                tcfg["beiral"] = ct2.number_input("Beiral (m)", -0.50, 2.50, float(tcfg["beiral"]), 0.05)
+                    tcfg["altura_cumeeira"] = ct1.number_input("Desnível h (m)", 0.0, 15.0, float(tcfg["altura_cumeeira"]), 0.0001, format="%.4f")
+                tcfg["beiral"] = ct2.number_input("Beiral (m)", -0.50, 2.50, float(tcfg["beiral"]), 0.0001, format="%.4f")
 
     st.divider()
     col_ele, col_vig = st.columns([1.35, 1.0])
@@ -1387,8 +1447,6 @@ with aba_param:
         else:
             st.caption("Nenhuma viga detectada.")
 
-# Mantém dados['telhados'] intacto (incluindo ativo=False) para que os motores não acionem
-# o telhado global de fallback quando o usuário desmarcar todos os telhados detectados.
 dados_ativos = {
     **dados,
     "esquadrias": [e for e in dados.get("esquadrias", []) if e.get("ativa", True)],
@@ -2194,8 +2252,8 @@ with aba_export:
         st.subheader("🧊 Exportar Maquete 3D (Vértices Mínimos)")
         st.markdown(
             """
-            * **DXF 3D (`3DFACE` Quadrilátero):** Faces reais das paredes + fechamentos de peitoril/bandeira + vergas/contravergas (`3D_VERGAS_CONTRAVERGAS`) + telhados circunscritos às polilinhas, pronto para **SketchUp**, **AutoCAD** e **Ingetrazo**.
-            * **IFC4 Nativo:** Paredes, portas, janelas, vergas (`IfcBeam`), pilares, vigas, lajes, forro de gesso (nos ambientes ativos) e telhados (`IFCROOF`) para **Blender (Bonsai)** e plataformas BIM.
+            * **DXF 3D (`3DFACE` Quadrilátero):** Paredes e pilares cortados exatamente pelo telhado + fechamentos de peitoril/bandeira + vergas/contravergas + múltiplos telhados circunscritos às polilinhas, pronto para **SketchUp**, **AutoCAD** e **Ingetrazo**.
+            * **IFC4 Nativo:** Paredes/pilares ajustados ao telhado, esquadrias, vergas (`IfcBeam`), lajes, forro de gesso (nos ambientes ativos) e telhados (`IFCROOF`) para **Blender (Bonsai)** e plataformas BIM.
             """
         )
 
@@ -2213,3 +2271,9 @@ with aba_export:
             mime="application/octet-stream",
             use_container_width=True,
         )
+'''
+
+with open("gerador_vistas.py", "w", encoding="utf-8") as f:
+    f.write(gerador_vistas_code)
+
+print("gerador_vistas.py salvo:", len(gerador_vistas_code), "bytes")
