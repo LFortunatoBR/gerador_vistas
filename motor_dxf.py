@@ -45,8 +45,8 @@ OPCOES_DIRECAO_QUEDA = [
 
 OPCOES_MODO_ALTURA_TEL = [
     "Por Inclinação (%)",
-    "Por Cota Ponta Z e Cota Cumeeira Z",
-    "Por Altura Relativa (h)",
+    "Por Altura Fixa (m)",
+    "Por Cumeeira e Pontas (Z)",
 ]
 
 
@@ -123,8 +123,9 @@ def _normalizar_modo_altura_tel(valor) -> str:
 
 def normalizar_telhado_dict(tel: dict, z_topo_laje: float = 3.02, idx: int = 1) -> dict:
     """
-    Garante o contrato único de chaves para um telhado em todos os 4 módulos com 4 casas decimais,
-    suportando cota absoluta da cumeeira e posição (X, Y) personalizada da cumeeira.
+    Garante o contrato único de chaves para um telhado em todos os 4 módulos (4 casas decimais),
+    incluindo alturas individuais das pontas por água e posição personalizada (X, Y) da cumeeira,
+    migrando automaticamente projetos antigos salvos no Neon ou .bim.json.
     """
     poly = tel.get("poligono") or []
     bounds = tel.get("bounds")
@@ -138,9 +139,10 @@ def normalizar_telhado_dict(tel: dict, z_topo_laje: float = 3.02, idx: int = 1) 
         bx0, by0, bx1, by1 = bounds
         poly = [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1), (bx0, by0)]
 
-    bx0, by0, bx1, by1 = [float(v) for v in bounds]
-    lx = max(0.10, bx1 - bx0)
-    ly = max(0.10, by1 - by0)
+    lx = max(0.10, float(bounds[2]) - float(bounds[0]))
+    ly = max(0.10, float(bounds[3]) - float(bounds[1]))
+    xm_box = 0.5 * (float(bounds[0]) + float(bounds[2]))
+    ym_box = 0.5 * (float(bounds[1]) + float(bounds[3]))
 
     if "ativo" in tel:
         ativo = bool(tel["ativo"])
@@ -178,7 +180,14 @@ def normalizar_telhado_dict(tel: dict, z_topo_laje: float = 3.02, idx: int = 1) 
         else:
             tipo_telha = "Telha Colonial"
 
-    modo_altura = _normalizar_modo_altura_tel(tel.get("modo_altura", "Por Inclinação (%)"))
+    modo_altura = str(tel.get("modo_altura", "Por Inclinação (%)"))
+    if modo_altura not in OPCOES_MODO_ALTURA_TEL:
+        if "Ponta" in modo_altura or "Cumeeira" in modo_altura:
+            modo_altura = "Por Cumeeira e Pontas (Z)"
+        elif "Altura" in modo_altura:
+            modo_altura = "Por Altura Fixa (m)"
+        else:
+            modo_altura = "Por Inclinação (%)"
 
     area_val = float(tel.get("area", 0.0))
     if area_val <= 0.0 and len(poly) >= 3:
@@ -187,35 +196,19 @@ def normalizar_telhado_dict(tel: dict, z_topo_laje: float = 3.02, idx: int = 1) 
         except Exception:
             area_val = lx * ly
 
-    cx = float(tel.get("cx", 0.5 * (bx0 + bx1)))
-    cy = float(tel.get("cy", 0.5 * (by0 + by1)))
+    cx = float(tel.get("cx", xm_box))
+    cy = float(tel.get("cy", ym_box))
+    z_base_r = round(z_base, 4)
 
-    beiral = round(max(-0.50, min(2.50, float(tel.get("beiral", 0.0)))), 4)
-    inclinacao_pct = round(max(0.0, min(150.0, float(tel.get("inclinacao_pct", 30.0)))), 2)
-    altura_cumeeira = round(max(0.0, min(12.0, float(tel.get("altura_cumeeira", 1.20)))), 4)
+    z_ponta_n = float(tel["z_ponta_norte"]) if tel.get("z_ponta_norte") is not None else z_base_r
+    z_ponta_s = float(tel["z_ponta_sul"]) if tel.get("z_ponta_sul") is not None else z_base_r
+    z_ponta_l = float(tel["z_ponta_leste"]) if tel.get("z_ponta_leste") is not None else z_base_r
+    z_ponta_o = float(tel["z_ponta_oeste"]) if tel.get("z_ponta_oeste") is not None else z_base_r
 
-    if tel.get("cota_cumeeira_z") is not None:
-        cota_cumeeira_z = round(float(tel["cota_cumeeira_z"]), 4)
-    else:
-        cota_cumeeira_z = round(z_base + altura_cumeeira, 4)
-
-    xm_def = round(0.5 * (bx0 + bx1), 4)
-    ym_def = round(0.5 * (by0 + by1), 4)
-
-    cum_x_raw = tel.get("cumeeira_x")
-    cum_y_raw = tel.get("cumeeira_y")
-    cumeeira_x = round(float(cum_x_raw), 4) if cum_x_raw is not None else xm_def
-    cumeeira_y = round(float(cum_y_raw), 4) if cum_y_raw is not None else ym_def
-
-    # Mantém a cumeeira dentro da extensão do telhado (+ beiral)
-    minx_lim = bx0 - max(0.0, beiral) + 0.02
-    maxx_lim = bx1 + max(0.0, beiral) - 0.02
-    miny_lim = by0 - max(0.0, beiral) + 0.02
-    maxy_lim = by1 + max(0.0, beiral) - 0.02
-    if maxx_lim > minx_lim:
-        cumeeira_x = round(min(maxx_lim, max(minx_lim, cumeeira_x)), 4)
-    if maxy_lim > miny_lim:
-        cumeeira_y = round(min(maxy_lim, max(miny_lim, cumeeira_y)), 4)
+    cum_x = float(tel["cumeeira_x"]) if tel.get("cumeeira_x") is not None else xm_box
+    cum_y = float(tel["cumeeira_y"]) if tel.get("cumeeira_y") is not None else ym_box
+    usar_cum_xy = bool(tel.get("usar_cumeeira_xy", False))
+    comp_cum = max(0.0, float(tel.get("comp_cumeeira", 0.0)))
 
     tel["id"] = str(tel.get("id") or f"TEL_{idx:02d}")
     tel["ativo"] = ativo
@@ -224,21 +217,422 @@ def normalizar_telhado_dict(tel: dict, z_topo_laje: float = 3.02, idx: int = 1) 
     tel["area"] = round(area_val, 2)
     tel["cx"] = round(cx, 4)
     tel["cy"] = round(cy, 4)
-    tel["bounds"] = [round(bx0, 4), round(by0, 4), round(bx1, 4), round(by1, 4)]
+    tel["bounds"] = [round(float(v), 4) for v in bounds]
     tel["poligono"] = [(round(float(p[0]), 4), round(float(p[1]), 4)) for p in poly]
     tel["tipo_telha"] = tipo_telha
     tel["num_aguas"] = num_aguas
     tel["direcao_queda"] = direcao_queda
     tel["modo_altura"] = modo_altura
-    tel["inclinacao_pct"] = inclinacao_pct
-    tel["altura_cumeeira"] = altura_cumeeira
-    tel["cota_cumeeira_z"] = cota_cumeeira_z
-    tel["beiral"] = beiral
-    tel["z_base"] = round(z_base, 4)
-    tel["cumeeira_x"] = cumeeira_x
-    tel["cumeeira_y"] = cumeeira_y
+    tel["inclinacao_pct"] = round(max(0.0, min(200.0, float(tel.get("inclinacao_pct", 30.0)))), 2)
+    tel["altura_cumeeira"] = round(max(0.0, min(15.0, float(tel.get("altura_cumeeira", 1.20)))), 4)
+    tel["beiral"] = round(max(-0.50, min(2.50, float(tel.get("beiral", 0.00)))), 4)
+    tel["z_base"] = z_base_r
+    tel["z_ponta_norte"] = round(z_ponta_n, 4)
+    tel["z_ponta_sul"] = round(z_ponta_s, 4)
+    tel["z_ponta_leste"] = round(z_ponta_l, 4)
+    tel["z_ponta_oeste"] = round(z_ponta_o, 4)
+    tel["usar_cumeeira_xy"] = usar_cum_xy
+    tel["cumeeira_x"] = round(cum_x, 4)
+    tel["cumeeira_y"] = round(cum_y, 4)
+    tel["comp_cumeeira"] = round(comp_cum, 4)
     tel["incluir_oitoes"] = bool(tel.get("incluir_oitoes", True))
     return tel
+
+
+def _meio_plano_polygon(a: float, b: float, c: float, ref_x: float, ref_y: float, alcance: float) -> Polygon | None:
+    """Retorna um polígono amplo representando o semiplano linear a*x + b*y + c <= 0."""
+    norma = math.hypot(a, b)
+    if norma < 1e-12:
+        if c <= 1e-12:
+            return box(ref_x - alcance, ref_y - alcance, ref_x + alcance, ref_y + alcance)
+        return None
+    ux, uy = a / norma, b / norma
+    d = -c / norma
+    dist_c = ux * ref_x + uy * ref_y - d
+    p0x, p0y = ref_x - dist_c * ux, ref_y - dist_c * uy
+    tx, ty = -uy, ux
+    ax, ay = p0x + alcance * tx, p0y + alcance * ty
+    bx, by = p0x - alcance * tx, p0y - alcance * ty
+    cx_, cy_ = bx - alcance * ux, by - alcance * uy
+    dx_, dy_ = ax - alcance * ux, ay - alcance * uy
+    return Polygon([(ax, ay), (bx, by), (cx_, cy_), (dx_, dy_)])
+
+
+def calcular_analise_telhado(telhado_cfg: dict, z_topo_laje: float = 3.02) -> dict:
+    """
+    Motor analítico único de telhados (usado por 3D, IFC, Cortes, Fachadas e Interface):
+    - Precisão de 4 casas decimais em altura da cumeeira, nível base Z, pontas e cumeeira (X, Y).
+    - Calcula automaticamente inclinação (%), ângulo (°), projeção horizontal, comprimento real inclinado e área real por água.
+    - Interseção plana contínua (envelope inferior em 4 Águas) sem degraus/frestas nos espigões mesmo com pontas em cotas diferentes.
+    """
+    t = normalizar_telhado_dict(dict(telhado_cfg), z_topo_laje=z_topo_laje)
+    z0 = float(t["z_base"])
+    num_aguas = t["num_aguas"]
+    dir_queda = t["direcao_queda"]
+
+    poly_base = Polygon(t["poligono"]).buffer(0)
+    if poly_base.is_empty:
+        bx0, by0, bx1, by1 = t["bounds"]
+        poly_base = box(bx0, by0, bx1, by1)
+
+    beiral = float(t["beiral"])
+    if abs(beiral) > 1e-4:
+        poly_ef = poly_base.buffer(beiral, join_style=2, mitre_limit=2.0)
+        if poly_ef.is_empty:
+            poly_ef = poly_base
+        elif poly_ef.geom_type != "Polygon":
+            subs = list(_iterar_poligonos(poly_ef))
+            poly_ef = max(subs, key=lambda g: g.area) if subs else poly_base
+    else:
+        poly_ef = poly_base
+
+    minx, miny, maxx, maxy = poly_ef.bounds
+    lx = max(0.10, maxx - minx)
+    ly = max(0.10, maxy - miny)
+    xm = 0.5 * (minx + maxx)
+    ym = 0.5 * (miny + maxy)
+
+    marg_x = min(0.05, lx * 0.15)
+    marg_y = min(0.05, ly * 0.15)
+    usar_cum_xy = bool(t.get("usar_cumeeira_xy", False))
+    if usar_cum_xy:
+        rx = min(maxx - marg_x, max(minx + marg_x, float(t["cumeeira_x"])))
+        ry = min(maxy - marg_y, max(miny + marg_y, float(t["cumeeira_y"])))
+    else:
+        rx, ry = xm, ym
+
+    vazio = {
+        "tel": t,
+        "poly_ef": poly_ef,
+        "bounds_ef": [round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)],
+        "lx": round(lx, 4),
+        "ly": round(ly, 4),
+        "rx": round(rx, 4),
+        "ry": round(ry, 4),
+        "rx0": round(rx, 4),
+        "rx1": round(rx, 4),
+        "ry0": round(ry, 4),
+        "ry1": round(ry, 4),
+        "linha_cumeeira": [],
+        "z_base": round(z0, 4),
+        "z_base_min": round(z0, 4),
+        "z_cumeeira": round(z0, 4),
+        "h_cumeeira": 0.0,
+        "inclinacao_efetiva_pct": 0.0,
+        "inclinacao_min_pct": 0.0,
+        "inclinacao_max_pct": 0.0,
+        "inclinacao_resumo_txt": "0.0%",
+        "aguas": [],
+    }
+    if (not t["ativo"]) or num_aguas == "Sem Telhado":
+        return vazio
+
+    modo_altura = t["modo_altura"]
+    incl_user = float(t["inclinacao_pct"])
+    h_user = float(t["altura_cumeeira"])
+    usa_pontas = (modo_altura == "Por Cumeeira e Pontas (Z)")
+
+    z_ponta_map = {
+        "N": float(t["z_ponta_norte"]) if usa_pontas else z0,
+        "S": float(t["z_ponta_sul"]) if usa_pontas else z0,
+        "L": float(t["z_ponta_leste"]) if usa_pontas else z0,
+        "O": float(t["z_ponta_oeste"]) if usa_pontas else z0,
+    }
+
+    rx0, rx1, ry0, ry1 = rx, rx, ry, ry
+    linha_cumeeira = []
+
+    if num_aguas == "1 Água":
+        if dir_queda == "Sul (-Y)":
+            cod_ativo, vao_ref = "S", ly
+            linha_cumeeira = [(minx, maxy), (maxx, maxy)]
+        elif dir_queda == "Norte (+Y)":
+            cod_ativo, vao_ref = "N", ly
+            linha_cumeeira = [(minx, miny), (maxx, miny)]
+        elif dir_queda == "Leste (+X)":
+            cod_ativo, vao_ref = "L", lx
+            linha_cumeeira = [(minx, miny), (minx, maxy)]
+        else:
+            cod_ativo, vao_ref = "O", lx
+            linha_cumeeira = [(maxx, miny), (maxx, maxy)]
+
+        z_cum = (z0 + vao_ref * (incl_user / 100.0)) if modo_altura == "Por Inclinação (%)" else (z0 + h_user)
+        z_p = z_ponta_map[cod_ativo]
+        dz = z_cum - z_p
+        slope_r = dz / max(vao_ref, 1e-4)
+
+        if cod_ativo == "S":
+            z_fn = lambda x, y, _zp=z_p, _sr=slope_r, _my=miny: _zp + _sr * (y - _my)
+            vec_q, lado_lbl = (0.0, -1.0), "Sul (-Y)"
+        elif cod_ativo == "N":
+            z_fn = lambda x, y, _zp=z_p, _sr=slope_r, _my=maxy: _zp + _sr * (_my - y)
+            vec_q, lado_lbl = (0.0, 1.0), "Norte (+Y)"
+        elif cod_ativo == "L":
+            z_fn = lambda x, y, _zp=z_p, _sr=slope_r, _mx=maxx: _zp + _sr * (_mx - x)
+            vec_q, lado_lbl = (1.0, 0.0), "Leste (+X)"
+        else:
+            z_fn = lambda x, y, _zp=z_p, _sr=slope_r, _mx=minx: _zp + _sr * (x - _mx)
+            vec_q, lado_lbl = (-1.0, 0.0), "Oeste (-X)"
+
+        planos_aguas = [
+            {
+                "codigo": cod_ativo,
+                "lado": lado_lbl,
+                "poly_2d": poly_ef,
+                "z_ponta": z_p,
+                "run_h": vao_ref,
+                "z_fn": z_fn,
+                "vetor_queda": vec_q,
+            }
+        ]
+
+    elif num_aguas == "2 Águas":
+        pad = max(lx, ly) + 2.0
+        if "X" in dir_queda:
+            run_s = max(0.05, ry - miny)
+            run_n = max(0.05, maxy - ry)
+            vao_ref = max(run_s, run_n)
+            linha_cumeeira = [(minx, ry), (maxx, ry)]
+            z_cum = (z0 + vao_ref * (incl_user / 100.0)) if modo_altura == "Por Inclinação (%)" else (z0 + h_user)
+
+            zs, zn = z_ponta_map["S"], z_ponta_map["N"]
+            ss = (z_cum - zs) / run_s
+            sn = (z_cum - zn) / run_n
+
+            reg_s = poly_ef.intersection(box(minx - pad, miny - pad, maxx + pad, ry))
+            reg_n = poly_ef.intersection(box(minx - pad, ry, maxx + pad, maxy + pad))
+            planos_aguas = [
+                {
+                    "codigo": "S",
+                    "lado": "Sul (-Y)",
+                    "poly_2d": reg_s,
+                    "z_ponta": zs,
+                    "run_h": run_s,
+                    "z_fn": lambda x, y, _zp=zs, _sr=ss, _my=miny: _zp + _sr * (y - _my),
+                    "vetor_queda": (0.0, -1.0),
+                },
+                {
+                    "codigo": "N",
+                    "lado": "Norte (+Y)",
+                    "poly_2d": reg_n,
+                    "z_ponta": zn,
+                    "run_h": run_n,
+                    "z_fn": lambda x, y, _zp=zn, _sr=sn, _my=maxy: _zp + _sr * (_my - y),
+                    "vetor_queda": (0.0, 1.0),
+                },
+            ]
+        else:
+            run_o = max(0.05, rx - minx)
+            run_l = max(0.05, maxx - rx)
+            vao_ref = max(run_o, run_l)
+            linha_cumeeira = [(rx, miny), (rx, maxy)]
+            z_cum = (z0 + vao_ref * (incl_user / 100.0)) if modo_altura == "Por Inclinação (%)" else (z0 + h_user)
+
+            zo, zl = z_ponta_map["O"], z_ponta_map["L"]
+            so = (z_cum - zo) / run_o
+            sl = (z_cum - zl) / run_l
+
+            reg_o = poly_ef.intersection(box(minx - pad, miny - pad, rx, maxy + pad))
+            reg_l = poly_ef.intersection(box(rx, miny - pad, maxx + pad, maxy + pad))
+            planos_aguas = [
+                {
+                    "codigo": "O",
+                    "lado": "Oeste (-X)",
+                    "poly_2d": reg_o,
+                    "z_ponta": zo,
+                    "run_h": run_o,
+                    "z_fn": lambda x, y, _zp=zo, _sr=so, _mx=minx: _zp + _sr * (x - _mx),
+                    "vetor_queda": (-1.0, 0.0),
+                },
+                {
+                    "codigo": "L",
+                    "lado": "Leste (+X)",
+                    "poly_2d": reg_l,
+                    "z_ponta": zl,
+                    "run_h": run_l,
+                    "z_fn": lambda x, y, _zp=zl, _sr=sl, _mx=maxx: _zp + _sr * (_mx - x),
+                    "vetor_queda": (1.0, 0.0),
+                },
+            ]
+
+    else:  # 4 Águas
+        if not usar_cum_xy:
+            if lx >= ly:
+                d_auto = ly / 2.0
+                rx0, rx1 = minx + d_auto, maxx - d_auto
+                ry0, ry1 = ym, ym
+            else:
+                d_auto = lx / 2.0
+                ry0, ry1 = miny + d_auto, maxy - d_auto
+                rx0, rx1 = xm, xm
+        else:
+            comp_c = max(0.0, float(t.get("comp_cumeeira", 0.0)))
+            if comp_c > 1e-4:
+                if lx >= ly:
+                    max_half = max(0.0, min(rx - minx - marg_x, maxx - rx - marg_x))
+                    half = min(comp_c / 2.0, max_half)
+                    rx0, rx1 = rx - half, rx + half
+                    ry0, ry1 = ry, ry
+                else:
+                    max_half = max(0.0, min(ry - miny - marg_y, maxy - ry - marg_y))
+                    half = min(comp_c / 2.0, max_half)
+                    ry0, ry1 = ry - half, ry + half
+                    rx0, rx1 = rx, rx
+            else:
+                rx0, rx1, ry0, ry1 = rx, rx, ry, ry
+
+        linha_cumeeira = [(rx0, ry0), (rx1, ry1)]
+        run_s = max(0.05, ry0 - miny)
+        run_n = max(0.05, maxy - ry1)
+        run_o = max(0.05, rx0 - minx)
+        run_l = max(0.05, maxx - rx1)
+        vao_ref = max(run_s, run_n, run_o, run_l)
+
+        z_cum = (z0 + vao_ref * (incl_user / 100.0)) if modo_altura == "Por Inclinação (%)" else (z0 + h_user)
+
+        zs, zn, zo, zl = z_ponta_map["S"], z_ponta_map["N"], z_ponta_map["O"], z_ponta_map["L"]
+        ss = (z_cum - zs) / run_s
+        sn = (z_cum - zn) / run_n
+        so = (z_cum - zo) / run_o
+        sl = (z_cum - zl) / run_l
+
+        ss_c = ss if ss > 1e-5 else 0.05 / run_s
+        sn_c = sn if sn > 1e-5 else 0.05 / run_n
+        so_c = so if so > 1e-5 else 0.05 / run_o
+        sl_c = sl if sl > 1e-5 else 0.05 / run_l
+
+        coefs = {
+            "S": (0.0, ss_c, z_cum - ss_c * ry0),
+            "N": (0.0, -sn_c, z_cum + sn_c * ry1),
+            "O": (so_c, 0.0, z_cum - so_c * rx0),
+            "L": (-sl_c, 0.0, z_cum + sl_c * rx1),
+        }
+        alcance = max(lx, ly) * 8.0 + 40.0
+
+        def _regiao_envelope(cod_i: str) -> Polygon:
+            reg = poly_ef
+            ai, bi, ci = coefs[cod_i]
+            for cod_j, (aj, bj, cj) in coefs.items():
+                if cod_j == cod_i:
+                    continue
+                hp = _meio_plano_polygon(ai - aj, bi - bj, ci - cj, xm, ym, alcance)
+                if hp is None:
+                    return Polygon()
+                reg = reg.intersection(hp)
+                if reg.is_empty:
+                    break
+            return reg
+
+        planos_aguas = [
+            {
+                "codigo": "S",
+                "lado": "Sul (-Y)",
+                "poly_2d": _regiao_envelope("S"),
+                "z_ponta": zs,
+                "run_h": run_s,
+                "z_fn": lambda x, y, _zc=z_cum, _sr=ss, _r=ry0: _zc - _sr * (_r - y),
+                "vetor_queda": (0.0, -1.0),
+            },
+            {
+                "codigo": "N",
+                "lado": "Norte (+Y)",
+                "poly_2d": _regiao_envelope("N"),
+                "z_ponta": zn,
+                "run_h": run_n,
+                "z_fn": lambda x, y, _zc=z_cum, _sr=sn, _r=ry1: _zc - _sr * (y - _r),
+                "vetor_queda": (0.0, 1.0),
+            },
+            {
+                "codigo": "O",
+                "lado": "Oeste (-X)",
+                "poly_2d": _regiao_envelope("O"),
+                "z_ponta": zo,
+                "run_h": run_o,
+                "z_fn": lambda x, y, _zc=z_cum, _sr=so, _r=rx0: _zc - _sr * (_r - x),
+                "vetor_queda": (-1.0, 0.0),
+            },
+            {
+                "codigo": "L",
+                "lado": "Leste (+X)",
+                "poly_2d": _regiao_envelope("L"),
+                "z_ponta": zl,
+                "run_h": run_l,
+                "z_fn": lambda x, y, _zc=z_cum, _sr=sl, _r=rx1: _zc - _sr * (x - _r),
+                "vetor_queda": (1.0, 0.0),
+            },
+        ]
+
+    aguas_final = []
+    for item in planos_aguas:
+        geom_2d = item["poly_2d"]
+        polys_ok = [g for g in _iterar_poligonos(geom_2d) if g.area >= 0.01]
+        if not polys_ok:
+            continue
+        area_proj = sum(g.area for g in polys_ok)
+        z_p = float(item["z_ponta"])
+        run_h = float(item["run_h"])
+        dz = z_cum - z_p
+        slope_r = dz / max(run_h, 1e-4)
+        incl_pct = slope_r * 100.0
+        ang_deg = math.degrees(math.atan2(dz, max(run_h, 1e-4)))
+        comp_real = math.hypot(run_h, dz)
+        area_real = area_proj * math.sqrt(1.0 + slope_r * slope_r)
+
+        aguas_final.append(
+            {
+                "codigo": item["codigo"],
+                "lado": item["lado"],
+                "z_cumeeira": round(z_cum, 4),
+                "z_ponta": round(z_p, 4),
+                "desnivel_m": round(dz, 4),
+                "projecao_horiz_m": round(run_h, 4),
+                "comprimento_real_m": round(comp_real, 4),
+                "inclinacao_pct": round(incl_pct, 2),
+                "angulo_graus": round(ang_deg, 2),
+                "area_proj_m2": round(area_proj, 4),
+                "area_real_m2": round(area_real, 4),
+                "vetor_queda": item["vetor_queda"],
+                "polys_2d": polys_ok,
+                "z_fn": item["z_fn"],
+            }
+        )
+
+    if not aguas_final:
+        return vazio
+
+    incls = [a["inclinacao_pct"] for a in aguas_final]
+    incl_min = min(incls)
+    incl_max = max(incls)
+    if abs(incl_max - incl_min) < 0.05:
+        resumo_incl = f"{incl_min:.1f}%"
+    else:
+        resumo_incl = " | ".join(f"{a['codigo']}:{a['inclinacao_pct']:.1f}%" for a in aguas_final)
+
+    z_base_min = min([z0] + [a["z_ponta"] for a in aguas_final])
+
+    return {
+        "tel": t,
+        "poly_ef": poly_ef,
+        "bounds_ef": [round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)],
+        "lx": round(lx, 4),
+        "ly": round(ly, 4),
+        "rx": round(rx, 4),
+        "ry": round(ry, 4),
+        "rx0": round(rx0, 4),
+        "rx1": round(rx1, 4),
+        "ry0": round(ry0, 4),
+        "ry1": round(ry1, 4),
+        "linha_cumeeira": [(round(p[0], 4), round(p[1], 4)) for p in linha_cumeeira],
+        "z_base": round(z0, 4),
+        "z_base_min": round(z_base_min, 4),
+        "z_cumeeira": round(z_cum, 4),
+        "h_cumeeira": round(z_cum - z0, 4),
+        "inclinacao_efetiva_pct": round(incl_max, 2),
+        "inclinacao_min_pct": round(incl_min, 2),
+        "inclinacao_max_pct": round(incl_max, 2),
+        "inclinacao_resumo_txt": resumo_incl,
+        "aguas": aguas_final,
+    }
 
 
 def poligono_efetivo_telhado(tel_norm: dict) -> Polygon:
@@ -1268,11 +1662,11 @@ def criar_telhado_dict(
         "tipo_telha": tipo_telha,
         "num_aguas": na,
         "direcao_queda": dir_ok,
-        "z_base": z_b_ok,
+        "z_base": round(float(z_base), 4),
         "cota_cumeeira_z": z_c_ok,
         "modo_altura": modo_altura,
         "inclinacao_pct": round(float(inclinacao_pct), 2),
-        "altura_cumeeira": h_ok,
+        "altura_cumeeira": round(float(altura_cumeeira), 4),
         "cumeeira_x": round(float(cumeeira_x), 4) if cumeeira_x is not None else round(0.5 * (minx + maxx), 4),
         "cumeeira_y": round(float(cumeeira_y), 4) if cumeeira_y is not None else round(0.5 * (miny + maxy), 4),
         "beiral": round(float(beiral), 4),
@@ -2213,16 +2607,22 @@ def mesclar_projeto_dxf(
                 "num_aguas",
                 "direcao_queda",
                 "z_base",
-                "cota_cumeeira_z",
                 "modo_altura",
                 "inclinacao_pct",
                 "altura_cumeeira",
+                "beiral",
+                "z_ponta_norte",
+                "z_ponta_sul",
+                "z_ponta_leste",
+                "z_ponta_oeste",
+                "usar_cumeeira_xy",
                 "cumeeira_x",
                 "cumeeira_y",
-                "beiral",
+                "comp_cumeeira",
                 "incluir_oitoes",
             ):
-                nov[campo] = ant[campo]
+                if campo in ant:
+                    nov[campo] = ant[campo]
             normalizar_telhado_dict(nov, z_topo_laje=nov["z_base"], idx=in_idx + 1)
 
         prox_t = 1
