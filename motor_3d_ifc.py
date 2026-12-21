@@ -1598,3 +1598,9 @@ ENDSEC;
 DATA;
 """
     return (header + "\n".join(linhas) + "\nENDSEC;\nEND-ISO-10303-21;\n").encode("utf-8")
+'''
+
+with open("motor_3d_ifc.py", "w", encoding="utf-8") as f:
+    f.write(motor_3d_ifc_code)
+
+print("motor_3d_ifc.py salvo:", len(motor_3d_ifc_code), "bytes")
