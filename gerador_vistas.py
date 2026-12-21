@@ -2271,9 +2271,3 @@ with aba_export:
             mime="application/octet-stream",
             use_container_width=True,
         )
-'''
-
-with open("gerador_vistas.py", "w", encoding="utf-8") as f:
-    f.write(gerador_vistas_code)
-
-print("gerador_vistas.py salvo:", len(gerador_vistas_code), "bytes")
