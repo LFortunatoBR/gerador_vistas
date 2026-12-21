@@ -17,15 +17,21 @@ OPCOES_TIPO_TELHA = [
     "Telha Colonial",
     "Telha Metálica Trapezoidal",
     "Telha Sanduíche",
-    "Telha Fibrocimento",
 ]
 
 OPCOES_QTD_AGUAS = [
-    "1 Água (Meia-Água)",
+    "1 Água",
     "2 Águas",
-    "3 Águas",
     "4 Águas",
+    "Sem Telhado",
 ]
+
+DIRECOES_POR_AGUAS = {
+    "1 Água": ["Sul (-Y)", "Norte (+Y)", "Leste (+X)", "Oeste (-X)"],
+    "2 Águas": ["Norte / Sul (Cumeeira X)", "Leste / Oeste (Cumeeira Y)"],
+    "4 Águas": ["4 Lados (Perimetral)"],
+    "Sem Telhado": ["Norte / Sul (Cumeeira X)"],
+}
 
 OPCOES_DIRECAO_QUEDA = [
     "Sul (-Y)",
@@ -34,6 +40,12 @@ OPCOES_DIRECAO_QUEDA = [
     "Oeste (-X)",
     "Norte / Sul (Cumeeira X)",
     "Leste / Oeste (Cumeeira Y)",
+    "4 Lados (Perimetral)",
+]
+
+OPCOES_MODO_ALTURA_TEL = [
+    "Por Inclinação (%)",
+    "Por Altura Fixa (m)",
 ]
 
 
@@ -54,6 +66,130 @@ def distancia_ponto_segmento_2d(px, py, x1, y1, x2, y2) -> float:
         return math.hypot(px - x1, py - y1)
     t = max(0.0, min(1.0, ((px - x1) * dx + (py - y1) * dy) / (dx * dx + dy * dy)))
     return math.hypot(px - (x1 + t * dx), py - (y1 + t * dy))
+
+
+def normalizar_num_aguas(valor) -> str:
+    s = normalizar_texto(str(valor if valor is not None else "2 Águas"))
+    if s in ("0", "SEM", "SEM TELHADO") or "SEM" in s:
+        return "Sem Telhado"
+    if s.startswith("1") or "MEIA AGUA" in s:
+        return "1 Água"
+    if s.startswith("4"):
+        return "4 Águas"
+    return "2 Águas"
+
+
+def normalizar_direcao_queda(num_aguas: str, direcao: str, lx: float = 1.0, ly: float = 1.0) -> str:
+    na = normalizar_num_aguas(num_aguas)
+    du = normalizar_texto(direcao)
+
+    if na == "4 Águas":
+        return "4 Lados (Perimetral)"
+    if na == "1 Água":
+        if "NORTE" in du or "+Y" in du:
+            return "Norte (+Y)"
+        if "LESTE" in du or "+X" in du:
+            return "Leste (+X)"
+        if "OESTE" in du or "-X" in du:
+            return "Oeste (-X)"
+        return "Sul (-Y)"
+    # 2 Águas ou Sem Telhado
+    if "LESTE" in du or "OESTE" in du or "CUMEEIRA Y" in du or "EIXO Y" in du:
+        return "Leste / Oeste (Cumeeira Y)"
+    if "NORTE" in du or "SUL" in du or "CUMEEIRA X" in du or "EIXO X" in du:
+        return "Norte / Sul (Cumeeira X)"
+    return "Norte / Sul (Cumeeira X)" if lx >= ly else "Leste / Oeste (Cumeeira Y)"
+
+
+def normalizar_telhado_dict(tel: dict, z_topo_laje: float = 3.02, idx: int = 1) -> dict:
+    """
+    Garante o contrato único de chaves para um telhado em todos os 4 módulos,
+    migrando automaticamente chaves antigas de projetos salvos no Neon ou .bim.json.
+    """
+    poly = tel.get("poligono") or []
+    bounds = tel.get("bounds")
+    if (not bounds or len(bounds) != 4) and len(poly) >= 3:
+        xs = [float(p[0]) for p in poly]
+        ys = [float(p[1]) for p in poly]
+        bounds = [round(min(xs), 4), round(min(ys), 4), round(max(xs), 4), round(max(ys), 4)]
+    if not bounds or len(bounds) != 4:
+        bounds = [0.0, 0.0, 8.0, 6.0]
+    if len(poly) < 3:
+        bx0, by0, bx1, by1 = bounds
+        poly = [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1), (bx0, by0)]
+
+    lx = max(0.10, float(bounds[2]) - float(bounds[0]))
+    ly = max(0.10, float(bounds[3]) - float(bounds[1]))
+
+    if "ativo" in tel:
+        ativo = bool(tel["ativo"])
+    elif "ativa" in tel:
+        ativo = bool(tel["ativa"])
+    else:
+        ativo = True
+
+    bruto_aguas = tel.get("num_aguas")
+    if bruto_aguas is None:
+        bruto_aguas = tel.get("qtd_aguas", tel.get("aguas", tel.get("tipo_geometria", "2 Águas")))
+    num_aguas = normalizar_num_aguas(bruto_aguas)
+
+    bruto_dir = tel.get("direcao_queda", tel.get("direcao", ""))
+    if not bruto_dir and "Cumeeira Y" in str(tel.get("tipo_geometria", "")):
+        bruto_dir = "Leste / Oeste (Cumeeira Y)"
+    direcao_queda = normalizar_direcao_queda(num_aguas, str(bruto_dir), lx=lx, ly=ly)
+
+    if tel.get("z_base") is not None:
+        z_base = float(tel["z_base"])
+    elif tel.get("nivel_base_z") is not None:
+        z_base = float(tel["nivel_base_z"])
+    elif tel.get("nivel_base") is not None:
+        z_base = float(tel["nivel_base"])
+    else:
+        off = float(tel.get("cota_base_offset", tel.get("nivel_base_offset", 0.0)))
+        z_base = float(z_topo_laje) + off
+
+    tipo_telha = str(tel.get("tipo_telha", "Telha Colonial"))
+    if tipo_telha not in OPCOES_TIPO_TELHA:
+        if "Trapezoidal" in tipo_telha:
+            tipo_telha = "Telha Metálica Trapezoidal"
+        elif "Sandu" in tipo_telha:
+            tipo_telha = "Telha Sanduíche"
+        else:
+            tipo_telha = "Telha Colonial"
+
+    modo_altura = str(tel.get("modo_altura", "Por Inclinação (%)"))
+    if modo_altura not in OPCOES_MODO_ALTURA_TEL:
+        modo_altura = "Por Altura Fixa (m)" if "Altura" in modo_altura else "Por Inclinação (%)"
+
+    area_val = float(tel.get("area", 0.0))
+    if area_val <= 0.0 and len(poly) >= 3:
+        try:
+            area_val = float(Polygon(poly).buffer(0).area)
+        except Exception:
+            area_val = lx * ly
+
+    cx = float(tel.get("cx", 0.5 * (bounds[0] + bounds[2])))
+    cy = float(tel.get("cy", 0.5 * (bounds[1] + bounds[3])))
+
+    tel["id"] = str(tel.get("id") or f"TEL_{idx:02d}")
+    tel["ativo"] = ativo
+    tel["nome"] = str(tel.get("nome") or f"Telhado {idx:02d}")[:32]
+    tel["layer"] = str(tel.get("layer", ""))
+    tel["area"] = round(area_val, 2)
+    tel["cx"] = round(cx, 4)
+    tel["cy"] = round(cy, 4)
+    tel["bounds"] = [round(float(v), 4) for v in bounds]
+    tel["poligono"] = [(round(float(p[0]), 4), round(float(p[1]), 4)) for p in poly]
+    tel["tipo_telha"] = tipo_telha
+    tel["num_aguas"] = num_aguas
+    tel["direcao_queda"] = direcao_queda
+    tel["modo_altura"] = modo_altura
+    tel["inclinacao_pct"] = round(max(1.0, min(85.0, float(tel.get("inclinacao_pct", 30.0)))), 2)
+    tel["altura_cumeeira"] = round(max(0.05, min(8.0, float(tel.get("altura_cumeeira", 1.20)))), 3)
+    tel["beiral"] = round(max(-0.50, min(2.50, float(tel.get("beiral", 0.00)))), 3)
+    tel["z_base"] = round(z_base, 3)
+    tel["incluir_oitoes"] = bool(tel.get("incluir_oitoes", True))
+    return tel
 
 
 def _ler_doc_dxf(dxf_bytes: bytes):
@@ -112,7 +248,7 @@ def inspecionar_dxf(dxf_bytes: bytes) -> dict:
             "portas": sug_portas,
             "janelas": sug_janelas,
             "soleiras": _sugerir(["SOLEIR", "DESNIV", "DIVIS", "LIMITE", "PEITOR"], ["COTA", "TEXT", "HACH"]),
-            "telhados": _sugerir(["TELH", "COBERT", "BEIRAL", "PLATIB", "ROOF", "PROJ"], ["COTA", "TEXT", "HACH"]),
+            "telhados": _sugerir(["TELH", "COBERT", "BEIRAL", "PLATIB", "ROOF", "PROJ"], ["COTA", "TEXT", "HACH", "HIDR", "ESG"]),
             "pilares": _sugerir(["PILAR", "COLUN", "ESTR P"], ["COTA", "TEXT"]),
             "vigas": _sugerir(["VIGA", "BEAM", "ESTR V"], ["COTA", "TEXT"]),
             "eletrica": _sugerir(["ELE", "TOMAD", "INTERR", "PONTO", "CAIXA", "LUZ"], ["COTA", "TEXT", "DIM", "LEGENDA"]),
@@ -856,9 +992,9 @@ def criar_telhado_dict(
     idx: int = 1,
     nome: str = "",
     layer: str = "",
-    nivel_base_z: float = 3.02,
+    z_base: float = 3.02,
     tipo_telha: str = "Telha Colonial",
-    qtd_aguas: str = "2 Águas",
+    num_aguas: str = "2 Águas",
     direcao_queda: str | None = None,
     modo_altura: str = "Por Inclinação (%)",
     inclinacao_pct: float = 30.0,
@@ -877,13 +1013,10 @@ def criar_telhado_dict(
     pt_int = poly_limpo.representative_point()
     coords = [(round(c[0], 4), round(c[1], 4)) for c in list(poly_limpo.exterior.coords)]
 
-    if direcao_queda is None:
-        if qtd_aguas == "1 Água (Meia-Água)":
-            direcao_queda = "Sul (-Y)"
-        else:
-            direcao_queda = "Norte / Sul (Cumeeira X)" if lx >= ly else "Leste / Oeste (Cumeeira Y)"
+    na = normalizar_num_aguas(num_aguas)
+    dir_ok = normalizar_direcao_queda(na, direcao_queda or "", lx=lx, ly=ly)
 
-    return {
+    tel = {
         "id": f"TEL_{idx:02d}",
         "ativo": True,
         "nome": (nome or f"Telhado {idx:02d}")[:32],
@@ -894,15 +1027,16 @@ def criar_telhado_dict(
         "bounds": [round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)],
         "poligono": coords,
         "tipo_telha": tipo_telha,
-        "qtd_aguas": qtd_aguas,
-        "direcao_queda": direcao_queda,
-        "nivel_base_z": round(float(nivel_base_z), 3),
+        "num_aguas": na,
+        "direcao_queda": dir_ok,
+        "z_base": round(float(z_base), 3),
         "modo_altura": modo_altura,
         "inclinacao_pct": round(float(inclinacao_pct), 2),
         "altura_cumeeira": round(float(altura_cumeeira), 3),
         "beiral": round(float(beiral), 3),
         "incluir_oitoes": bool(incluir_oitoes),
     }
+    return normalizar_telhado_dict(tel, z_topo_laje=z_base, idx=idx)
 
 
 def _extrair_telhados_por_polilinhas(
@@ -923,8 +1057,8 @@ def _extrair_telhados_por_polilinhas(
     if not layers_telhados:
         return []
 
-    poligonos_fechados = []  # lista de (Polygon, layer)
-    segs_abertos = []        # lista de ((p1, p2), layer)
+    poligonos_fechados = []
+    segs_abertos = []
 
     def _coletar_entidade_telhado(ent, ly: str, prof: int = 0):
         if prof > 2 or ent is None:
@@ -970,11 +1104,9 @@ def _extrair_telhados_por_polilinhas(
         for ent in msp.query(f'*[layer=="{lt}"]'):
             _coletar_entidade_telhado(ent, lt)
 
-    resultados_polys = []  # lista de (Polygon, layer)
+    resultados_polys = []
 
-    # 1. Filtra polilinhas fechadas explícitas (remove duplicatas e cascas externas de platibanda dupla)
     if poligonos_fechados:
-        # Remove duplicatas geométricas quase idênticas
         unicos = []
         for poly, ly in poligonos_fechados:
             duplicado = False
@@ -988,8 +1120,6 @@ def _extrair_telhados_por_polilinhas(
             if not duplicado:
                 unicos.append((poly, ly))
 
-        # Se um polígono externo envolve um interno formando uma faixa fina (platibanda <= 45 cm),
-        # descarta o externo para circunscrever o telhado exatamente ao limite INTERNO!
         for i, (p_out, ly_out) in enumerate(unicos):
             eh_casca_externa = False
             for j, (p_in, _) in enumerate(unicos):
@@ -1005,7 +1135,6 @@ def _extrair_telhados_por_polilinhas(
             if not eh_casca_externa:
                 resultados_polys.append((p_out, ly_out))
 
-    # 2. Caso haja segmentos abertos (ex.: platibandas ou linhas soltas formando regiões fechadas)
     if segs_abertos:
         r_bar = 0.045
         barreiras = []
@@ -1040,7 +1169,6 @@ def _extrair_telhados_por_polilinhas(
                     if not ja_coberto:
                         resultados_polys.append((p_ok, ly_ref))
 
-    # Ordena do maior para o menor e monta a lista de telhados
     resultados_polys.sort(key=lambda item: (-round(item[0].representative_point().y, 1), round(item[0].representative_point().x, 1)))
     telhados = []
     for idx, (poly, ly) in enumerate(resultados_polys, start=1):
@@ -1050,11 +1178,12 @@ def _extrair_telhados_por_polilinhas(
                 idx=idx,
                 nome=f"Telhado {idx:02d}",
                 layer=ly,
-                nivel_base_z=nivel_base_padrao,
+                z_base=nivel_base_padrao,
                 tipo_telha=tipo_telha_padrao,
-                qtd_aguas="2 Águas",
+                num_aguas="2 Águas",
                 inclinacao_pct=inclinacao_padrao,
                 beiral=0.00,
+                incluir_oitoes=True,
             )
         )
     return telhados
@@ -1272,9 +1401,10 @@ def processar_planta_dxf(
                     esq["altura"] = amb["altura_janela"]
                 break
 
+    layers_tel = mapa_layers.get("telhados") or mapa_layers.get("telhado") or []
     telhados = _extrair_telhados_por_polilinhas(
         msp,
-        mapa_layers.get("telhados", []),
+        layers_tel,
         escala=escala,
         nivel_base_padrao=nivel_base_telhado_padrao,
     )
@@ -1446,7 +1576,6 @@ def _construir_dict_ambiente(poly: Polygon, nome: str, referencia: dict | None =
 
 
 def reassociar_elementos_aos_ambientes(dados: dict, preservar_validos: bool = False) -> None:
-    """Reassocia automaticamente esquadrias e pontos elétricos aos ambientes."""
     amb_polys = []
     nomes_validos = set()
     for a in dados.get("ambientes", []):
@@ -1483,7 +1612,6 @@ def dividir_ambiente_por_linha(
     nome_parte_1: str = "",
     nome_parte_2: str = "",
 ) -> tuple[bool, str]:
-    """Divide um ambiente aberto ao longo da linha manual P1 -> P2 (com extensão de 8 cm nas pontas)."""
     ambs = dados.get("ambientes", [])
     idx_alvo = next((i for i, a in enumerate(ambs) if a["nome"] == nome_ambiente), None)
     if idx_alvo is None:
@@ -1536,7 +1664,6 @@ def dividir_ambiente_por_linha(
 
 
 def unir_ambientes(dados: dict, nomes_ambientes: list[str], novo_nome: str) -> tuple[bool, str]:
-    """Une dois ou mais ambientes adjacentes (fechando automaticamente frestas de soleira/parede até 40 cm)."""
     if len(nomes_ambientes) < 2:
         return False, "Selecione pelo menos 2 ambientes para unir."
 
@@ -1653,7 +1780,7 @@ def mesclar_projeto_dxf(
     """
     Smart Sync (Atualização Diferencial):
     Combina a geometria recém-lida do AutoCAD (.dxf) com todas as edições salvas
-    (ambientes, gesso, portas/janelas, telhados múltiplos, pontos elétricos e vigas).
+    (ambientes, gesso, portas/janelas, múltiplos telhados, pontos elétricos e vigas).
     """
     if not dados_antigos:
         return dados_novos, {
@@ -1672,7 +1799,7 @@ def mesclar_projeto_dxf(
     if reaplicar_ops_ambientes and operacoes_ambientes:
         ops_reaplicadas = _reaplicar_operacoes_ambientes(dados_novos, operacoes_ambientes)
 
-    # 1. MESCLAGEM DE AMBIENTES (por sobreposição de polígonos)
+    # 1. MESCLAGEM DE AMBIENTES
     ambs_ant = dados_antigos.get("ambientes", [])
     ambs_nov = dados_novos.get("ambientes", [])
     polys_ant = [Polygon(a["poligono"]).buffer(0) if len(a.get("poligono", [])) >= 4 else None for a in ambs_ant]
@@ -1683,9 +1810,7 @@ def mesclar_projeto_dxf(
         if pn is None or pn.is_empty or pn.area < 1e-4:
             continue
         for ia_idx, pa in enumerate(polys_ant):
-            if pa is None or pa.is_empty or pa.area < 1e-4:
-                continue
-            if not pn.intersects(pa):
+            if pa is None or pa.is_empty or pa.area < 1e-4 or not pn.intersects(pa):
                 continue
             inter_a = pn.intersection(pa).area
             if inter_a < 0.25:
@@ -1810,9 +1935,10 @@ def mesclar_projeto_dxf(
             en["id"] = f"J{max_num_j:02d}"
         ids_usados_esq.add(en["id"])
 
-    # 3. MESCLAGEM DE TELHADOS (por sobreposição de polígonos)
-    tels_ant = dados_antigos.get("telhados", [])
-    tels_nov = dados_novos.get("telhados", [])
+    # 3. MESCLAGEM DE TELHADOS (contrato único padronizado)
+    tels_ant = [normalizar_telhado_dict(dict(t), idx=i) for i, t in enumerate(dados_antigos.get("telhados", []), start=1)]
+    tels_nov = [normalizar_telhado_dict(dict(t), idx=i) for i, t in enumerate(dados_novos.get("telhados", []), start=1)]
+    dados_novos["telhados"] = tels_nov
     usados_tel_n = set()
     usados_tel_a = set()
 
@@ -1835,6 +1961,7 @@ def mesclar_projeto_dxf(
                     pares_tel.append((iou, inter_a, in_idx, ia_idx))
         pares_tel.sort(key=lambda x: (x[0], x[1]), reverse=True)
 
+        ids_tel_usados = set()
         for _, _, in_idx, ia_idx in pares_tel:
             if in_idx in usados_tel_n or ia_idx in usados_tel_a:
                 continue
@@ -1842,23 +1969,33 @@ def mesclar_projeto_dxf(
             usados_tel_a.add(ia_idx)
             ant = tels_ant[ia_idx]
             nov = tels_nov[in_idx]
+            if ant["id"] not in ids_tel_usados:
+                nov["id"] = ant["id"]
+            ids_tel_usados.add(nov["id"])
             for campo in (
                 "ativo",
                 "nome",
                 "tipo_telha",
-                "qtd_aguas",
+                "num_aguas",
                 "direcao_queda",
-                "nivel_base_z",
+                "z_base",
                 "modo_altura",
                 "inclinacao_pct",
                 "altura_cumeeira",
                 "beiral",
                 "incluir_oitoes",
             ):
-                if campo in ant:
-                    nov[campo] = ant[campo]
+                nov[campo] = ant[campo]
+            normalizar_telhado_dict(nov, z_topo_laje=nov["z_base"], idx=in_idx + 1)
+
+        prox_t = 1
+        for in_idx, nov in enumerate(tels_nov):
+            if in_idx not in usados_tel_n:
+                while f"TEL_{prox_t:02d}" in ids_tel_usados:
+                    prox_t += 1
+                nov["id"] = f"TEL_{prox_t:02d}"
+                ids_tel_usados.add(nov["id"])
     elif (not tels_nov) and tels_ant:
-        # Se a nova leitura não mapeou layer de telhados, preserva telhados manuais já salvos
         dados_novos["telhados"] = tels_ant
         usados_tel_n = set(range(len(tels_ant)))
 
