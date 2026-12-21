@@ -257,7 +257,6 @@ def _meio_plano_polygon(a: float, b: float, c: float, ref_x: float, ref_y: float
     dx_, dy_ = ax - alcance * ux, ay - alcance * uy
     return Polygon([(ax, ay), (bx, by), (cx_, cy_), (dx_, dy_)])
 
-
 def calcular_analise_telhado(telhado_cfg: dict, z_topo_laje: float = 3.02) -> dict:
     """
     Motor analítico único de telhados (usado por 3D, IFC, Cortes, Fachadas e Interface):
