@@ -786,14 +786,37 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
             }
         )
 
+    pontos_eletrica = []
     for el in dados.get("eletrica", []):
         amb = amb_por_nome.get(el.get("ambiente", ""), {})
         z_ref = float(amb.get("nivel_piso", z_piso_base))
-        zc = z_ref + float(el.get("altura_m", 0.30))
-        larg = 0.12 if el.get("caixa") == "4x4" else 0.075
+        alt_m = float(el.get("altura_m", 0.30))
+        zc = z_ref + alt_m
+        caixa = el.get("caixa", "4x2")
+        funcao = el.get("funcao", "Tomada Simples")
+        larg = 0.12 if caixa == "4x4" else 0.075
         alt = 0.12
         malhas["eletrica"].append(
             _prisma_eixo_alinhado(el["x"] - larg / 2.0, el["y"] - 0.04, el["x"] + larg / 2.0, el["y"] + 0.04, zc - alt / 2.0, zc + alt / 2.0)
+        )
+        pontos_eletrica.append(
+            {
+                "id": el["id"],
+                "x": float(el["x"]),
+                "y": float(el["y"]),
+                "z": round(zc, 4),
+                "altura_m": round(alt_m, 3),
+                "caixa": caixa,
+                "funcao": funcao,
+                "ambiente": el.get("ambiente", ""),
+                "info": (
+                    f"<b>⚡ {el['id']} ({caixa})</b><br>"
+                    f"Função: {funcao}<br>"
+                    f"Ambiente: {el.get('ambiente') or '(Sem ambiente)'}<br>"
+                    f"Altura do Piso: {alt_m:.2f}m (Cota Z: {zc:+.2f}m)<br>"
+                    f"<i>Clique na caixa para editar</i>"
+                ),
+            }
         )
 
     telhado_info = gerar_geometria_telhados(dados, cfg_global, z_base_padrao=z_laje_sup + esp_laje_sup)
@@ -807,6 +830,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "quadros_portas": quadros_portas,
         "quadros_janelas": quadros_janelas,
         "rotulos_ambientes": rotulos_ambientes,
+        "pontos_eletrica": pontos_eletrica,
     }
 
 
@@ -1006,7 +1030,29 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
                 legendgroup=chave, showlegend=False, visible=vis, hoverinfo="skip",
             )
         )
-
+    pts_ele = modelo_3d.get("pontos_eletrica", [])
+    if pts_ele:
+        fig.add_trace(
+            go.Scatter3d(
+                x=[p["x"] for p in pts_ele],
+                y=[p["y"] for p in pts_ele],
+                z=[p["z"] for p in pts_ele],
+                mode="markers",
+                marker=dict(
+                    size=8,
+                    color="#ff1744",
+                    symbol="square",
+                    line=dict(color="#fde047", width=1.5),
+                ),
+                customdata=[f"ELE:{p['id']}" for p in pts_ele],
+                hovertext=[p["info"] for p in pts_ele],
+                hoverinfo="text",
+                legendgroup="eletrica",
+                showlegend=False,
+                name="Caixas Elétricas (Clique p/ Editar)",
+            )
+        )
+    
     # Múltiplos Telhados (cada telhado com seu legendgroup individual para ocultar/exibir separado)
     lista_telhados = modelo_3d.get("telhado_info", {}).get("lista", [])
     if lista_telhados:
