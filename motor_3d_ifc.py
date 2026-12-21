@@ -9,9 +9,12 @@ from shapely.ops import split
 from motor_dxf import (
     calcular_analise_telhado,
     calcular_extensao_verga_na_parede,
+    consultar_cota_telhado_no_ponto,
     dist_2d,
     normalizar_telhado_dict,
     normalizar_texto,
+    preparar_superficies_telhados,
+    recortar_segmento_vertical_por_telhados,
 )
 
 
@@ -96,6 +99,114 @@ def _prisma_eixo_alinhado(xmin, ymin, xmax, ymax, z0, z1):
     ]
     return v, quads
 
+def _painel_vertical_inclinado(p1, p2, z0: float, z1_a: float, z1_b: float):
+    """Gera 1 face vertical limpa (4 vértices, ou 3 se um lado zerar) acompanhando o corte inclinado do telhado."""
+    if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) < 1e-4:
+        return [], []
+    za = max(z0, float(z1_a))
+    zb = max(z0, float(z1_b))
+    if max(za, zb) <= z0 + 0.005:
+        return [], []
+    if za <= z0 + 0.003:
+        verts = [(p1[0], p1[1], z0), (p2[0], p2[1], z0), (p2[0], p2[1], zb)]
+        return verts, [(0, 1, 2, 2)]
+    if zb <= z0 + 0.003:
+        verts = [(p1[0], p1[1], z0), (p2[0], p2[1], z0), (p1[0], p1[1], za)]
+        return verts, [(0, 1, 2, 2)]
+    verts = [
+        (p1[0], p1[1], z0),
+        (p2[0], p2[1], z0),
+        (p2[0], p2[1], zb),
+        (p1[0], p1[1], za),
+    ]
+    return verts, [(0, 1, 2, 3)]
+
+
+def _prisma_por_offset_inclinado(p1, p2, offset_norm, z0: float, z1_a: float, z1_b: float):
+    """Prisma fechado (8 vértices, 6 quads) com topo inclinado de z1_a (em p1) até z1_b (em p2)."""
+    if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) < 1e-4:
+        return [], []
+    za = max(z0, float(z1_a))
+    zb = max(z0, float(z1_b))
+    if max(za, zb) <= z0 + 0.005:
+        return [], []
+    za = max(z0 + 0.002, za)
+    zb = max(z0 + 0.002, zb)
+    ox, oy = offset_norm
+    v = [
+        (p1[0] - ox, p1[1] - oy, z0),
+        (p2[0] - ox, p2[1] - oy, z0),
+        (p2[0] + ox, p2[1] + oy, z0),
+        (p1[0] + ox, p1[1] + oy, z0),
+        (p1[0] - ox, p1[1] - oy, za),
+        (p2[0] - ox, p2[1] - oy, zb),
+        (p2[0] + ox, p2[1] + oy, zb),
+        (p1[0] + ox, p1[1] + oy, za),
+    ]
+    quads = [
+        (0, 3, 2, 1),
+        (4, 5, 6, 7),
+        (0, 1, 5, 4),
+        (2, 3, 7, 6),
+        (1, 2, 6, 5),
+        (3, 0, 4, 7),
+    ]
+    return v, quads
+
+
+def _prisma_retangular_inclinado(p1, p2, espessura: float, z0: float, z1_a: float, z1_b: float):
+    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+    L = math.hypot(dx, dy)
+    if L < 1e-4:
+        return [], []
+    ox, oy = -dy / L * (espessura / 2.0), dx / L * (espessura / 2.0)
+    return _prisma_por_offset_inclinado(p1, p2, (ox, oy), z0, z1_a, z1_b)
+
+
+def _avaliar_cotas_topo_pilar(xmin: float, ymin: float, xmax: float, ymax: float, z1: float, superficies: list[dict]) -> list[float]:
+    """Avalia a cota Z de topo nos 4 cantos do pilar, respeitando o corte automático pelos telhados."""
+    cantos = [(xmin, ymin), (xmax, ymin), (xmax, ymax), (xmin, ymax)]
+    if not superficies:
+        return [z1, z1, z1, z1]
+    z_cx = consultar_cota_telhado_no_ponto(0.5 * (xmin + xmax), 0.5 * (ymin + ymax), superficies)
+    zt = []
+    for xk, yk in cantos:
+        zk = consultar_cota_telhado_no_ponto(xk, yk, superficies)
+        if zk is None and z_cx is not None:
+            zk = z_cx
+        zt.append(min(z1, zk) if zk is not None else z1)
+    return zt
+
+
+def _prisma_pilar_recortado(xmin: float, ymin: float, xmax: float, ymax: float, z0: float, z1: float, superficies: list[dict]):
+    """Gera o prisma de um pilar/coluna com topo automaticamente cortado pelo plano inclinado dos telhados."""
+    if xmax <= xmin or ymax <= ymin or z1 <= z0 + 0.005:
+        return [], []
+    if not superficies:
+        return _prisma_eixo_alinhado(xmin, ymin, xmax, ymax, z0, z1)
+    zt = _avaliar_cotas_topo_pilar(xmin, ymin, xmax, ymax, z1, superficies)
+    if max(zt) <= z0 + 0.005:
+        return [], []
+    zt = [max(z0 + 0.002, v_z) for v_z in zt]
+    v = [
+        (xmin, ymin, z0),
+        (xmax, ymin, z0),
+        (xmax, ymax, z0),
+        (xmin, ymax, z0),
+        (xmin, ymin, zt[0]),
+        (xmax, ymin, zt[1]),
+        (xmax, ymax, zt[2]),
+        (xmin, ymax, zt[3]),
+    ]
+    quads = [
+        (0, 3, 2, 1),
+        (4, 5, 6, 7),
+        (0, 1, 5, 4),
+        (2, 3, 7, 6),
+        (1, 2, 6, 5),
+        (3, 0, 4, 7),
+    ]
+    return v, quads
 
 def _poligono_extrusao_quads(coords_2d: list, z0: float, z1: float):
     pts = list(coords_2d)
@@ -547,8 +658,18 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
     quadros_portas = []
     quadros_janelas = []
 
+    superficies_tel = preparar_superficies_telhados(dados, cfg_global, z_topo_laje=z_laje_sup + esp_laje_sup)
+
+    def _add_prisma_recortado(chave_malha: str, pa, pb, off_v, z_bot: float, z_top: float, esp_orientada: float | None = None):
+        for sa, sb, zb, zta, ztb in recortar_segmento_vertical_por_telhados(pa, pb, z_bot, z_top, superficies_tel):
+            if esp_orientada is not None:
+                malhas[chave_malha].append(_prisma_retangular_inclinado(sa, sb, esp_orientada, zb, zta, ztb))
+            else:
+                malhas[chave_malha].append(_prisma_por_offset_inclinado(sa, sb, off_v, zb, zta, ztb))
+
     for p1, p2 in paredes_segs:
-        malhas["paredes"].append(_painel_vertical(p1, p2, z_piso_base, z_laje_sup))
+        for sa, sb, zb, zta, ztb in recortar_segmento_vertical_por_telhados(p1, p2, z_piso_base, z_laje_sup, superficies_tel):
+            malhas["paredes"].append(_painel_vertical_inclinado(sa, sb, zb, zta, ztb))
         contornos_base.append((p1, p2, z_piso_base))
 
     for esq in dados.get("esquadrias", []):
@@ -573,7 +694,16 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         alt_vao = float(esq.get("altura", 2.10 if eh_porta else 1.20))
 
         z_inf = z_ref + (sol if eh_porta else peit)
-        z_sup = min(z_laje_sup, z_inf + alt_vao)
+        z_sup_raw = min(z_laje_sup, z_inf + alt_vao)
+
+        z_teto_vao = z_laje_sup
+        if superficies_tel:
+            pts_vao = [p1_v, p2_v, (0.5 * (p1_v[0] + p2_v[0]), 0.5 * (p1_v[1] + p2_v[1]))]
+            zs_t_v = [consultar_cota_telhado_no_ponto(px, py, superficies_tel) for px, py in pts_vao]
+            zs_t_v = [zv for zv in zs_t_v if zv is not None]
+            if zs_t_v:
+                z_teto_vao = min(z_laje_sup, min(zs_t_v))
+        z_sup = min(z_sup_raw, z_teto_vao)
 
         rot_peit = f"Soleira: {sol:.2f}m" if eh_porta else f"Peitoril: {peit:.2f}m"
         item_quadro = {
@@ -581,7 +711,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
             "p1": p1_v,
             "p2": p2_v,
             "z0": z_inf,
-            "z1": z_sup,
+            "z1": max(z_inf + 0.02, z_sup),
             "info": (
                 f"<b>{esq['id']} ({esq['tipo']})</b><br>"
                 f"Ambiente: {esq.get('ambiente') or '(Sem ambiente)'}<br>"
@@ -592,31 +722,31 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         if eh_porta:
             quadros_portas.append(item_quadro)
             if sol > 0.002:
-                malhas["soleiras"].append(_prisma_por_offset(p1_v, p2_v, off_n, z_ref, z_ref + sol))
-            malhas["portas"].append(_prisma_retangular_orientado(p1_v, p2_v, 0.04, z_inf, z_sup))
+                _add_prisma_recortado("soleiras", p1_v, p2_v, off_n, z_ref, z_ref + sol)
+            _add_prisma_recortado("portas", p1_v, p2_v, off_n, z_inf, z_sup_raw, esp_orientada=0.04)
         else:
             quadros_janelas.append(item_quadro)
-            malhas["janelas"].append(_prisma_retangular_orientado(p1_v, p2_v, 0.05, z_inf, z_sup))
+            _add_prisma_recortado("janelas", p1_v, p2_v, off_n, z_inf, z_sup_raw, esp_orientada=0.05)
 
         if not eh_porta and peit >= 0.15 and alt_verga > 0.005:
             z_base_cv = max(z_piso_base, z_inf - alt_verga)
-            malhas["vergas"].append(_prisma_por_offset(p1_ext, p2_ext, off_n, z_base_cv, z_inf))
+            _add_prisma_recortado("vergas", p1_ext, p2_ext, off_n, z_base_cv, z_inf)
             if z_base_cv > z_piso_base + 0.01:
-                malhas["paredes"].append(_prisma_por_offset(p1_v, p2_v, off_n, z_piso_base, z_base_cv))
+                _add_prisma_recortado("paredes", p1_v, p2_v, off_n, z_piso_base, z_base_cv)
         elif z_inf > z_piso_base + 0.01 and not eh_porta:
-            malhas["paredes"].append(_prisma_por_offset(p1_v, p2_v, off_n, z_piso_base, z_inf))
+            _add_prisma_recortado("paredes", p1_v, p2_v, off_n, z_piso_base, z_inf)
 
-        if z_sup < z_laje_sup - 0.01:
-            z_topo_vg = min(z_laje_sup, z_sup + alt_verga)
-            if alt_verga > 0.005 and z_topo_vg > z_sup + 0.005:
-                malhas["vergas"].append(_prisma_por_offset(p1_ext, p2_ext, off_n, z_sup, z_topo_vg))
+        if z_sup_raw < z_laje_sup - 0.01:
+            z_topo_vg = min(z_laje_sup, z_sup_raw + alt_verga)
+            if alt_verga > 0.005 and z_topo_vg > z_sup_raw + 0.005:
+                _add_prisma_recortado("vergas", p1_ext, p2_ext, off_n, z_sup_raw, z_topo_vg)
             if z_laje_sup > z_topo_vg + 0.01:
-                malhas["paredes"].append(_prisma_por_offset(p1_v, p2_v, off_n, z_topo_vg, z_laje_sup))
+                _add_prisma_recortado("paredes", p1_v, p2_v, off_n, z_topo_vg, z_laje_sup)
 
     for pil in dados.get("pilares", []):
         cx, cy = pil["cx"], pil["cy"]
         hx, hy = pil["bx"] / 2.0, pil["by"] / 2.0
-        malhas["pilares"].append(_prisma_eixo_alinhado(cx - hx, cy - hy, cx + hx, cy + hy, z_piso_base, z_laje_sup))
+        malhas["pilares"].append(_prisma_pilar_recortado(cx - hx, cy - hy, cx + hx, cy + hy, z_piso_base, z_laje_sup, superficies_tel))
 
     for vg in dados.get("vigas", []):
         z0_v = z_piso_base + float(vg["altura_fundo_piso"])
@@ -1130,17 +1260,42 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
 
     z_piso = float(cfg_global.get("nivel_piso_base", 0.0))
     z_laje = float(cfg_global.get("nivel_laje_sup", 2.90))
+    esp_s_ifc = float(cfg_global.get("espessura_laje_sup", 0.12))
     h_parede = max(0.5, z_laje - z_piso)
     amb_por_nome = {a["nome"]: a for a in dados.get("ambientes", [])}
+    superficies_ifc = preparar_superficies_telhados(dados, cfg_global, z_topo_laje=z_laje + esp_s_ifc)
+
+    def _malha_para_faces_3d(verts, quads):
+        faces_out = []
+        for q in quads:
+            if q[2] == q[3]:
+                faces_out.append([verts[q[0]], verts[q[1]], verts[q[2]]])
+            else:
+                faces_out.append([verts[q[0]], verts[q[1]], verts[q[2]], verts[q[3]]])
+        return faces_out
 
     for w in dados.get("paredes", []):
         L = float(w["comprimento"])
         if L < 0.05:
             continue
-        mx, my = 0.5 * (w["x1"] + w["x2"]), 0.5 * (w["y1"] + w["y2"])
-        ang = math.atan2(w["y2"] - w["y1"], w["x2"] - w["x1"])
-        pl_w, pds_w = criar_extrusao_retangular(mx, my, z_piso, L, 0.015, h_parede, ang)
-        elementos.append(add(f"IFCWALL('{_ifc_guid()}',#{owner},'{w['id']}',$,$,#{pl_w},#{pds_w},$,.STANDARD.)"))
+        trechos_w = recortar_segmento_vertical_por_telhados(
+            (w["x1"], w["y1"]), (w["x2"], w["y2"]), z_piso, z_laje, superficies_ifc
+        )
+        for idx_t, (sa, sb, zb, zta, ztb) in enumerate(trechos_w):
+            Lt = dist_2d(sa, sb)
+            if Lt < 0.03:
+                continue
+            nome_w = w["id"] if len(trechos_w) == 1 else f"{w['id']}_{idx_t + 1}"
+            if abs(zta - ztb) < 0.003:
+                mx, my = 0.5 * (sa[0] + sb[0]), 0.5 * (sa[1] + sb[1])
+                ang = math.atan2(sb[1] - sa[1], sb[0] - sa[0])
+                pl_w, pds_w = criar_extrusao_retangular(mx, my, zb, Lt, 0.015, max(0.01, zta - zb), ang)
+                elementos.append(add(f"IFCWALL('{_ifc_guid()}',#{owner},'{nome_w}',$,$,#{pl_w},#{pds_w},$,.STANDARD.)"))
+            else:
+                vw, qw = _prisma_retangular_inclinado(sa, sb, 0.015, zb, zta, ztb)
+                pl_w, pds_w = criar_superficie_faces(_malha_para_faces_3d(vw, qw))
+                if pl_w and pds_w:
+                    elementos.append(add(f"IFCWALL('{_ifc_guid()}',#{owner},'{nome_w}',$,$,#{pl_w},#{pds_w},$,.STANDARD.)"))
 
     for esq in dados.get("esquadrias", []):
         p1_v, p2_v = _reajustar_p1_p2_por_largura(esq["p1_vao"], esq["p2_vao"], float(esq["largura"]))
@@ -1184,8 +1339,18 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
                 elementos.append(add(f"IFCWALL('{_ifc_guid()}',#{owner},'Bandeira_{esq['id']}',$,$,#{pl_bd},#{pds_bd},$,.STANDARD.)"))
 
     for p in dados.get("pilares", []):
-        pl_p, pds_p = criar_extrusao_retangular(p["cx"], p["cy"], z_piso, p["bx"], p["by"], h_parede, 0.0)
-        elementos.append(add(f"IFCCOLUMN('{_ifc_guid()}',#{owner},'{p['id']}',$,$,#{pl_p},#{pds_p},$,.COLUMN.)"))
+        hx, hy = p["bx"] / 2.0, p["by"] / 2.0
+        zt_c = _avaliar_cotas_topo_pilar(p["cx"] - hx, p["cy"] - hy, p["cx"] + hx, p["cy"] + hy, z_laje, superficies_ifc)
+        if max(zt_c) <= z_piso + 0.005:
+            continue
+        if (max(zt_c) - min(zt_c)) < 0.003:
+            pl_p, pds_p = criar_extrusao_retangular(p["cx"], p["cy"], z_piso, p["bx"], p["by"], max(0.01, zt_c[0] - z_piso), 0.0)
+            elementos.append(add(f"IFCCOLUMN('{_ifc_guid()}',#{owner},'{p['id']}',$,$,#{pl_p},#{pds_p},$,.COLUMN.)"))
+        else:
+            vp, qp = _prisma_pilar_recortado(p["cx"] - hx, p["cy"] - hy, p["cx"] + hx, p["cy"] + hy, z_piso, z_laje, superficies_ifc)
+            pl_p, pds_p = criar_superficie_faces(_malha_para_faces_3d(vp, qp))
+            if pl_p and pds_p:
+                elementos.append(add(f"IFCCOLUMN('{_ifc_guid()}',#{owner},'{p['id']}',$,$,#{pl_p},#{pds_p},$,.COLUMN.)"))
 
     for v in dados.get("vigas", []):
         mx, my = 0.5 * (v["x1"] + v["x2"]), 0.5 * (v["y1"] + v["y2"])
