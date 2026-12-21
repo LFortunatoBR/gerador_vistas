@@ -1,10 +1,316 @@
 import io
 import math
+import os
+import tempfile
 import uuid
 import ezdxf
 import plotly.graph_objects as go
+from shapely.geometry import LineString, Point, Polygon, box
+from shapely.ops import polygonize, split, unary_union
 
-from motor_dxf import calcular_extensao_verga_na_parede
+from motor_dxf import (
+    calcular_extensao_verga_na_parede,
+    dist_2d,
+    extrair_segmentos_entidade_dxf,
+    normalizar_texto,
+)
+
+
+DIRECOES_POR_AGUAS = {
+    "1 Água": ["Sul (-Y)", "Norte (+Y)", "Leste (+X)", "Oeste (-X)"],
+    "2 Águas": ["Norte / Sul (Cumeeira X)", "Leste / Oeste (Cumeeira Y)"],
+    "4 Águas": ["Todas (4 Lados)"],
+}
+
+TODAS_DIRECOES_QUEDA = [
+    "Sul (-Y)",
+    "Norte (+Y)",
+    "Leste (+X)",
+    "Oeste (-X)",
+    "Norte / Sul (Cumeeira X)",
+    "Leste / Oeste (Cumeeira Y)",
+    "Todas (4 Lados)",
+]
+
+
+def _ler_doc_dxf_bytes(dxf_bytes: bytes):
+    tmp_path = None
+    try:
+        with tempfile.NamedTemporaryFile(suffix=".dxf", delete=False) as tmp:
+            tmp.write(dxf_bytes)
+            tmp_path = tmp.name
+        return ezdxf.readfile(tmp_path)
+    finally:
+        if tmp_path and os.path.exists(tmp_path):
+            try:
+                os.remove(tmp_path)
+            except OSError:
+                pass
+
+
+def _iterar_poligonos_sh(geom):
+    if geom is None or geom.is_empty:
+        return
+    gt = geom.geom_type
+    if gt == "Polygon":
+        yield geom
+    elif gt in ("MultiPolygon", "GeometryCollection"):
+        for g in geom.geoms:
+            yield from _iterar_poligonos_sh(g)
+
+
+def _normalizar_direcao_queda(aguas: str, direcao: str) -> str:
+    validas = DIRECOES_POR_AGUAS.get(aguas, DIRECOES_POR_AGUAS["2 Águas"])
+    if direcao in validas:
+        return direcao
+    if aguas == "1 Água":
+        if "Oeste" in direcao or "Leste" in direcao:
+            return "Leste (+X)"
+        return "Sul (-Y)"
+    if aguas == "2 Águas":
+        if "Leste" in direcao or "Oeste" in direcao or "Y" in direcao:
+            return "Leste / Oeste (Cumeeira Y)"
+        return "Norte / Sul (Cumeeira X)"
+    return "Todas (4 Lados)"
+
+
+def criar_telhado_dict(
+    poly: Polygon,
+    idx: int = 1,
+    nome: str | None = None,
+    tipo_telha: str = "Telha Colonial",
+    aguas: str = "2 Águas",
+    direcao_queda: str = "Norte / Sul (Cumeeira X)",
+    modo_altura: str = "Por Inclinação (%)",
+    inclinacao_pct: float = 30.0,
+    altura_cumeeira: float = 1.20,
+    cota_base_offset: float = 0.00,
+    beiral: float = 0.00,
+    layer_origem: str = "",
+) -> dict:
+    minx, miny, maxx, maxy = poly.bounds
+    pt_in = poly.representative_point()
+    coords = [(round(c[0], 4), round(c[1], 4)) for c in list(poly.exterior.coords)]
+    dir_ok = _normalizar_direcao_queda(aguas, direcao_queda)
+    return {
+        "id": f"T{idx:02d}",
+        "ativo": True,
+        "nome": nome or f"Telhado {idx:02d}",
+        "area": round(float(poly.area), 2),
+        "cx": round(float(pt_in.x), 4),
+        "cy": round(float(pt_in.y), 4),
+        "bounds": [round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)],
+        "poligono": coords,
+        "tipo_telha": tipo_telha,
+        "aguas": aguas,
+        "direcao_queda": dir_ok,
+        "modo_altura": modo_altura,
+        "inclinacao_pct": float(inclinacao_pct),
+        "altura_cumeeira": float(altura_cumeeira),
+        "cota_base_offset": float(cota_base_offset),
+        "beiral": float(beiral),
+        "layer": layer_origem,
+    }
+
+
+def criar_telhado_por_bounds(bounds: list[float], idx: int = 1, nome: str = "Telhado Geral") -> dict:
+    minx, miny, maxx, maxy = [float(v) for v in bounds]
+    poly = box(minx, miny, maxx, maxy)
+    return criar_telhado_dict(poly, idx=idx, nome=nome, beiral=0.00)
+
+
+def extrair_telhados_dxf(dxf_bytes: bytes, layers_telhado: list[str], escala: float = 1.0) -> list[dict]:
+    """
+    Extrai múltiplos telhados a partir de polilinhas fechadas (ou laços fechados de linhas)
+    nas layers escolhidas. Quando a layer contiver linha dupla (ex.: platibanda interna e externa),
+    prioriza automaticamente o limite interno circunscrito.
+    """
+    if not dxf_bytes or not layers_telhado:
+        return []
+
+    doc = _ler_doc_dxf_bytes(dxf_bytes)
+    msp = doc.modelspace()
+
+    candidatos_poly = []  # lista de (Polygon, layer)
+    segs_abertos = []     # lista de (LineString, layer)
+
+    def _processar_ent(ent, ly: str, prof: int = 0):
+        if prof > 2 or ent is None:
+            return
+        dxft = ent.dxftype()
+        if dxft == "INSERT":
+            try:
+                for ve in ent.virtual_entities():
+                    _processar_ent(ve, ly, prof + 1)
+            except Exception:
+                pass
+            return
+
+        if dxft == "LWPOLYLINE":
+            pts = [(float(p[0]) * escala, float(p[1]) * escala) for p in ent.get_points(format="xy")]
+            if len(pts) >= 3:
+                fechada = bool(getattr(ent, "closed", False)) or (dist_2d(pts[0], pts[-1]) <= 0.08)
+                if fechada:
+                    p = Polygon(pts).buffer(0)
+                    for sub in _iterar_poligonos_sh(p):
+                        if sub.area >= 0.50:
+                            candidatos_poly.append((sub, ly))
+                    return
+            for p1, p2 in extrair_segmentos_entidade_dxf(ent, escala=escala, modo="parede"):
+                segs_abertos.append((LineString([p1, p2]), ly))
+
+        elif dxft == "POLYLINE":
+            pts = [(float(v.dxf.location.x) * escala, float(v.dxf.location.y) * escala) for v in ent.vertices]
+            if len(pts) >= 3:
+                fechada = bool(getattr(ent, "is_closed", False)) or (dist_2d(pts[0], pts[-1]) <= 0.08)
+                if fechada:
+                    p = Polygon(pts).buffer(0)
+                    for sub in _iterar_poligonos_sh(p):
+                        if sub.area >= 0.50:
+                            candidatos_poly.append((sub, ly))
+                    return
+            for p1, p2 in extrair_segmentos_entidade_dxf(ent, escala=escala, modo="parede"):
+                segs_abertos.append((LineString([p1, p2]), ly))
+
+        elif dxft in ("LINE", "MLINE", "ARC", "CIRCLE", "ELLIPSE", "SPLINE"):
+            for p1, p2 in extrair_segmentos_entidade_dxf(ent, escala=escala, modo="parede"):
+                segs_abertos.append((LineString([p1, p2]), ly))
+
+    for ly in layers_telhado:
+        for ent in msp.query(f'*[layer=="{ly}"]'):
+            _processar_ent(ent, ly)
+
+    # Também poligoniza linhas abertas que formem contornos fechados (com tolerância de 2 cm nos cantos)
+    if segs_abertos:
+        linhas_ext = []
+        for ls, _ in segs_abertos:
+            coords = list(ls.coords)
+            if len(coords) >= 2:
+                p1, p2 = coords[0], coords[-1]
+                L = dist_2d(p1, p2)
+                if L >= 0.05:
+                    ux, uy = (p2[0] - p1[0]) / L, (p2[1] - p1[1]) / L
+                    linhas_ext.append(
+                        LineString([(p1[0] - ux * 0.02, p1[1] - uy * 0.02), (p2[0] + ux * 0.02, p2[1] + uy * 0.02)])
+                    )
+        if linhas_ext:
+            ly_ref = segs_abertos[0][1]
+            for poly_loop in polygonize(unary_union(linhas_ext)):
+                if poly_loop.area >= 0.60 and poly_loop.length > 1e-4:
+                    # Filtra faixas finas (miolo de parede/platibanda dupla)
+                    if (2.0 * poly_loop.area) / poly_loop.length >= 0.35:
+                        candidatos_poly.append((poly_loop.buffer(0), ly_ref))
+
+    # Limpa polígonos finos e remove duplicatas geométricas
+    unicos = []  # (Polygon, layer)
+    for p, ly in candidatos_poly:
+        if p.is_empty or p.area < 0.60 or p.length < 1e-4:
+            continue
+        if (2.0 * p.area) / p.length < 0.35:
+            continue
+        p_simp = p.simplify(0.015, preserve_topology=True)
+        if p_simp.geom_type != "Polygon":
+            subs = list(_iterar_poligonos_sh(p_simp))
+            if not subs:
+                continue
+            p_simp = max(subs, key=lambda g: g.area)
+
+        duplicado = False
+        for p_ex, _ in unicos:
+            inter = p_simp.intersection(p_ex).area
+            iou = inter / max(p_simp.area + p_ex.area - inter, 1e-6)
+            if iou >= 0.92:
+                duplicado = True
+                break
+        if not duplicado:
+            unicos.append((p_simp, ly))
+
+    # Se houver contorno externo envolvendo um contorno interno próximo (platibanda dupla), mantém o limite interno
+    descartar = set()
+    for i, (pa, _) in enumerate(unicos):
+        for j, (pb, _) in enumerate(unicos):
+            if i == j or i in descartar or j in descartar:
+                continue
+            if pa.area > pb.area:
+                inter = pa.intersection(pb).area
+                if (inter / max(pb.area, 1e-6)) >= 0.95:
+                    # Diferença em formato de moldura estreita (platibanda/parede ao redor do telhado)
+                    dif = pa.difference(pb)
+                    if not dif.is_empty and dif.length > 1e-4:
+                        larg_borda = (2.0 * dif.area) / dif.length
+                        if larg_borda <= 0.65:
+                            descartar.add(i)
+
+    finais = [item for idx, item in enumerate(unicos) if idx not in descartar]
+    finais.sort(key=lambda item: (-round(item[0].representative_point().y, 1), round(item[0].representative_point().x, 1)))
+
+    telhados = []
+    for k, (poly, ly) in enumerate(finais, start=1):
+        telhados.append(criar_telhado_dict(poly, idx=k, layer_origem=ly))
+    return telhados
+
+
+def mesclar_telhados_sync(telhados_antigos: list[dict], telhados_novos: list[dict]) -> list[dict]:
+    """Smart Sync para múltiplos telhados: preserva configurações editadas por sobreposição de polígono."""
+    if not telhados_antigos:
+        return telhados_novos
+    if not telhados_novos:
+        return telhados_antigos
+
+    polys_ant = [Polygon(t["poligono"]).buffer(0) if len(t.get("poligono", [])) >= 4 else None for t in telhados_antigos]
+    polys_nov = [Polygon(t["poligono"]).buffer(0) if len(t.get("poligono", [])) >= 4 else None for t in telhados_novos]
+
+    pares = []
+    for in_idx, pn in enumerate(polys_nov):
+        if pn is None or pn.is_empty:
+            continue
+        for ia_idx, pa in enumerate(polys_ant):
+            if pa is None or pa.is_empty or not pn.intersects(pa):
+                continue
+            inter = pn.intersection(pa).area
+            if inter < 0.25:
+                continue
+            iou = inter / max(pn.area + pa.area - inter, 1e-6)
+            razao = inter / min(pn.area, pa.area)
+            if razao >= 0.35 or iou >= 0.25:
+                pares.append((iou, inter, in_idx, ia_idx))
+
+    pares.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    usados_n, usados_a = set(), set()
+
+    for _, _, in_idx, ia_idx in pares:
+        if in_idx in usados_n or ia_idx in usados_a:
+            continue
+        usados_n.add(in_idx)
+        usados_a.add(ia_idx)
+        ant = telhados_antigos[ia_idx]
+        nov = telhados_novos[in_idx]
+        for campo in (
+            "id",
+            "ativo",
+            "nome",
+            "tipo_telha",
+            "aguas",
+            "direcao_queda",
+            "modo_altura",
+            "inclinacao_pct",
+            "altura_cumeeira",
+            "cota_base_offset",
+            "beiral",
+        ):
+            if campo in ant:
+                nov[campo] = ant[campo]
+
+    ids_usados = {telhados_novos[i]["id"] for i in usados_n}
+    prox = 1
+    for i, t in enumerate(telhados_novos):
+        if i not in usados_n:
+            while f"T{prox:02d}" in ids_usados:
+                prox += 1
+            t["id"] = f"T{prox:02d}"
+            ids_usados.add(t["id"])
+
+    return telhados_novos
 
 
 def _painel_vertical(p1, p2, z0: float, z1: float):
@@ -21,19 +327,18 @@ def _painel_vertical(p1, p2, z0: float, z1: float):
 
 
 def _prisma_por_offset(p1, p2, offset_norm, z0: float, z1: float):
-    """Gera um prisma retangular de 8 vértices e 6 faces quadriláteras entre ±offset_norm."""
     if z1 <= z0 + 0.005 or math.hypot(p2[0] - p1[0], p2[1] - p1[1]) < 1e-4:
         return [], []
     ox, oy = offset_norm
     v = [
-        (p1[0] - ox, p1[1] - oy, z0),  # 0
-        (p2[0] - ox, p2[1] - oy, z0),  # 1
-        (p2[0] + ox, p2[1] + oy, z0),  # 2
-        (p1[0] + ox, p1[1] + oy, z0),  # 3
-        (p1[0] - ox, p1[1] - oy, z1),  # 4
-        (p2[0] - ox, p2[1] - oy, z1),  # 5
-        (p2[0] + ox, p2[1] + oy, z1),  # 6
-        (p1[0] + ox, p1[1] + oy, z1),  # 7
+        (p1[0] - ox, p1[1] - oy, z0),
+        (p2[0] - ox, p2[1] - oy, z0),
+        (p2[0] + ox, p2[1] + oy, z0),
+        (p1[0] + ox, p1[1] + oy, z0),
+        (p1[0] - ox, p1[1] - oy, z1),
+        (p2[0] - ox, p2[1] - oy, z1),
+        (p2[0] + ox, p2[1] + oy, z1),
+        (p1[0] + ox, p1[1] + oy, z1),
     ]
     quads = [
         (0, 3, 2, 1),
@@ -97,84 +402,339 @@ def _poligono_extrusao_quads(coords_2d: list, z0: float, z1: float):
     return verts, quads
 
 
-def gerar_geometria_telhado(bounds: list[float], cfg_telhado: dict, z_base_telhado: float) -> dict:
-    tipo_geom = cfg_telhado.get("tipo_geometria", "2 Águas (Cumeeira X)")
-    if tipo_geom == "Sem Telhado":
-        return {
-            "faces": [],
-            "tipo_telha": cfg_telhado.get("tipo_telha", "Telha Colonial"),
-            "z_cumeeira": z_base_telhado,
-            "z_base": z_base_telhado,
-            "h_cumeeira": 0.0,
-        }
+def _area_sinalizada(pts: list[tuple[float, float]]) -> float:
+    s = 0.0
+    n = len(pts)
+    for i in range(n):
+        x1, y1 = pts[i]
+        x2, y2 = pts[(i + 1) % n]
+        s += x1 * y2 - x2 * y1
+    return 0.5 * s
 
-    minx, miny, maxx, maxy = bounds
-    beiral = float(cfg_telhado.get("beiral", 0.60))
-    x0, y0, x1, y1 = minx - beiral, miny - beiral, maxx + beiral, maxy + beiral
-    lx, ly = x1 - x0, y1 - y0
-    xm, ym = 0.5 * (x0 + x1), 0.5 * (y0 + y1)
 
-    modo_altura = cfg_telhado.get("modo_altura", "Por Inclinação (%)")
-    incl_pct = float(cfg_telhado.get("inclinacao_pct", 30.0))
-    h_cumeeira_user = float(cfg_telhado.get("altura_cumeeira", 1.20))
+def _ponto_no_triangulo_2d(p, a, b, c) -> bool:
+    def _cr(o, u, v):
+        return (u[0] - o[0]) * (v[1] - o[1]) - (u[1] - o[1]) * (v[0] - o[0])
+
+    c1 = _cr(a, b, p)
+    c2 = _cr(b, c, p)
+    c3 = _cr(c, a, p)
+    return (c1 >= -1e-9 and c2 >= -1e-9 and c3 >= -1e-9) or (c1 <= 1e-9 and c2 <= 1e-9 and c3 <= 1e-9)
+
+
+def _triangular_poligono_simples_2d(pts_in: list[tuple[float, float]]) -> list[list[tuple[float, float]]]:
+    """
+    Converte polígono 2D simples (convexo ou côncavo, como telhados em L) em triângulos/quads limpos.
+    Para 3 ou 4 vértices convexos, mantém 1 única face (vértices mínimos).
+    """
+    pts = list(pts_in)
+    if len(pts) > 1 and dist_2d(pts[0], pts[-1]) < 1e-5:
+        pts = pts[:-1]
+    if len(pts) < 3:
+        return []
+    if _area_sinalizada(pts) < 0:
+        pts.reverse()
+
+    # Se tiver 3 vértices ou 4 vértices convexos, devolve face única sem dividir
+    if len(pts) == 3:
+        return [pts]
+    if len(pts) == 4:
+        convexo = True
+        for i in range(4):
+            a, b, c = pts[(i - 1) % 4], pts[i], pts[(i + 1) % 4]
+            if (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0]) < -1e-6:
+                convexo = False
+                break
+        if convexo:
+            return [pts]
+
+    # Ear-clipping robusto para polígonos côncavos (ex.: telhado em L ou T)
+    rest = list(pts)
+    tris = []
+    guarda = len(rest) * len(rest) + 10
+    while len(rest) > 3 and guarda > 0:
+        guarda -= 1
+        cortou = False
+        n = len(rest)
+        for i in range(n):
+            a = rest[(i - 1) % n]
+            b = rest[i]
+            c = rest[(i + 1) % n]
+            cross = (b[0] - a[0]) * (c[1] - a[1]) - (b[1] - a[1]) * (c[0] - a[0])
+            if cross <= 1e-7:
+                continue
+            tem_dentro = False
+            for j in range(n):
+                if j in ((i - 1) % n, i, (i + 1) % n):
+                    continue
+                if _ponto_no_triangulo_2d(rest[j], a, b, c):
+                    tem_dentro = True
+                    break
+            if not tem_dentro:
+                tris.append([a, b, c])
+                rest.pop(i)
+                cortou = True
+                break
+        if not cortou:
+            break
+
+    if len(rest) == 3:
+        tris.append(rest)
+    elif len(rest) > 3:
+        for i in range(1, len(rest) - 1):
+            tris.append([rest[0], rest[i], rest[i + 1]])
+    return tris
+
+
+def _poligono_para_faces_simples(poly: Polygon) -> list[Polygon]:
+    """Se o polígono tiver furo interno (ex.: jardim de inverno), divide em polígonos simples sem furos."""
+    if poly.is_empty or poly.area < 0.02:
+        return []
+    if not poly.interiors:
+        return [poly]
+    hole = poly.interiors[0]
+    cx_h = sum(c[0] for c in hole.coords) / len(hole.coords)
+    minx, miny, maxx, maxy = poly.bounds
+    linha_corte = LineString([(cx_h, miny - 1.0), (cx_h, maxy + 1.0)])
+    partes = []
+    try:
+        for sub in _iterar_poligonos_sh(split(poly, linha_corte)):
+            partes.extend(_poligono_para_faces_simples(sub))
+    except Exception:
+        partes.append(Polygon(poly.exterior.coords))
+    return partes
+
+
+def _levantar_poligono_plano(poly: Polygon, z_func, z0: float) -> tuple[list, list, list]:
+    """
+    Eleva um polígono 2D para uma superfície plana inclinada z = z_func(x, y),
+    retornando (faces_inclinadas, faces_oitoes, arestas_contorno).
+    """
+    faces = []
+    oitoes = []
+    arestas = []
+
+    for sub in _poligono_para_faces_simples(poly):
+        sub_s = sub.simplify(0.01, preserve_topology=True)
+        if sub_s.is_empty or sub_s.geom_type != "Polygon" or sub_s.area < 0.02:
+            continue
+        coords = list(sub_s.exterior.coords)
+        if len(coords) < 4:
+            continue
+
+        # Arestas do perímetro real do pano de água (sem arestas internas da triangulação)
+        for i in range(len(coords) - 1):
+            pa, pb = coords[i], coords[i + 1]
+            za, zb = z_func(pa[0], pa[1]), z_func(pb[0], pb[1])
+            arestas.append(((pa[0], pa[1], za), (pb[0], pb[1], zb)))
+            # Oitão / fechamento lateral quando o bordo está elevado acima da cota base
+            if za > z0 + 0.015 or zb > z0 + 0.015:
+                if za > z0 + 0.015 and zb > z0 + 0.015:
+                    oitoes.append([(pa[0], pa[1], z0), (pb[0], pb[1], z0), (pb[0], pb[1], zb), (pa[0], pa[1], za)])
+                elif za > z0 + 0.015:
+                    oitoes.append([(pa[0], pa[1], z0), (pb[0], pb[1], z0), (pa[0], pa[1], za)])
+                else:
+                    oitoes.append([(pa[0], pa[1], z0), (pb[0], pb[1], z0), (pb[0], pb[1], zb)])
+
+        for face_2d in _triangular_poligono_simples_2d(coords):
+            faces.append([(p[0], p[1], z_func(p[0], p[1])) for p in face_2d])
+
+    return faces, oitoes, arestas
+
+
+def gerar_geometria_um_telhado(telhado_cfg: dict, z_ref_laje_topo: float) -> dict:
+    """
+    Gera a geometria 3D exata de um único telhado circunscrito ao seu polígono fechado,
+    respeitando número de águas (1, 2 ou 4), direção de queda das águas, inclinação ou altura da cumeeira.
+    """
+    poly_base = Polygon(telhado_cfg["poligono"]).buffer(0)
+    if poly_base.is_empty:
+        return {"id": telhado_cfg.get("id", "T01"), "nome": telhado_cfg.get("nome", "Telhado"), "faces": [], "oitoes": [], "arestas_contorno": [], "vetores_queda": [], "z_base": z_ref_laje_topo, "z_cumeeira": z_ref_laje_topo, "h_cumeeira": 0.0, "inclinacao_efetiva_pct": 0.0}
+
+    beiral = float(telhado_cfg.get("beiral", 0.0))
+    if abs(beiral) > 1e-4:
+        poly_ef = poly_base.buffer(beiral, join_style=2, mitre_limit=2.0)
+        if poly_ef.is_empty:
+            poly_ef = poly_base
+        elif poly_ef.geom_type != "Polygon":
+            subs = list(_iterar_poligonos_sh(poly_ef))
+            poly_ef = max(subs, key=lambda g: g.area) if subs else poly_base
+    else:
+        poly_ef = poly_base
+
+    minx, miny, maxx, maxy = poly_ef.bounds
+    lx = max(0.10, maxx - minx)
+    ly = max(0.10, maxy - miny)
+    xm, ym = 0.5 * (minx + maxx), 0.5 * (miny + maxy)
+
+    aguas = str(telhado_cfg.get("aguas", "2 Águas"))
+    dir_queda = _normalizar_direcao_queda(aguas, str(telhado_cfg.get("direcao_queda", "")))
+    tipo_telha = str(telhado_cfg.get("tipo_telha", "Telha Colonial"))
+    modo_altura = str(telhado_cfg.get("modo_altura", "Por Inclinação (%)"))
+    incl_user = max(1.0, float(telhado_cfg.get("inclinacao_pct", 30.0)))
+    h_user = max(0.05, float(telhado_cfg.get("altura_cumeeira", 1.20)))
+    z0 = z_ref_laje_topo + float(telhado_cfg.get("cota_base_offset", 0.0))
+
+    if aguas == "1 Água":
+        vao = ly if dir_queda in ("Sul (-Y)", "Norte (+Y)") else lx
+    elif aguas == "2 Águas":
+        vao = (ly / 2.0) if "X" in dir_queda else (lx / 2.0)
+    else:
+        vao = min(lx, ly) / 2.0
 
     if modo_altura == "Por Inclinação (%)":
-        if tipo_geom == "1 Água":
-            h_cum = ly * (incl_pct / 100.0)
-        elif tipo_geom == "2 Águas (Cumeeira X)":
-            h_cum = (ly / 2.0) * (incl_pct / 100.0)
-        elif tipo_geom == "2 Águas (Cumeeira Y)":
-            h_cum = (lx / 2.0) * (incl_pct / 100.0)
+        h_cum = vao * (incl_user / 100.0)
+        incl_ef = incl_user
+    else:
+        h_cum = h_user
+        incl_ef = (h_cum / max(vao, 0.05)) * 100.0
+
+    faces_total = []
+    oitoes_total = []
+    arestas_total = []
+    vetores_queda = []  # lista de ((x0,y0), (x1,y1)) apontando no sentido da queda da água
+
+    def _add_seta_queda(poly_agua: Polygon, dx_q: float, dy_q: float):
+        if poly_agua.is_empty or poly_agua.area < 0.15:
+            return
+        pt = poly_agua.representative_point()
+        bx0, by0, bx1, by1 = poly_agua.bounds
+        comp = max(0.35, min(1.30, 0.28 * min(bx1 - bx0, by1 - by0)))
+        vetores_queda.append(
+            (
+                (pt.x - dx_q * comp * 0.5, pt.y - dy_q * comp * 0.5),
+                (pt.x + dx_q * comp * 0.5, pt.y + dy_q * comp * 0.5),
+            )
+        )
+
+    def _aplicar_pano(regiao_clip: Polygon, z_fn, dx_q: float, dy_q: float):
+        inter = poly_ef.intersection(regiao_clip)
+        for sub in _iterar_poligonos_sh(inter):
+            if sub.area < 0.04:
+                continue
+            f_sub, o_sub, a_sub = _levantar_poligono_plano(sub, z_fn, z0)
+            faces_total.extend(f_sub)
+            oitoes_total.extend(o_sub)
+            arestas_total.extend(a_sub)
+            _add_seta_queda(sub, dx_q, dy_q)
+
+    pad = 1.0
+    if aguas == "1 Água":
+        if dir_queda == "Sul (-Y)":
+            _aplicar_pano(poly_ef, lambda x, y: z0 + h_cum * (y - miny) / ly, 0.0, -1.0)
+        elif dir_queda == "Norte (+Y)":
+            _aplicar_pano(poly_ef, lambda x, y: z0 + h_cum * (maxy - y) / ly, 0.0, 1.0)
+        elif dir_queda == "Leste (+X)":
+            _aplicar_pano(poly_ef, lambda x, y: z0 + h_cum * (maxx - x) / lx, 1.0, 0.0)
+        else:  # Oeste (-X)
+            _aplicar_pano(poly_ef, lambda x, y: z0 + h_cum * (x - minx) / lx, -1.0, 0.0)
+
+    elif aguas == "2 Águas":
+        if "X" in dir_queda:
+            # Cumeeira correndo em X (y = ym), águas caem para Sul (-Y) e Norte (+Y)
+            reg_sul = box(minx - pad, miny - pad, maxx + pad, ym)
+            reg_norte = box(minx - pad, ym, maxx + pad, maxy + pad)
+            _aplicar_pano(reg_sul, lambda x, y: z0 + h_cum * (y - miny) / (ly / 2.0), 0.0, -1.0)
+            _aplicar_pano(reg_norte, lambda x, y: z0 + h_cum * (maxy - y) / (ly / 2.0), 0.0, 1.0)
         else:
-            h_cum = (min(lx, ly) / 2.0) * (incl_pct / 100.0)
-    else:
-        h_cum = h_cumeeira_user
+            # Cumeeira correndo em Y (x = xm), águas caem para Oeste (-X) e Leste (+X)
+            reg_oeste = box(minx - pad, miny - pad, xm, maxy + pad)
+            reg_leste = box(xm, miny - pad, maxx + pad, maxy + pad)
+            _aplicar_pano(reg_oeste, lambda x, y: z0 + h_cum * (x - minx) / (lx / 2.0), -1.0, 0.0)
+            _aplicar_pano(reg_leste, lambda x, y: z0 + h_cum * (maxx - x) / (lx / 2.0), 1.0, 0.0)
 
-    z0 = z_base_telhado
-    zc = z_base_telhado + h_cum
-    faces = []
-
-    if tipo_geom == "1 Água":
-        faces.append([(x0, y0, z0), (x1, y0, z0), (x1, y1, zc), (x0, y1, zc)])
-    elif tipo_geom == "2 Águas (Cumeeira X)":
-        faces.append([(x0, y0, z0), (x1, y0, z0), (x1, ym, zc), (x0, ym, zc)])
-        faces.append([(x1, y1, z0), (x0, y1, z0), (x0, ym, zc), (x1, ym, zc)])
-        faces.append([(x0, y0, z0), (x0, y1, z0), (x0, ym, zc)])
-        faces.append([(x1, y1, z0), (x1, y0, z0), (x1, ym, zc)])
-    elif tipo_geom == "2 Águas (Cumeeira Y)":
-        faces.append([(x0, y0, z0), (xm, y0, zc), (xm, y1, zc), (x0, y1, z0)])
-        faces.append([(x1, y1, z0), (xm, y1, zc), (xm, y0, zc), (x1, y0, z0)])
-        faces.append([(x0, y0, z0), (x1, y0, z0), (xm, y0, zc)])
-        faces.append([(x1, y1, z0), (x0, y1, z0), (xm, y1, zc)])
-    else:
+    else:  # 4 Águas
         if lx >= ly:
             d = ly / 2.0
-            rx0, rx1 = x0 + d, x1 - d
-            faces.append([(x0, y0, z0), (x1, y0, z0), (rx1, ym, zc), (rx0, ym, zc)])
-            faces.append([(x1, y1, z0), (x0, y1, z0), (rx0, ym, zc), (rx1, ym, zc)])
-            faces.append([(x0, y1, z0), (x0, y0, z0), (rx0, ym, zc)])
-            faces.append([(x1, y0, z0), (x1, y1, z0), (rx1, ym, zc)])
+            rx0, rx1 = minx + d, maxx - d
+            reg_s = Polygon([(minx - pad, miny - pad), (maxx + pad, miny - pad), (rx1, ym), (rx0, ym)])
+            reg_n = Polygon([(maxx + pad, maxy + pad), (minx - pad, maxy + pad), (rx0, ym), (rx1, ym)])
+            reg_w = Polygon([(minx - pad, maxy + pad), (minx - pad, miny - pad), (rx0, ym)])
+            reg_e = Polygon([(maxx + pad, miny - pad), (maxx + pad, maxy + pad), (rx1, ym)])
+            _aplicar_pano(reg_s, lambda x, y: z0 + h_cum * (y - miny) / d, 0.0, -1.0)
+            _aplicar_pano(reg_n, lambda x, y: z0 + h_cum * (maxy - y) / d, 0.0, 1.0)
+            _aplicar_pano(reg_w, lambda x, y: z0 + h_cum * (x - minx) / d, -1.0, 0.0)
+            _aplicar_pano(reg_e, lambda x, y: z0 + h_cum * (maxx - x) / d, 1.0, 0.0)
         else:
             d = lx / 2.0
-            ry0, ry1 = y0 + d, y1 - d
-            faces.append([(x0, y0, z0), (xm, ry0, zc), (xm, ry1, zc), (x0, y1, z0)])
-            faces.append([(x1, y1, z0), (xm, ry1, zc), (xm, ry0, zc), (x1, y0, z0)])
-            faces.append([(x0, y0, z0), (x1, y0, z0), (xm, ry0, zc)])
-            faces.append([(x1, y1, z0), (x0, y1, z0), (xm, ry1, zc)])
+            ry0, ry1 = miny + d, maxy - d
+            reg_w = Polygon([(minx - pad, miny - pad), (xm, ry0), (xm, ry1), (minx - pad, maxy + pad)])
+            reg_e = Polygon([(maxx + pad, maxy + pad), (xm, ry1), (xm, ry0), (maxx + pad, miny - pad)])
+            reg_s = Polygon([(minx - pad, miny - pad), (maxx + pad, miny - pad), (xm, ry0)])
+            reg_n = Polygon([(maxx + pad, maxy + pad), (minx - pad, maxy + pad), (xm, ry1)])
+            _aplicar_pano(reg_w, lambda x, y: z0 + h_cum * (x - minx) / d, -1.0, 0.0)
+            _aplicar_pano(reg_e, lambda x, y: z0 + h_cum * (maxx - x) / d, 1.0, 0.0)
+            _aplicar_pano(reg_s, lambda x, y: z0 + h_cum * (y - miny) / d, 0.0, -1.0)
+            _aplicar_pano(reg_n, lambda x, y: z0 + h_cum * (maxy - y) / d, 0.0, 1.0)
+
+    # Em 2 águas ou 4 águas, limpa oitões internos criados exatamente sob a linha da cumeeira/espigão
+    oitoes_externos = []
+    borda_ext = poly_ef.boundary
+    for f_o in oitoes_total:
+        xm_o = sum(p[0] for p in f_o) / len(f_o)
+        ym_o = sum(p[1] for p in f_o) / len(f_o)
+        if borda_ext.distance(Point(xm_o, ym_o)) <= 0.04:
+            oitoes_externos.append(f_o)
+
+    z_max_real = max([p[2] for f in faces_total for p in f] + [z0])
+    return {
+        "id": telhado_cfg.get("id", "T01"),
+        "nome": telhado_cfg.get("nome", "Telhado"),
+        "tipo_telha": tipo_telha,
+        "aguas": aguas,
+        "direcao_queda": dir_queda,
+        "z_base": round(z0, 3),
+        "z_cumeeira": round(z_max_real, 3),
+        "h_cumeeira": round(max(0.0, z_max_real - z0), 3),
+        "inclinacao_efetiva_pct": round(incl_ef, 1),
+        "faces": faces_total,
+        "oitoes": oitoes_externos,
+        "arestas_contorno": arestas_total,
+        "vetores_queda": vetores_queda,
+        "poligono_efetivo": [(round(c[0], 4), round(c[1], 4)) for c in list(poly_ef.exterior.coords)],
+        "bounds_telhado": [round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)],
+    }
+
+
+def gerar_geometria_telhados(dados: dict, cfg_global: dict, z_base_padrao: float) -> dict:
+    """Gera a geometria 3D de todos os telhados ativos (múltiplas polilinhas fechadas)."""
+    lista_cfg = [t for t in dados.get("telhados", []) if t.get("ativo", True)]
+    resultados = []
+    todas_faces = []
+    todos_oitoes = []
+
+    for t_cfg in lista_cfg:
+        res = gerar_geometria_um_telhado(t_cfg, z_base_padrao)
+        if res["faces"]:
+            resultados.append(res)
+            todas_faces.extend(res["faces"])
+            todos_oitoes.extend(res["oitoes"])
+
+    if not resultados:
+        return {
+            "lista": [],
+            "faces": [],
+            "oitoes": [],
+            "z_base": z_base_padrao,
+            "z_cumeeira": z_base_padrao,
+            "h_cumeeira": 0.0,
+            "tipo_telha": "Telha Colonial",
+            "tipo_geometria": "Sem Telhado",
+        }
 
     return {
-        "faces": faces,
-        "tipo_telha": cfg_telhado.get("tipo_telha", "Telha Colonial"),
-        "tipo_geometria": tipo_geom,
-        "z_base": z0,
-        "z_cumeeira": round(zc, 3),
-        "h_cumeeira": round(h_cum, 3),
-        "bounds_telhado": [x0, y0, x1, y1],
+        "lista": resultados,
+        "faces": todas_faces,
+        "oitoes": todos_oitoes,
+        "z_base": min(r["z_base"] for r in resultados),
+        "z_cumeeira": max(r["z_cumeeira"] for r in resultados),
+        "h_cumeeira": round(max(r["h_cumeeira"] for r in resultados), 3),
+        "tipo_telha": resultados[0]["tipo_telha"],
+        "tipo_geometria": resultados[0]["aguas"],
     }
 
 
 def _reajustar_p1_p2_por_largura(p1_v, p2_v, largura_nova: float):
-    """Recalcula p1_vao e p2_vao mantendo o centro e direção se o usuário alterar a largura."""
     cx = 0.5 * (p1_v[0] + p2_v[0])
     cy = 0.5 * (p1_v[1] + p2_v[1])
     dx, dy = p2_v[0] - p1_v[0], p2_v[1] - p1_v[1]
@@ -187,10 +747,6 @@ def _reajustar_p1_p2_por_largura(p1_v, p2_v, largura_nova: float):
 
 
 def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
-    """
-    Constrói a maquete 3D com faces reais das paredes, fechamentos de peitoril e bandeira,
-    vergas/contravergas (10cm/+30cm), portas, janelas, pilares, vigas, lajes, gesso, elétrica e telhado.
-    """
     z_piso_base = float(cfg_global.get("nivel_piso_base", 0.0))
     esp_laje_piso = float(cfg_global.get("espessura_laje_piso", 0.12))
     z_laje_sup = float(cfg_global.get("nivel_laje_sup", 2.90))
@@ -212,17 +768,18 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "gesso": [],
         "eletrica": [],
         "telhado": [],
+        "telhado_oitoes": [],
     }
     contornos_base = []
     quadros_portas = []
     quadros_janelas = []
 
-    # 1. Faces reais das paredes do AutoCAD (4 vértices cada)
+    # 1. Faces reais das paredes do AutoCAD
     for p1, p2 in paredes_segs:
         malhas["paredes"].append(_painel_vertical(p1, p2, z_piso_base, z_laje_sup))
         contornos_base.append((p1, p2, z_piso_base))
 
-    # 2. Esquadrias (Portas e Janelas) + Fechamento de Peitoril/Bandeira + Vergas/Contravergas
+    # 2. Esquadrias + Peitoril/Bandeira + Vergas/Contravergas
     for esq in dados.get("esquadrias", []):
         p1_v, p2_v = _reajustar_p1_p2_por_largura(esq["p1_vao"], esq["p2_vao"], float(esq["largura"]))
         off_pad = tuple(esq.get("offset_norm", (0.0, 0.075)))
@@ -270,7 +827,6 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
             quadros_janelas.append(item_quadro)
             malhas["janelas"].append(_prisma_retangular_orientado(p1_v, p2_v, 0.05, z_inf, z_sup))
 
-        # Contraverga + Alvenaria de Peitoril (Janelas)
         if not eh_porta and peit >= 0.15 and alt_verga > 0.005:
             z_base_cv = max(z_piso_base, z_inf - alt_verga)
             malhas["vergas"].append(_prisma_por_offset(p1_ext, p2_ext, off_n, z_base_cv, z_inf))
@@ -279,7 +835,6 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         elif z_inf > z_piso_base + 0.01 and not eh_porta:
             malhas["paredes"].append(_prisma_por_offset(p1_v, p2_v, off_n, z_piso_base, z_inf))
 
-        # Verga superior + Bandeira acima da verga (Portas e Janelas)
         if z_sup < z_laje_sup - 0.01:
             z_topo_vg = min(z_laje_sup, z_sup + alt_verga)
             if alt_verga > 0.005 and z_topo_vg > z_sup + 0.005:
@@ -301,7 +856,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
             _prisma_retangular_orientado((vg["x1"], vg["y1"]), (vg["x2"], vg["y2"]), float(vg["largura"]), z0_v, z1_v)
         )
 
-    # 5. Lajes inferior e superior
+    # 5. Lajes
     bminx, bminy, bmaxx, bmaxy = dados.get("bounds_gerais", [0, 0, 8, 6])
     malhas["laje_piso"].append(
         _prisma_eixo_alinhado(bminx - 0.15, bminy - 0.15, bmaxx + 0.15, bmaxy + 0.15, z_piso_base - esp_laje_piso, z_piso_base)
@@ -310,7 +865,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         _prisma_eixo_alinhado(bminx - 0.15, bminy - 0.15, bmaxx + 0.15, bmaxy + 0.15, z_laje_sup, z_laje_sup + esp_laje_sup)
     )
 
-    # 6. Forro de gesso (1,5 cm) opcional e marcadores clicáveis de ambientes
+    # 6. Forro de gesso opcional e marcadores clicáveis de ambientes
     rotulos_ambientes = []
     for amb in dados.get("ambientes", []):
         z_p_amb = float(amb.get("nivel_piso", 0.0))
@@ -345,13 +900,10 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
             _prisma_eixo_alinhado(el["x"] - larg / 2.0, el["y"] - 0.04, el["x"] + larg / 2.0, el["y"] + 0.04, zc - alt / 2.0, zc + alt / 2.0)
         )
 
-    # 8. Telhado
-    telhado_info = gerar_geometria_telhado(
-        dados.get("bounds_gerais", [0, 0, 8, 6]),
-        cfg_global.get("telhado", {}),
-        z_base_telhado=z_laje_sup + esp_laje_sup,
-    )
+    # 8. Múltiplos Telhados Circunscritos
+    telhado_info = gerar_geometria_telhados(dados, cfg_global, z_base_padrao=z_laje_sup + esp_laje_sup)
     malhas["telhado"] = telhado_info["faces"]
+    malhas["telhado_oitoes"] = telhado_info["oitoes"]
 
     return {
         "malhas": malhas,
@@ -402,7 +954,6 @@ def _combinar_para_plotly_mesh(lista_prismas: list):
 
 
 def _amostrar_retangulo_3d(p1, p2, z0: float, z1: float, n_div: int = 6):
-    """Subdivide as 4 arestas do quadro 3D para permitir clique e hover em qualquer trecho da linha."""
     cantos = [
         (p1[0], p1[1], z0),
         (p2[0], p2[1], z0),
@@ -425,11 +976,6 @@ def _amostrar_retangulo_3d(p1, p2, z0: float, z1: float, n_div: int = 6):
 
 
 def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> go.Figure:
-    """
-    Visualização 3D Raio-X interativa:
-    - Vãos de Porta e Janela subdivididos com customdata (ID) para clique direto na linha
-    - Marcadores de Ambientes clicáveis para renomear e ajustar forro/piso direto no 3D
-    """
     malhas = modelo_3d["malhas"]
     fig = go.Figure()
 
@@ -490,7 +1036,7 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
             )
         )
 
-    # 4. Vãos de Porta e Janela clicáveis em qualquer trecho da linha
+    # 4. Vãos de Porta e Janela clicáveis
     for lista_q, cor_q, nome_q in [
         (modelo_3d.get("quadros_portas", []), "#d97706", "Vãos de Porta (3D)"),
         (modelo_3d.get("quadros_janelas", []), "#0284c7", "Vãos de Janela (3D)"),
@@ -515,7 +1061,7 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
                 )
             )
 
-    # 5. Marcadores clicáveis dos Ambientes no piso (permite renomear/editar gesso direto no 3D)
+    # 5. Marcadores clicáveis dos Ambientes
     rots_amb = modelo_3d.get("rotulos_ambientes", [])
     if rots_amb:
         fig.add_trace(
@@ -572,39 +1118,74 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
             )
         )
 
-    # 7. Telhado
-    faces_telhado = malhas.get("telhado", [])
-    if faces_telhado:
-        tipo_telha = modelo_3d["telhado_info"].get("tipo_telha", "Telha Colonial")
-        cor_telha = "#bf5b37" if "Colonial" in tipo_telha else ("#78909c" if "Trapezoidal" in tipo_telha else "#90a4ae")
-        tx, ty, tz, ti, tj, tk = [], [], [], [], [], []
-        ex, ey, ez = [], [], []
-        off = 0
-        for f in faces_telhado:
-            for p in f:
-                tx.append(p[0]); ty.append(p[1]); tz.append(p[2])
-            ti.append(off); tj.append(off + 1); tk.append(off + 2)
-            if len(f) == 4:
-                ti.append(off); tj.append(off + 2); tk.append(off + 3)
-            for idx_p in range(len(f)):
-                pa, pb = f[idx_p], f[(idx_p + 1) % len(f)]
-                ex.extend([pa[0], pb[0], None]); ey.extend([pa[1], pb[1], None]); ez.extend([pa[2], pb[2], None])
-            off += len(f)
-        fig.add_trace(
-            go.Mesh3d(
-                x=tx, y=ty, z=tz, i=ti, j=tj, k=tk,
-                color=cor_telha, opacity=0.35,
-                name=f"Telhado ({tipo_telha})", legendgroup="telhado",
-                visible="legendonly", flatshading=True, hoverinfo="skip",
+    # 7. Múltiplos Telhados (com arestas de água/cumeeira e oitões)
+    lista_telhados = modelo_3d.get("telhado_info", {}).get("lista", [])
+    if lista_telhados:
+        for idx_t, t_res in enumerate(lista_telhados):
+            tipo_telha = t_res.get("tipo_telha", "Telha Colonial")
+            cor_telha = "#bf5b37" if "Colonial" in tipo_telha else ("#607d8b" if "Trapezoidal" in tipo_telha else "#90a4ae")
+            cor_borda = "#5d2906" if "Colonial" in tipo_telha else "#263238"
+            tx, ty, tz, ti, tj, tk = [], [], [], [], [], []
+            off = 0
+            for f in t_res.get("faces", []):
+                for p in f:
+                    tx.append(p[0]); ty.append(p[1]); tz.append(p[2])
+                ti.append(off); tj.append(off + 1); tk.append(off + 2)
+                if len(f) == 4:
+                    ti.append(off); tj.append(off + 2); tk.append(off + 3)
+                off += len(f)
+
+            rot_t = f"Telhado: {t_res['id']} ({t_res['aguas']} • {t_res['inclinacao_efetiva_pct']:.0f}%)"
+            hover_t = (
+                f"<b>{t_res['id']} — {t_res['nome']}</b><br>"
+                f"{tipo_telha} | {t_res['aguas']}<br>"
+                f"Queda: {t_res['direcao_queda']}<br>"
+                f"Incl: {t_res['inclinacao_efetiva_pct']:.1f}% | h={t_res['h_cumeeira']:.2f}m (Cota +{t_res['z_cumeeira']:.2f}m)"
             )
-        )
-        fig.add_trace(
-            go.Scatter3d(
-                x=ex, y=ey, z=ez, mode="lines",
-                line=dict(color="#4e342e", width=2.0),
-                legendgroup="telhado", showlegend=False, visible="legendonly", hoverinfo="skip",
-            )
-        )
+            if tx:
+                fig.add_trace(
+                    go.Mesh3d(
+                        x=tx, y=ty, z=tz, i=ti, j=tj, k=tk,
+                        color=cor_telha, opacity=0.45,
+                        name=rot_t, legendgroup="telhados",
+                        showlegend=True, flatshading=True,
+                        hovertext=hover_t, hoverinfo="text",
+                    )
+                )
+
+            # Arestas limpas das águas e cumeeira
+            ax, ay, az = [], [], []
+            for pa, pb in t_res.get("arestas_contorno", []):
+                ax.extend([pa[0], pb[0], None])
+                ay.extend([pa[1], pb[1], None])
+                az.extend([pa[2], pb[2], None])
+            if ax:
+                fig.add_trace(
+                    go.Scatter3d(
+                        x=ax, y=ay, z=az, mode="lines",
+                        line=dict(color=cor_borda, width=2.4),
+                        legendgroup="telhados", showlegend=False, hoverinfo="skip",
+                    )
+                )
+
+            # Oitões / fechamentos laterais sutis
+            ox, oy, oz, oi, oj, ok = [], [], [], [], [], []
+            off_o = 0
+            for f in t_res.get("oitoes", []):
+                for p in f:
+                    ox.append(p[0]); oy.append(p[1]); oz.append(p[2])
+                oi.append(off_o); oj.append(off_o + 1); ok.append(off_o + 2)
+                if len(f) == 4:
+                    oi.append(off_o); oj.append(off_o + 2); ok.append(off_o + 3)
+                off_o += len(f)
+            if ox:
+                fig.add_trace(
+                    go.Mesh3d(
+                        x=ox, y=oy, z=oz, i=oi, j=oj, k=ok,
+                        color="#94a3b8", opacity=0.25,
+                        legendgroup="telhados", showlegend=False, flatshading=True, hoverinfo="skip",
+                    )
+                )
 
     # 8. Plano de Corte / Linha de Vista ativa
     if plano_corte:
@@ -657,7 +1238,7 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
 
 
 def exportar_maquete_3d_dxf(modelo_3d: dict) -> bytes:
-    """Exporta a maquete 3D em DXF (3DFACE quadriláteros de vértices mínimos)."""
+    """Exporta a maquete 3D em DXF (3DFACE quadriláteros de vértices mínimos + múltiplos telhados)."""
     doc = ezdxf.new("R2010")
     msp = doc.modelspace()
 
@@ -675,7 +1256,7 @@ def exportar_maquete_3d_dxf(modelo_3d: dict) -> bytes:
         "eletrica": ("3D_ELETRICA", 1),
     }
 
-    for layer, cor in list(mapa_layers.values()) + [("3D_TELHADO", 14)]:
+    for layer, cor in list(mapa_layers.values()) + [("3D_TELHADO", 14), ("3D_TELHADO_OITOES", 8)]:
         doc.layers.add(layer, color=cor)
 
     malhas = modelo_3d["malhas"]
@@ -688,6 +1269,10 @@ def exportar_maquete_3d_dxf(modelo_3d: dict) -> bytes:
     for face in malhas.get("telhado", []):
         pts = list(face) if len(face) == 4 else [face[0], face[1], face[2], face[2]]
         msp.add_3dface(pts, dxfattribs={"layer": "3D_TELHADO"})
+
+    for face in malhas.get("telhado_oitoes", []):
+        pts = list(face) if len(face) == 4 else [face[0], face[1], face[2], face[2]]
+        msp.add_3dface(pts, dxfattribs={"layer": "3D_TELHADO_OITOES"})
 
     stream = io.StringIO()
     doc.write(stream)
@@ -705,7 +1290,7 @@ def _ifc_guid() -> str:
 
 
 def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> bytes:
-    """Exporta IFC4 (ISO-10303-21) nativo compatível com Blender (Bonsai), SketchUp e Ingetrazo."""
+    """Exporta IFC4 (ISO-10303-21) nativo com paredes, esquadrias, vergas, estrutura, gesso e múltiplos telhados (IFCROOF)."""
     linhas = []
     nid = [1]
 
@@ -719,7 +1304,7 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
     add("IFCPERSONANDORGANIZATION(#3,#4,$)")
     add("IFCPERSON($,'Arquiteto','BIM',$,$,$,$,$)")
     add("IFCORGANIZATION($,'Gerador Vistas BIM',$,$,$)")
-    add("IFCAPPLICATION(#4,'2.0','Gerador Vistas 3D & IFC','GV3D')")
+    add("IFCAPPLICATION(#4,'2.1','Gerador Vistas 3D & IFC','GV3D')")
 
     orig = add("IFCCARTESIANPOINT((0.,0.,0.))")
     dir_z = add("IFCDIRECTION((0.,0.,1.))")
@@ -759,6 +1344,24 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
         solid = add(f"IFCEXTRUDEDAREASOLID(#{prof},#{ax_ext},#{dir_z},{max(0.01, altura):.4f})")
         srep = add(f"IFCSHAPEREPRESENTATION(#{subctx},'Body','SweptSolid',(#{solid}))")
         pds = add(f"IFCPRODUCTDEFINITIONSHAPE($,$,(#{srep}))")
+        return pl, pds
+
+    def criar_superficie_faces(faces_3d: list):
+        face_ids = []
+        for f in faces_3d:
+            if len(f) < 3:
+                continue
+            pt_ids = [add(f"IFCCARTESIANPOINT(({p[0]:.4f},{p[1]:.4f},{p[2]:.4f}))") for p in f]
+            loop = add(f"IFCPOLYLOOP(({','.join(f'#{i}' for i in pt_ids)}))")
+            bound = add(f"IFCFACEOUTERBOUND(#{loop},.T.)")
+            face_ids.append(add(f"IFCFACE((#{bound}))"))
+        if not face_ids:
+            return None, None
+        fset = add(f"IFCCONNECTEDFACESET(({','.join(f'#{i}' for i in face_ids)}))")
+        fbsm = add(f"IFCFACEBASEDSURFACEMODEL((#{fset}))")
+        srep = add(f"IFCSHAPEREPRESENTATION(#{subctx},'Body','SurfaceModel',(#{fbsm}))")
+        pds = add(f"IFCPRODUCTDEFINITIONSHAPE($,$,(#{srep}))")
+        pl = add(f"IFCLOCALPLACEMENT(#{pl_st},#{ax_world})")
         return pl, pds
 
     z_piso = float(cfg_global.get("nivel_piso_base", 0.0))
@@ -847,6 +1450,15 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
         pl_g, pds_g = criar_extrusao_retangular(0.5 * (bx0 + bx1), 0.5 * (by0 + by1), z_g, bx1 - bx0, by1 - by0, float(amb["espessura_gesso"]), 0.0)
         elementos.append(add(f"IFCCOVERING('{_ifc_guid()}',#{owner},'Gesso_{amb['nome']}',$,$,#{pl_g},#{pds_g},$,.CEILING.)"))
 
+    # Múltiplos Telhados em IFC4 (IFCROOF)
+    for t_res in modelo_3d.get("telhado_info", {}).get("lista", []):
+        faces_all = list(t_res.get("faces", [])) + list(t_res.get("oitoes", []))
+        pl_r, pds_r = criar_superficie_faces(faces_all)
+        if pl_r and pds_r:
+            enum_r = ".SHED_ROOF." if t_res["aguas"] == "1 Água" else (".GABLE_ROOF." if t_res["aguas"] == "2 Águas" else ".HIP_ROOF.")
+            nome_r = normalizar_texto(t_res.get("nome", t_res["id"]))
+            elementos.append(add(f"IFCROOF('{_ifc_guid()}',#{owner},'{nome_r}',$,$,#{pl_r},#{pds_r},$,{enum_r})"))
+
     if elementos:
         refs = ",".join(f"#{e}" for e in elementos)
         add(f"IFCRELCONTAINEDINSPATIALSTRUCTURE('{_ifc_guid()}',#{owner},$,$,({refs}),#{storey})")
@@ -854,7 +1466,7 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
     header = """ISO-10303-21;
 HEADER;
 FILE_DESCRIPTION(('ViewDefinition [CoordinationView]'),'2;1');
-FILE_NAME('maquete_3d.ifc','2026-12-19T13:45:00',('Arquiteto'),('Gerador Vistas BIM'),'Python Native IFC4','Gerador Vistas BIM','');
+FILE_NAME('maquete_3d.ifc','2026-12-21T00:50:00',('Arquiteto'),('Gerador Vistas BIM'),'Python Native IFC4','Gerador Vistas BIM','');
 FILE_SCHEMA(('IFC4'));
 ENDSEC;
 DATA;
