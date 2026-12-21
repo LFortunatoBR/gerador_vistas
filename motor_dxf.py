@@ -10,7 +10,31 @@ import ezdxf
 import ezdxf.math
 import ezdxf.path
 from shapely.geometry import LineString, Point, Polygon, box
-from shapely.ops import polygonize, split, unary_union
+from shapely.ops import split, unary_union
+
+
+OPCOES_TIPO_TELHA = [
+    "Telha Colonial",
+    "Telha Metálica Trapezoidal",
+    "Telha Sanduíche",
+    "Telha Fibrocimento",
+]
+
+OPCOES_QTD_AGUAS = [
+    "1 Água (Meia-Água)",
+    "2 Águas",
+    "3 Águas",
+    "4 Águas",
+]
+
+OPCOES_DIRECAO_QUEDA = [
+    "Sul (-Y)",
+    "Norte (+Y)",
+    "Leste (+X)",
+    "Oeste (-X)",
+    "Norte / Sul (Cumeeira X)",
+    "Leste / Oeste (Cumeeira Y)",
+]
 
 
 def normalizar_texto(txt: str) -> str:
@@ -88,7 +112,7 @@ def inspecionar_dxf(dxf_bytes: bytes) -> dict:
             "portas": sug_portas,
             "janelas": sug_janelas,
             "soleiras": _sugerir(["SOLEIR", "DESNIV", "DIVIS", "LIMITE", "PEITOR"], ["COTA", "TEXT", "HACH"]),
-            "telhados": _sugerir(["TELH", "COBERT", "PLATIB", "BEIRAL", "ROOF"], ["COTA", "TEXT", "HACH"]),
+            "telhados": _sugerir(["TELH", "COBERT", "BEIRAL", "PLATIB", "ROOF", "PROJ"], ["COTA", "TEXT", "HACH"]),
             "pilares": _sugerir(["PILAR", "COLUN", "ESTR P"], ["COTA", "TEXT"]),
             "vigas": _sugerir(["VIGA", "BEAM", "ESTR V"], ["COTA", "TEXT"]),
             "eletrica": _sugerir(["ELE", "TOMAD", "INTERR", "PONTO", "CAIXA", "LUZ"], ["COTA", "TEXT", "DIM", "LEGENDA"]),
@@ -484,4 +508,1433 @@ def _extrair_esquadrias_separadas(
             return
         dxft = ent.dxftype()
         if dxft == "INSERT":
-            nb = str(ent
+            nb = str(ent.dxf.name)
+            try:
+                for ve in ent.virtual_entities():
+                    _coletar_entidade_porta(ve, nb, ly, prof + 1)
+            except Exception:
+                pass
+        elif dxft in ("ARC", "LWPOLYLINE"):
+            for arc in _extrair_arcos_porta_de_entidade(ent, escala):
+                arcos_portas.append((arc, nome_ref, ly))
+            if dxft == "LWPOLYLINE":
+                segs_e = extrair_segmentos_entidade_dxf(ent, escala=escala, modo="esquadria")
+                segs_folhas_porta.extend(segs_e)
+                for s1, s2 in segs_e:
+                    candidatos_porta_sem_arco.append((s1, s2, nome_ref, ly))
+        elif dxft in ("LINE", "POLYLINE", "MLINE"):
+            segs_e = extrair_segmentos_entidade_dxf(ent, escala=escala, modo="esquadria")
+            segs_folhas_porta.extend(segs_e)
+            for s1, s2 in segs_e:
+                candidatos_porta_sem_arco.append((s1, s2, nome_ref, ly))
+
+    def _coletar_entidade_janela(ent, nome_ref: str, ly: str, prof: int = 0):
+        if prof > 2 or ent is None:
+            return
+        dxft = ent.dxftype()
+        if dxft == "INSERT":
+            nb = str(ent.dxf.name)
+            arcos_b = []
+            segs_b = []
+            try:
+                for ve in ent.virtual_entities():
+                    arcos_b.extend(_extrair_arcos_porta_de_entidade(ve, escala))
+                    segs_b.extend(extrair_segmentos_entidade_dxf(ve, escala=escala, modo="esquadria"))
+            except Exception:
+                pass
+            if arcos_b:
+                return
+            if segs_b:
+                maior_s = max(segs_b, key=lambda s: dist_2d(s[0], s[1]))
+                candidatos_janela.append((maior_s[0], maior_s[1], nb, ly))
+        elif dxft in ("LINE", "LWPOLYLINE", "POLYLINE", "MLINE"):
+            for s1, s2 in extrair_segmentos_entidade_dxf(ent, escala=escala, modo="esquadria"):
+                candidatos_janela.append((s1, s2, nome_ref, ly))
+
+    for lp in layers_portas:
+        for ent in msp.query(f'*[layer=="{lp}"]'):
+            _coletar_entidade_porta(ent, f"Porta ({lp})", lp)
+
+    if segs_folhas_porta:
+        pontas_folhas = []
+        for f1, f2 in segs_folhas_porta:
+            if 0.42 <= dist_2d(f1, f2) <= 1.65:
+                pontas_folhas.append(f1)
+                pontas_folhas.append(f2)
+
+        if pontas_folhas:
+            ly_ref_p = layers_portas[0]
+            for ent in msp:
+                if ent.dxf.layer in set_portas:
+                    continue
+                dxft = ent.dxftype()
+                if dxft in ("ARC", "LWPOLYLINE"):
+                    for arc in _extrair_arcos_porta_de_entidade(ent, escala):
+                        (cx, cy), _, e1, e2 = arc
+                        if any(
+                            min(math.hypot(cx - px, cy - py), math.hypot(e1[0] - px, e1[1] - py), math.hypot(e2[0] - px, e2[1] - py)) <= 0.25
+                            for px, py in pontas_folhas
+                        ):
+                            arcos_portas.append((arc, f"Porta ({ly_ref_p})", ly_ref_p))
+
+    for lj in layers_janelas:
+        for ent in msp.query(f'*[layer=="{lj}"]'):
+            _coletar_entidade_janela(ent, f"Janela ({lj})", lj)
+
+    vaos_registrados = []
+    folhas_portas_confirmadas = []
+    esquadrias = []
+    cnt_p, cnt_j = 0, 0
+
+    def vao_ja_existe(p1_n, p2_n) -> bool:
+        mx_n, my_n = 0.5 * (p1_n[0] + p2_n[0]), 0.5 * (p1_n[1] + p2_n[1])
+        for v_p1, v_p2 in vaos_registrados:
+            vmx, vmy = 0.5 * (v_p1[0] + v_p2[0]), 0.5 * (v_p1[1] + v_p2[1])
+            if math.hypot(mx_n - vmx, my_n - vmy) <= 0.42:
+                return True
+            if distancia_ponto_segmento_2d(mx_n, my_n, v_p1[0], v_p1[1], v_p2[0], v_p2[1]) <= 0.24:
+                return True
+        return False
+
+    def _adicionar_esquadria(subtipo: str, p1_v, p2_v, larg_r: float, off_n, esp_w: float, nome_b: str, ly_b: str):
+        nonlocal cnt_p, cnt_j
+        vaos_registrados.append((p1_v, p2_v))
+        p1_ext, p2_ext, _, _, off_cor = calcular_extensao_verga_na_parede(
+            p1_v, p2_v, paredes_segs, max_ext=ext_verga_padrao, offset_padrao=off_n
+        )
+        cx_f = round(0.5 * (p1_v[0] + p2_v[0]), 4)
+        cy_f = round(0.5 * (p1_v[1] + p2_v[1]), 4)
+
+        if subtipo == "Porta":
+            cnt_p += 1
+            eid = f"P{cnt_p:02d}"
+            peit, alt, sol = 0.0, alt_porta_padrao, soleira_padrao
+        else:
+            cnt_j += 1
+            eid = f"J{cnt_j:02d}"
+            eh_basc = any(k in normalizar_texto(nome_b) for k in ["BASC", "BANH", "WC", "ALTA"])
+            peit = 1.60 if eh_basc else peitoril_padrao
+            alt = 0.60 if eh_basc else alt_janela_padrao
+            sol = 0.0
+
+        esquadrias.append(
+            {
+                "id": eid,
+                "ativa": True,
+                "tipo": subtipo,
+                "nome_bloco": nome_b,
+                "layer": ly_b,
+                "ambiente": "",
+                "p1_vao": list(p1_v),
+                "p2_vao": list(p2_v),
+                "p1_ext": list(p1_ext),
+                "p2_ext": list(p2_ext),
+                "offset_norm": list(off_cor),
+                "espessura": esp_w,
+                "largura": round(larg_r, 3),
+                "largura_dxf": round(larg_r, 3),
+                "peitoril": round(peit, 3),
+                "altura": round(alt, 3),
+                "soleira": round(sol, 3),
+                "alt_verga": round(alt_verga_padrao, 3),
+                "ext_verga": round(ext_verga_padrao, 3),
+                "cx": cx_f,
+                "cy": cy_f,
+            }
+        )
+
+    for arc_tuple, nome_p, ly_p in arcos_portas:
+        res_p = extrair_vao_porta_por_arco_tuple(arc_tuple, paredes_segs, segs_folhas_porta)
+        if res_p is not None:
+            p1_v, p2_v, larg_r, off_n, esp_w, seg_folha = res_p
+            folhas_portas_confirmadas.append(seg_folha)
+            if not vao_ja_existe(p1_v, p2_v):
+                _adicionar_esquadria("Porta", p1_v, p2_v, larg_r, off_n, esp_w, nome_p, ly_p)
+
+    candidatos_porta_sem_arco.sort(key=lambda item: dist_2d(item[0], item[1]), reverse=True)
+    for s1, s2, nome_p, ly_p in candidatos_porta_sem_arco:
+        comp_p = dist_2d(s1, s2)
+        if not (0.55 <= comp_p <= 3.60):
+            continue
+        if _segmento_tem_folha(s1, s2, folhas_portas_confirmadas):
+            continue
+        if ly_p in set_janelas and comp_p < 1.55:
+            continue
+        p1_v, p2_v, larg_r, off_n, esp_w, ok_w, _ = centralizar_segmento_na_espessura_da_parede(
+            s1, s2, paredes_segs, exigir_abertura=True, exigir_hospedeira=True
+        )
+        if ok_w and not vao_ja_existe(p1_v, p2_v):
+            _adicionar_esquadria("Porta", p1_v, p2_v, larg_r, off_n, esp_w, nome_p, ly_p)
+
+    candidatos_janela.sort(key=lambda item: dist_2d(item[0], item[1]), reverse=True)
+    for s1, s2, nome_j, ly_j in candidatos_janela:
+        comp_j = dist_2d(s1, s2)
+        if not (0.40 <= comp_j <= 3.80):
+            continue
+        if _segmento_tem_folha(s1, s2, folhas_portas_confirmadas):
+            continue
+        p1_v, p2_v, larg_r, off_n, esp_w, ok_w, _ = centralizar_segmento_na_espessura_da_parede(
+            s1, s2, paredes_segs, exigir_abertura=exigir_vao_aberto_janelas, exigir_hospedeira=True
+        )
+        if ok_w and not vao_ja_existe(p1_v, p2_v):
+            _adicionar_esquadria("Janela", p1_v, p2_v, larg_r, off_n, esp_w, nome_j, ly_j)
+
+    return esquadrias
+
+
+def _extrair_textos(msp, layers_textos: list[str], escala: float) -> list[dict]:
+    textos = []
+    set_layers = set(layers_textos) if layers_textos else None
+    for ent in msp:
+        tipo = ent.dxftype()
+        if tipo not in ("TEXT", "MTEXT"):
+            continue
+        if set_layers and ent.dxf.layer not in set_layers:
+            continue
+        if tipo == "TEXT":
+            conteudo = ent.dxf.text.strip()
+            x, y = float(ent.dxf.insert.x) * escala, float(ent.dxf.insert.y) * escala
+        else:
+            conteudo = ent.plain_text().strip().replace("\n", " ")
+            x, y = float(ent.dxf.insert.x) * escala, float(ent.dxf.insert.y) * escala
+        if conteudo and len(conteudo) <= 45:
+            limpo = conteudo.replace(".", "").replace(",", "").replace("m²", "").replace(" ", "")
+            if not limpo.isdigit():
+                textos.append({"texto": conteudo, "x": x, "y": y})
+    return textos
+
+
+def _iterar_poligonos(geom):
+    if geom is None or geom.is_empty:
+        return
+    gt = geom.geom_type
+    if gt == "Polygon":
+        yield geom
+    elif gt in ("MultiPolygon", "GeometryCollection"):
+        for g in geom.geoms:
+            yield from _iterar_poligonos(g)
+
+
+def _detectar_ambientes(
+    paredes_segs: list,
+    esquadrias: list[dict],
+    textos: list[dict],
+    soleiras_segs: list | None = None,
+) -> list[dict]:
+    if not paredes_segs:
+        return []
+
+    r_barreira = 0.055
+    barreiras = []
+
+    for p1, p2 in paredes_segs:
+        L = dist_2d(p1, p2)
+        if L < 0.04:
+            continue
+        ux, uy = (p2[0] - p1[0]) / L, (p2[1] - p1[1]) / L
+        seg = LineString([(p1[0] - ux * 0.03, p1[1] - uy * 0.03), (p2[0] + ux * 0.03, p2[1] + uy * 0.03)])
+        barreiras.append(seg.buffer(r_barreira, quad_segs=4))
+
+    for esq in esquadrias:
+        p1, p2 = esq["p1_vao"], esq["p2_vao"]
+        L = dist_2d(p1, p2)
+        if L < 0.15:
+            continue
+        ux, uy = (p2[0] - p1[0]) / L, (p2[1] - p1[1]) / L
+        ext = 0.25
+        r_esq = max(r_barreira, float(esq.get("espessura", 0.15)) / 2.0 + r_barreira)
+        seg = LineString([(p1[0] - ux * ext, p1[1] - uy * ext), (p2[0] + ux * ext, p2[1] + uy * ext)])
+        barreiras.append(seg.buffer(r_esq, quad_segs=4))
+
+    for p1, p2 in (soleiras_segs or []):
+        L = dist_2d(p1, p2)
+        if L < 0.10:
+            continue
+        ux, uy = (p2[0] - p1[0]) / L, (p2[1] - p1[1]) / L
+        seg = LineString([(p1[0] - ux * 0.15, p1[1] - uy * 0.15), (p2[0] + ux * 0.15, p2[1] + uy * 0.15)])
+        barreiras.append(seg.buffer(r_barreira, quad_segs=4))
+
+    xs = [p[0] for s in paredes_segs for p in s]
+    ys = [p[1] for s in paredes_segs for p in s]
+    minx_g, maxx_g, miny_g, maxy_g = min(xs), max(xs), min(ys), max(ys)
+
+    envelope = box(minx_g - 2.0, miny_g - 2.0, maxx_g + 2.0, maxy_g + 2.0)
+    barreira_total = unary_union(barreiras)
+    espacos_livres = envelope.difference(barreira_total)
+
+    ambientes = []
+    idx = 0
+
+    for p_encolhido in _iterar_poligonos(espacos_livres):
+        if p_encolhido.intersects(envelope.exterior):
+            continue
+
+        area_s = p_encolhido.area
+        perim_s = p_encolhido.length
+        if perim_s < 1e-4 or area_s < 0.35 or (2.0 * area_s) / perim_s < 0.25:
+            continue
+
+        p_real = p_encolhido.buffer(r_barreira, join_style=2, mitre_limit=2.0).simplify(0.02, preserve_topology=True)
+        if p_real.is_empty:
+            continue
+        if p_real.geom_type != "Polygon":
+            candidatos_p = list(_iterar_poligonos(p_real))
+            if not candidatos_p:
+                continue
+            p_real = max(candidatos_p, key=lambda g: g.area)
+
+        area = p_real.area
+        if not (0.70 <= area <= 250.0):
+            continue
+
+        idx += 1
+        nome = f"Ambiente {idx:02d}"
+        candidatos = [t["texto"] for t in textos if p_real.contains(Point(t["x"], t["y"]))]
+        if candidatos:
+            filtrados = [c for c in candidatos if "VISTA" not in c.upper() and "PD" not in c.upper()]
+            nome = (filtrados[0] if filtrados else candidatos[0])[:32]
+
+        nome_u = normalizar_texto(nome)
+        eh_molhada = any(k in nome_u for k in ["BANH", "LAV", "WC", "COZ", "AREA", "SERV", "VARAND", "SACAD"])
+        eh_banh = any(k in nome_u for k in ["BANH", "WC", "LAVABO"])
+        tem_gesso = not any(k in nome_u for k in ["VARAND", "SACAD", "GARAG", "QUINTAL", "EXTER"])
+        minx, miny, maxx, maxy = p_real.bounds
+        pt_interno = p_real.representative_point()
+        coords = [(round(c[0], 4), round(c[1], 4)) for c in list(p_real.exterior.coords)]
+
+        ambientes.append(
+            {
+                "id": f"AMB_{idx:02d}",
+                "nome": nome,
+                "area": round(area, 2),
+                "cx": round(pt_interno.x, 4),
+                "cy": round(pt_interno.y, 4),
+                "bounds": [round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)],
+                "poligono": coords,
+                "nivel_piso": -0.02 if eh_molhada else 0.00,
+                "tem_gesso": tem_gesso,
+                "altura_gesso": 2.55 if eh_molhada else 2.70,
+                "espessura_gesso": 0.015,
+                "peitoril_janela": 1.60 if eh_banh else 1.00,
+                "altura_janela": 0.60 if eh_banh else 1.20,
+                "altura_porta": 2.10,
+                "altura_soleira": 0.02,
+            }
+        )
+
+    ambientes.sort(key=lambda a: (-round(a["cy"], 1), round(a["cx"], 1)))
+    for k, a in enumerate(ambientes, start=1):
+        a["id"] = f"AMB_{k:02d}"
+        if a["nome"].startswith("Ambiente "):
+            a["nome"] = f"Ambiente {k:02d}"
+
+    if not ambientes:
+        ambientes.append(
+            {
+                "id": "AMB_01",
+                "nome": "Planta Geral",
+                "area": round((maxx_g - minx_g) * (maxy_g - miny_g), 2),
+                "cx": round(0.5 * (minx_g + maxx_g), 4),
+                "cy": round(0.5 * (miny_g + maxy_g), 4),
+                "bounds": [round(minx_g, 4), round(miny_g, 4), round(maxx_g, 4), round(maxy_g, 4)],
+                "poligono": [(minx_g, miny_g), (maxx_g, miny_g), (maxx_g, maxy_g), (minx_g, maxy_g), (minx_g, miny_g)],
+                "nivel_piso": 0.00,
+                "tem_gesso": True,
+                "altura_gesso": 2.70,
+                "espessura_gesso": 0.015,
+                "peitoril_janela": 1.00,
+                "altura_janela": 1.20,
+                "altura_porta": 2.10,
+                "altura_soleira": 0.02,
+            }
+        )
+    return ambientes
+
+
+def criar_telhado_dict(
+    poly: Polygon,
+    idx: int = 1,
+    nome: str = "",
+    layer: str = "",
+    nivel_base_z: float = 3.02,
+    tipo_telha: str = "Telha Colonial",
+    qtd_aguas: str = "2 Águas",
+    direcao_queda: str | None = None,
+    modo_altura: str = "Por Inclinação (%)",
+    inclinacao_pct: float = 30.0,
+    altura_cumeeira: float = 1.20,
+    beiral: float = 0.00,
+    incluir_oitoes: bool = True,
+) -> dict:
+    """Cria o dicionário padronizado de um telhado circunscrito ao polígono fechado `poly`."""
+    poly_limpo = poly.buffer(0).simplify(0.01, preserve_topology=True)
+    if poly_limpo.geom_type != "Polygon":
+        cands = list(_iterar_poligonos(poly_limpo))
+        poly_limpo = max(cands, key=lambda g: g.area) if cands else poly
+
+    minx, miny, maxx, maxy = poly_limpo.bounds
+    lx, ly = maxx - minx, maxy - miny
+    pt_int = poly_limpo.representative_point()
+    coords = [(round(c[0], 4), round(c[1], 4)) for c in list(poly_limpo.exterior.coords)]
+
+    if direcao_queda is None:
+        if qtd_aguas == "1 Água (Meia-Água)":
+            direcao_queda = "Sul (-Y)"
+        else:
+            direcao_queda = "Norte / Sul (Cumeeira X)" if lx >= ly else "Leste / Oeste (Cumeeira Y)"
+
+    return {
+        "id": f"TEL_{idx:02d}",
+        "ativo": True,
+        "nome": (nome or f"Telhado {idx:02d}")[:32],
+        "layer": layer,
+        "area": round(float(poly_limpo.area), 2),
+        "cx": round(float(pt_int.x), 4),
+        "cy": round(float(pt_int.y), 4),
+        "bounds": [round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)],
+        "poligono": coords,
+        "tipo_telha": tipo_telha,
+        "qtd_aguas": qtd_aguas,
+        "direcao_queda": direcao_queda,
+        "nivel_base_z": round(float(nivel_base_z), 3),
+        "modo_altura": modo_altura,
+        "inclinacao_pct": round(float(inclinacao_pct), 2),
+        "altura_cumeeira": round(float(altura_cumeeira), 3),
+        "beiral": round(float(beiral), 3),
+        "incluir_oitoes": bool(incluir_oitoes),
+    }
+
+
+def _extrair_telhados_por_polilinhas(
+    msp,
+    layers_telhados: list[str],
+    escala: float,
+    nivel_base_padrao: float = 3.02,
+    tipo_telha_padrao: str = "Telha Colonial",
+    inclinacao_padrao: float = 30.0,
+) -> list[dict]:
+    """
+    Extrai múltiplos telhados circunscritos aos limites internos das layers escolhidas:
+    1) Coleta polilinhas fechadas explícitas (LWPOLYLINE / POLYLINE). Se houver anéis concêntricos
+       de parede/platibanda dupla (faixa <= 45 cm), mantém automaticamente apenas o contorno INTERNO.
+    2) Caso a layer contenha linhas/segmentos abertos formando perímetros fechados (ex.: platibandas),
+       usa fechamento morfológico para extrair cada área interna livre (descartando a espessura da alvenaria).
+    """
+    if not layers_telhados:
+        return []
+
+    poligonos_fechados = []  # lista de (Polygon, layer)
+    segs_abertos = []        # lista de ((p1, p2), layer)
+
+    def _coletar_entidade_telhado(ent, ly: str, prof: int = 0):
+        if prof > 2 or ent is None:
+            return
+        dxft = ent.dxftype()
+        if dxft == "INSERT":
+            try:
+                for ve in ent.virtual_entities():
+                    _coletar_entidade_telhado(ve, ly, prof + 1)
+            except Exception:
+                pass
+            return
+
+        if dxft == "LWPOLYLINE":
+            pts = [(float(p[0]) * escala, float(p[1]) * escala) for p in ent.get_points(format="xy")]
+            eh_fechada = getattr(ent, "closed", False) or (len(pts) >= 4 and dist_2d(pts[0], pts[-1]) <= 0.08)
+            if eh_fechada and len(pts) >= 3:
+                poly = Polygon(pts).buffer(0)
+                for p_ok in _iterar_poligonos(poly):
+                    if p_ok.area >= 0.80 and (2.0 * p_ok.area) / max(p_ok.length, 1e-4) >= 0.35:
+                        poligonos_fechados.append((p_ok, ly))
+                return
+            for p1, p2 in extrair_segmentos_entidade_dxf(ent, escala=escala, modo="parede"):
+                segs_abertos.append(((p1, p2), ly))
+
+        elif dxft == "POLYLINE":
+            pts = [(float(v.dxf.location.x) * escala, float(v.dxf.location.y) * escala) for v in ent.vertices]
+            eh_fechada = getattr(ent, "is_closed", False) or (len(pts) >= 4 and dist_2d(pts[0], pts[-1]) <= 0.08)
+            if eh_fechada and len(pts) >= 3:
+                poly = Polygon(pts).buffer(0)
+                for p_ok in _iterar_poligonos(poly):
+                    if p_ok.area >= 0.80 and (2.0 * p_ok.area) / max(p_ok.length, 1e-4) >= 0.35:
+                        poligonos_fechados.append((p_ok, ly))
+                return
+            for p1, p2 in extrair_segmentos_entidade_dxf(ent, escala=escala, modo="parede"):
+                segs_abertos.append(((p1, p2), ly))
+
+        elif dxft in ("LINE", "MLINE", "ARC", "CIRCLE"):
+            for p1, p2 in extrair_segmentos_entidade_dxf(ent, escala=escala, modo="parede"):
+                segs_abertos.append(((p1, p2), ly))
+
+    for lt in layers_telhados:
+        for ent in msp.query(f'*[layer=="{lt}"]'):
+            _coletar_entidade_telhado(ent, lt)
+
+    resultados_polys = []  # lista de (Polygon, layer)
+
+    # 1. Filtra polilinhas fechadas explícitas (remove duplicatas e cascas externas de platibanda dupla)
+    if poligonos_fechados:
+        # Remove duplicatas geométricas quase idênticas
+        unicos = []
+        for poly, ly in poligonos_fechados:
+            duplicado = False
+            for p_ex, _ in unicos:
+                if poly.intersects(p_ex):
+                    inter = poly.intersection(p_ex).area
+                    iou = inter / max(poly.area + p_ex.area - inter, 1e-6)
+                    if iou >= 0.96:
+                        duplicado = True
+                        break
+            if not duplicado:
+                unicos.append((poly, ly))
+
+        # Se um polígono externo envolve um interno formando uma faixa fina (platibanda <= 45 cm),
+        # descarta o externo para circunscrever o telhado exatamente ao limite INTERNO!
+        for i, (p_out, ly_out) in enumerate(unicos):
+            eh_casca_externa = False
+            for j, (p_in, _) in enumerate(unicos):
+                if i == j or p_in.area >= p_out.area:
+                    continue
+                if p_out.buffer(0.05).contains(p_in):
+                    anel = p_out.difference(p_in)
+                    if not anel.is_empty and anel.length > 1e-4:
+                        esp_anel = (2.0 * anel.area) / anel.length
+                        if esp_anel <= 0.45:
+                            eh_casca_externa = True
+                            break
+            if not eh_casca_externa:
+                resultados_polys.append((p_out, ly_out))
+
+    # 2. Caso haja segmentos abertos (ex.: platibandas ou linhas soltas formando regiões fechadas)
+    if segs_abertos:
+        r_bar = 0.045
+        barreiras = []
+        xs, ys = [], []
+        for (p1, p2), _ in segs_abertos:
+            L = dist_2d(p1, p2)
+            if L < 0.04:
+                continue
+            ux, uy = (p2[0] - p1[0]) / L, (p2[1] - p1[1]) / L
+            seg = LineString([(p1[0] - ux * 0.03, p1[1] - uy * 0.03), (p2[0] + ux * 0.03, p2[1] + uy * 0.03)])
+            barreiras.append(seg.buffer(r_bar, quad_segs=4))
+            xs.extend([p1[0], p2[0]])
+            ys.extend([p1[1], p2[1]])
+
+        if barreiras and xs and ys:
+            envelope = box(min(xs) - 2.0, min(ys) - 2.0, max(xs) + 2.0, max(ys) + 2.0)
+            livres = envelope.difference(unary_union(barreiras))
+            ly_ref = segs_abertos[0][1]
+            for p_enc in _iterar_poligonos(livres):
+                if p_enc.intersects(envelope.exterior):
+                    continue
+                if p_enc.area < 0.60 or (2.0 * p_enc.area) / max(p_enc.length, 1e-4) < 0.35:
+                    continue
+                p_real = p_enc.buffer(r_bar, join_style=2, mitre_limit=2.0).simplify(0.02, preserve_topology=True)
+                for p_ok in _iterar_poligonos(p_real):
+                    if p_ok.area < 0.80:
+                        continue
+                    ja_coberto = any(
+                        p_ok.intersects(p_ex) and (p_ok.intersection(p_ex).area / min(p_ok.area, p_ex.area)) >= 0.80
+                        for p_ex, _ in resultados_polys
+                    )
+                    if not ja_coberto:
+                        resultados_polys.append((p_ok, ly_ref))
+
+    # Ordena do maior para o menor e monta a lista de telhados
+    resultados_polys.sort(key=lambda item: (-round(item[0].representative_point().y, 1), round(item[0].representative_point().x, 1)))
+    telhados = []
+    for idx, (poly, ly) in enumerate(resultados_polys, start=1):
+        telhados.append(
+            criar_telhado_dict(
+                poly,
+                idx=idx,
+                nome=f"Telhado {idx:02d}",
+                layer=ly,
+                nivel_base_z=nivel_base_padrao,
+                tipo_telha=tipo_telha_padrao,
+                qtd_aguas="2 Águas",
+                inclinacao_pct=inclinacao_padrao,
+                beiral=0.00,
+            )
+        )
+    return telhados
+
+
+def _classificar_bloco_eletrico(nome_bloco: str) -> tuple[str, str, float]:
+    up = normalizar_texto(nome_bloco)
+    caixa = "4x4" if ("4X4" in up or "QUAD" in up) else "4x2"
+    if "INT" in up and "TOM" in up:
+        return caixa, "Interruptor + Tomada", 1.10
+    if "INT" in up:
+        return caixa, ("Interruptor Duplo" if ("2" in up or "DUP" in up) else "Interruptor Simples"), 1.10
+    if any(k in up for k in ["ALT", "AR ", "CHUV", "TV"]):
+        return caixa, "Tomada Simples", 2.00
+    if any(k in up for k in ["MED", "BANC"]):
+        return caixa, ("Tomada Dupla" if ("2" in up or "DUP" in up) else "Tomada Simples"), 1.10
+    if "3" in up or "TRIP" in up:
+        return caixa, "Tomada Tripla", 0.30
+    if "2" in up or "DUP" in up:
+        return caixa, "Tomada Dupla", 0.30
+    return caixa, "Tomada Simples", 0.30
+
+
+def _extrair_eletrica(msp, layers_ele: list[str], ambientes: list[dict], escala: float) -> list[dict]:
+    if not layers_ele:
+        return []
+    set_layers = set(layers_ele)
+    amb_polys = [(a["nome"], Polygon(a["poligono"])) for a in ambientes if len(a["poligono"]) >= 4]
+    pontos = []
+    idx = 0
+
+    for ent in msp:
+        if ent.dxf.layer not in set_layers:
+            continue
+        tipo = ent.dxftype()
+        if tipo == "INSERT":
+            x, y = float(ent.dxf.insert.x) * escala, float(ent.dxf.insert.y) * escala
+            nome_bloco = ent.dxf.name
+        elif tipo == "CIRCLE":
+            x, y = float(ent.dxf.center.x) * escala, float(ent.dxf.center.y) * escala
+            nome_bloco = f"PONTO_{ent.dxf.layer}"
+        else:
+            continue
+
+        idx += 1
+        caixa, funcao, altura = _classificar_bloco_eletrico(nome_bloco)
+        amb_nome = ""
+        pt = Point(x, y)
+        for anome, apoly in amb_polys:
+            if apoly.buffer(0.22).contains(pt):
+                amb_nome = anome
+                break
+
+        pontos.append(
+            {
+                "id": f"EL{idx:02d}",
+                "bloco_dxf": nome_bloco,
+                "x": round(x, 4),
+                "y": round(y, 4),
+                "ambiente": amb_nome,
+                "caixa": caixa,
+                "funcao": funcao,
+                "altura_m": altura,
+            }
+        )
+    return pontos
+
+
+def _extrair_pilares(msp, layers_pilares: list[str], escala: float) -> list[dict]:
+    if not layers_pilares:
+        return []
+    set_layers = set(layers_pilares)
+    geoms = []
+    for ent in msp:
+        if ent.dxf.layer not in set_layers:
+            continue
+        tipo = ent.dxftype()
+        if tipo in ("LWPOLYLINE", "POLYLINE"):
+            pts = (
+                [(float(p[0]) * escala, float(p[1]) * escala) for p in ent.get_points()]
+                if tipo == "LWPOLYLINE"
+                else [(float(v.dxf.location.x) * escala, float(v.dxf.location.y) * escala) for v in ent.vertices]
+            )
+            if len(pts) >= 3:
+                geoms.append(Polygon(pts).buffer(0))
+        elif tipo == "LINE":
+            p1 = (float(ent.dxf.start.x) * escala, float(ent.dxf.start.y) * escala)
+            p2 = (float(ent.dxf.end.x) * escala, float(ent.dxf.end.y) * escala)
+            geoms.append(LineString([p1, p2]).buffer(0.02))
+        elif tipo == "INSERT":
+            cx, cy = float(ent.dxf.insert.x) * escala, float(ent.dxf.insert.y) * escala
+            geoms.append(box(cx - 0.10, cy - 0.10, cx + 0.10, cy + 0.10))
+
+    if not geoms:
+        return []
+    uniao = unary_union(geoms)
+    polys = list(uniao.geoms) if hasattr(uniao, "geoms") else [uniao]
+    pilares = []
+    for i, p in enumerate(polys, start=1):
+        minx, miny, maxx, maxy = p.bounds
+        bx, by = maxx - minx, maxy - miny
+        if 0.08 <= bx <= 2.5 and 0.08 <= by <= 2.5:
+            pilares.append(
+                {
+                    "id": f"PIL_{i:02d}",
+                    "cx": round(0.5 * (minx + maxx), 4),
+                    "cy": round(0.5 * (miny + maxy), 4),
+                    "bx": round(bx, 3),
+                    "by": round(by, 3),
+                }
+            )
+    return pilares
+
+
+def _extrair_vigas(msp, layers_vigas: list[str], escala: float, larg_padrao: float = 0.15, alt_padrao: float = 0.40, fundo_padrao: float = 2.40) -> list[dict]:
+    if not layers_vigas:
+        return []
+    set_layers = set(layers_vigas)
+    vigas = []
+    idx = 0
+    for ent in msp:
+        if ent.dxf.layer not in set_layers:
+            continue
+        for p1, p2 in extrair_segmentos_entidade_dxf(ent, escala=escala, modo="parede"):
+            if dist_2d(p1, p2) < 0.30:
+                continue
+            idx += 1
+            vigas.append(
+                {
+                    "id": f"V{idx:02d}",
+                    "x1": round(p1[0], 4),
+                    "y1": round(p1[1], 4),
+                    "x2": round(p2[0], 4),
+                    "y2": round(p2[1], 4),
+                    "largura": larg_padrao,
+                    "altura": alt_padrao,
+                    "altura_fundo_piso": fundo_padrao,
+                }
+            )
+    return vigas
+
+
+def processar_planta_dxf(
+    dxf_bytes: bytes,
+    mapa_layers: dict,
+    escala: float = 1.0,
+    exigir_vao_aberto_janelas: bool = True,
+    soleira_padrao: float = 0.02,
+    alt_porta_padrao: float = 2.10,
+    peitoril_padrao: float = 1.00,
+    alt_janela_padrao: float = 1.20,
+    alt_verga_padrao: float = 0.10,
+    ext_verga_padrao: float = 0.30,
+    viga_larg_padrao: float = 0.15,
+    viga_alt_padrao: float = 0.40,
+    viga_fundo_padrao: float = 2.40,
+    nivel_base_telhado_padrao: float = 3.02,
+) -> dict:
+    doc = _ler_doc_dxf(dxf_bytes)
+    msp = doc.modelspace()
+
+    paredes_segs = []
+    for la in mapa_layers.get("paredes", []):
+        for ent in msp.query(f'*[layer=="{la}"]'):
+            for p1, p2 in extrair_segmentos_entidade_dxf(ent, escala=escala, modo="parede"):
+                if dist_2d(p1, p2) >= 0.04:
+                    paredes_segs.append((p1, p2))
+
+    vistos = set()
+    paredes_limpas = []
+    for p1, p2 in paredes_segs:
+        a = (round(p1[0], 3), round(p1[1], 3))
+        b = (round(p2[0], 3), round(p2[1], 3))
+        chave = (a, b) if a <= b else (b, a)
+        if chave not in vistos:
+            vistos.add(chave)
+            paredes_limpas.append((p1, p2))
+
+    soleiras_segs = []
+    for ls in mapa_layers.get("soleiras", []):
+        for ent in msp.query(f'*[layer=="{ls}"]'):
+            for p1, p2 in extrair_segmentos_entidade_dxf(ent, escala=escala, modo="parede"):
+                if dist_2d(p1, p2) >= 0.10:
+                    soleiras_segs.append((p1, p2))
+
+    layers_portas = mapa_layers.get("portas", [])
+    layers_janelas = mapa_layers.get("janelas", [])
+
+    esquadrias = _extrair_esquadrias_separadas(
+        msp,
+        layers_portas=layers_portas,
+        layers_janelas=layers_janelas,
+        paredes_segs=paredes_limpas,
+        escala=escala,
+        exigir_vao_aberto_janelas=exigir_vao_aberto_janelas,
+        soleira_padrao=soleira_padrao,
+        alt_porta_padrao=alt_porta_padrao,
+        peitoril_padrao=peitoril_padrao,
+        alt_janela_padrao=alt_janela_padrao,
+        alt_verga_padrao=alt_verga_padrao,
+        ext_verga_padrao=ext_verga_padrao,
+    )
+
+    textos = _extrair_textos(msp, mapa_layers.get("textos", []), escala)
+    ambientes = _detectar_ambientes(paredes_limpas, esquadrias, textos, soleiras_segs=soleiras_segs)
+
+    amb_polys = [(a, Polygon(a["poligono"])) for a in ambientes if len(a["poligono"]) >= 4]
+    for esq in esquadrias:
+        pt = Point(esq["cx"], esq["cy"])
+        for amb, poly in amb_polys:
+            if poly.buffer(0.28).contains(pt):
+                esq["ambiente"] = amb["nome"]
+                if esq["tipo"] == "Janela" and any(k in normalizar_texto(amb["nome"]) for k in ["BANH", "WC", "LAVABO"]):
+                    esq["peitoril"] = amb["peitoril_janela"]
+                    esq["altura"] = amb["altura_janela"]
+                break
+
+    telhados = _extrair_telhados_por_polilinhas(
+        msp,
+        mapa_layers.get("telhados", []),
+        escala=escala,
+        nivel_base_padrao=nivel_base_telhado_padrao,
+    )
+
+    eletrica = _extrair_eletrica(msp, mapa_layers.get("eletrica", []), ambientes, escala)
+    pilares = _extrair_pilares(msp, mapa_layers.get("pilares", []), escala)
+    vigas = _extrair_vigas(
+        msp,
+        mapa_layers.get("vigas", []),
+        escala,
+        larg_padrao=viga_larg_padrao,
+        alt_padrao=viga_alt_padrao,
+        fundo_padrao=viga_fundo_padrao,
+    )
+
+    xs = [p[0] for s in paredes_limpas for p in s] or [0.0, 10.0]
+    ys = [p[1] for s in paredes_limpas for p in s] or [0.0, 8.0]
+
+    paredes_dict = [
+        {
+            "id": f"F{i:04d}",
+            "x1": round(p1[0], 4),
+            "y1": round(p1[1], 4),
+            "x2": round(p2[0], 4),
+            "y2": round(p2[1], 4),
+            "comprimento": round(dist_2d(p1, p2), 4),
+        }
+        for i, (p1, p2) in enumerate(paredes_limpas, start=1)
+    ]
+
+    return {
+        "paredes": paredes_dict,
+        "esquadrias": esquadrias,
+        "ambientes": ambientes,
+        "telhados": telhados,
+        "eletrica": eletrica,
+        "pilares": pilares,
+        "vigas": vigas,
+        "bounds_gerais": [round(min(xs), 4), round(min(ys), 4), round(max(xs), 4), round(max(ys), 4)],
+    }
+
+
+def gerar_dxf_exemplo() -> bytes:
+    """Planta baixa DXF com layers separadas (incluindo 2 polilinhas fechadas na layer ARQ_TELHADO)."""
+    doc = ezdxf.new("R2010")
+    msp = doc.modelspace()
+
+    for layer, cor in [
+        ("ARQ_PAREDES", 7),
+        ("ARQ_PORTAS", 5),
+        ("ARQ_JANELAS", 4),
+        ("ARQ_TELHADO", 14),
+        ("ESTR_PILARES", 8),
+        ("ESTR_VIGAS", 30),
+        ("ELE_PONTOS", 1),
+        ("ARQ_TEXTOS", 3),
+    ]:
+        doc.layers.add(layer, color=cor)
+
+    def trecho_parede(x1, y1, x2, y2, esp=0.15):
+        dx, dy = x2 - x1, y2 - y1
+        L = math.hypot(dx, dy)
+        nx, ny = -dy / L * (esp / 2.0), dx / L * (esp / 2.0)
+        pts = [(x1 - nx, y1 - ny), (x2 - nx, y2 - ny), (x2 + nx, y2 + ny), (x1 + nx, y1 + ny)]
+        msp.add_lwpolyline(pts, close=True, dxfattribs={"layer": "ARQ_PAREDES"})
+
+    trecho_parede(0.0, 0.0, 1.2, 0.0)
+    trecho_parede(2.8, 0.0, 5.5, 0.0)
+    trecho_parede(6.4, 0.0, 8.0, 0.0)
+    trecho_parede(8.0, 0.0, 8.0, 2.0)
+    trecho_parede(8.0, 3.8, 8.0, 6.5)
+    trecho_parede(0.0, 6.5, 1.2, 6.5)
+    trecho_parede(2.2, 6.5, 5.2, 6.5)
+    trecho_parede(6.8, 6.5, 8.0, 6.5)
+    trecho_parede(0.0, 0.0, 0.0, 6.5)
+    trecho_parede(4.2, 0.0, 4.2, 1.2)
+    trecho_parede(4.2, 2.0, 4.2, 6.5)
+    trecho_parede(0.0, 3.6, 3.5, 3.6)
+
+    def add_porta(cx, cy, r, ang1, ang2, folha_ang):
+        msp.add_arc((cx, cy), radius=r, start_angle=ang1, end_angle=ang2, dxfattribs={"layer": "ARQ_PORTAS"})
+        fx = cx + r * math.cos(math.radians(folha_ang))
+        fy = cy + r * math.sin(math.radians(folha_ang))
+        msp.add_line((cx, cy), (fx, fy), dxfattribs={"layer": "ARQ_PORTAS"})
+
+    add_porta(5.5, 0.0, 0.90, 0, 90, 90)
+    add_porta(4.2, 1.2, 0.80, 90, 180, 180)
+    add_porta(3.5, 3.6, 0.70, 0, 90, 90)
+
+    for (x1, y1, x2, y2) in [
+        (1.2, 0.0, 2.8, 0.0),
+        (8.0, 2.0, 8.0, 3.8),
+        (1.2, 6.5, 2.2, 6.5),
+        (5.2, 6.5, 6.8, 6.5),
+    ]:
+        msp.add_line((x1, y1), (x2, y2), dxfattribs={"layer": "ARQ_JANELAS"})
+
+    # 2 Polilinhas fechadas independentes na layer ARQ_TELHADO (corpo principal + varanda frontal)
+    msp.add_lwpolyline([(0.075, 0.075), (7.925, 0.075), (7.925, 6.425), (0.075, 6.425)], close=True, dxfattribs={"layer": "ARQ_TELHADO"})
+    msp.add_lwpolyline([(4.2, -2.4), (8.0, -2.4), (8.0, -0.075), (4.2, -0.075)], close=True, dxfattribs={"layer": "ARQ_TELHADO"})
+
+    for px, py in [(0.0, 0.0), (4.2, 0.0), (8.0, 0.0), (0.0, 3.6), (4.2, 3.6), (0.0, 6.5), (4.2, 6.5), (8.0, 6.5)]:
+        msp.add_lwpolyline(
+            [(px - 0.10, py - 0.10), (px + 0.10, py - 0.10), (px + 0.10, py + 0.10), (px - 0.10, py + 0.10)],
+            close=True,
+            dxfattribs={"layer": "ESTR_PILARES"},
+        )
+
+    msp.add_line((0.0, 3.6), (8.0, 3.6), dxfattribs={"layer": "ESTR_VIGAS"})
+    msp.add_line((4.2, 0.0), (4.2, 6.5), dxfattribs={"layer": "ESTR_VIGAS"})
+
+    for bname in ["TOM_BAIXA_4X2", "TOM_DUPLA_4X2", "INT_SIMPLES_4X2", "INT_TOM_4X4", "TOM_ALTA_CHUV_4X2"]:
+        blk = doc.blocks.new(name=bname)
+        blk.add_circle((0, 0), radius=0.06, dxfattribs={"layer": "ELE_PONTOS"})
+
+    msp.add_blockref("INT_SIMPLES_4X2", (4.05, 2.25), dxfattribs={"layer": "ELE_PONTOS"})
+    msp.add_blockref("TOM_BAIXA_4X2", (0.15, 1.80), dxfattribs={"layer": "ELE_PONTOS"})
+    msp.add_blockref("TOM_DUPLA_4X2", (2.00, 3.45), dxfattribs={"layer": "ELE_PONTOS"})
+    msp.add_blockref("INT_TOM_4X4", (4.35, 2.30), dxfattribs={"layer": "ELE_PONTOS"})
+    msp.add_blockref("TOM_DUPLA_4X2", (7.85, 5.20), dxfattribs={"layer": "ELE_PONTOS"})
+    msp.add_blockref("TOM_ALTA_CHUV_4X2", (0.15, 5.40), dxfattribs={"layer": "ELE_PONTOS"})
+
+    msp.add_text("QUARTO SUITE", dxfattribs={"layer": "ARQ_TEXTOS", "height": 0.25}).set_placement((1.5, 1.8))
+    msp.add_text("BANH. SUITE", dxfattribs={"layer": "ARQ_TEXTOS", "height": 0.25}).set_placement((1.5, 5.0))
+    msp.add_text("SALA / COZINHA", dxfattribs={"layer": "ARQ_TEXTOS", "height": 0.25}).set_placement((5.6, 3.2))
+
+    stream = io.StringIO()
+    doc.write(stream)
+    return stream.getvalue().encode("utf-8")
+
+
+def _garantir_nome_unico(nome_base: str, existentes: set[str]) -> str:
+    nome = (nome_base or "Ambiente").strip()[:32]
+    if nome not in existentes:
+        return nome
+    n = 2
+    while f"{nome[:28]} {n}" in existentes:
+        n += 1
+    return f"{nome[:28]} {n}"
+
+
+def _construir_dict_ambiente(poly: Polygon, nome: str, referencia: dict | None = None, idx: int = 1) -> dict:
+    ref = referencia or {}
+    nome_u = normalizar_texto(nome)
+    eh_molhada = any(k in nome_u for k in ["BANH", "LAV", "WC", "COZ", "AREA", "SERV", "VARAND", "SACAD"])
+    eh_banh = any(k in nome_u for k in ["BANH", "WC", "LAVABO"])
+    tem_gesso_pad = not any(k in nome_u for k in ["VARAND", "SACAD", "GARAG", "QUINTAL", "EXTER"])
+    minx, miny, maxx, maxy = poly.bounds
+    pt_interno = poly.representative_point()
+    coords = [(round(c[0], 4), round(c[1], 4)) for c in list(poly.exterior.coords)]
+
+    return {
+        "id": f"AMB_{idx:02d}",
+        "nome": nome,
+        "area": round(float(poly.area), 2),
+        "cx": round(float(pt_interno.x), 4),
+        "cy": round(float(pt_interno.y), 4),
+        "bounds": [round(minx, 4), round(miny, 4), round(maxx, 4), round(maxy, 4)],
+        "poligono": coords,
+        "nivel_piso": float(ref.get("nivel_piso", -0.02 if eh_molhada else 0.00)),
+        "tem_gesso": bool(ref.get("tem_gesso", tem_gesso_pad)),
+        "altura_gesso": float(ref.get("altura_gesso", 2.55 if eh_molhada else 2.70)),
+        "espessura_gesso": float(ref.get("espessura_gesso", 0.015)),
+        "peitoril_janela": float(ref.get("peitoril_janela", 1.60 if eh_banh else 1.00)),
+        "altura_janela": float(ref.get("altura_janela", 0.60 if eh_banh else 1.20)),
+        "altura_porta": float(ref.get("altura_porta", 2.10)),
+        "altura_soleira": float(ref.get("altura_soleira", 0.02)),
+    }
+
+
+def reassociar_elementos_aos_ambientes(dados: dict, preservar_validos: bool = False) -> None:
+    """Reassocia automaticamente esquadrias e pontos elétricos aos ambientes."""
+    amb_polys = []
+    nomes_validos = set()
+    for a in dados.get("ambientes", []):
+        nomes_validos.add(a["nome"])
+        if len(a.get("poligono", [])) >= 4:
+            amb_polys.append((a["nome"], Polygon(a["poligono"]).buffer(0)))
+
+    for esq in dados.get("esquadrias", []):
+        if preservar_validos and esq.get("ambiente") in nomes_validos:
+            continue
+        pt = Point(esq["cx"], esq["cy"])
+        esq["ambiente"] = ""
+        for nome, poly in amb_polys:
+            if poly.buffer(0.28).contains(pt):
+                esq["ambiente"] = nome
+                break
+
+    for el in dados.get("eletrica", []):
+        if preservar_validos and el.get("ambiente") in nomes_validos:
+            continue
+        pt = Point(el["x"], el["y"])
+        el["ambiente"] = ""
+        for nome, poly in amb_polys:
+            if poly.buffer(0.25).contains(pt):
+                el["ambiente"] = nome
+                break
+
+
+def dividir_ambiente_por_linha(
+    dados: dict,
+    nome_ambiente: str,
+    p1: tuple[float, float],
+    p2: tuple[float, float],
+    nome_parte_1: str = "",
+    nome_parte_2: str = "",
+) -> tuple[bool, str]:
+    """Divide um ambiente aberto ao longo da linha manual P1 -> P2 (com extensão de 8 cm nas pontas)."""
+    ambs = dados.get("ambientes", [])
+    idx_alvo = next((i for i, a in enumerate(ambs) if a["nome"] == nome_ambiente), None)
+    if idx_alvo is None:
+        return False, f"Ambiente '{nome_ambiente}' não encontrado."
+
+    L = dist_2d(p1, p2)
+    if L < 0.05:
+        return False, "Os pontos P1 e P2 da linha divisória precisam estar separados."
+
+    amb_orig = ambs[idx_alvo]
+    poly = Polygon(amb_orig["poligono"]).buffer(0)
+    if poly.is_empty:
+        return False, "Polígono do ambiente inválido."
+
+    ux, uy = (p2[0] - p1[0]) / L, (p2[1] - p1[1]) / L
+    ext = 0.08
+    linha = LineString([(p1[0] - ux * ext, p1[1] - uy * ext), (p2[0] + ux * ext, p2[1] + uy * ext)])
+
+    try:
+        resultado = split(poly, linha)
+    except Exception as exc:
+        return False, f"Não foi possível dividir o polígono: {exc}"
+
+    partes = [p for p in _iterar_poligonos(resultado) if p.area >= 0.30]
+    if len(partes) < 2:
+        return False, "A linha divisória não cruzou o ambiente de ponta a ponta. Ajuste a posição ou extensão da linha."
+
+    partes.sort(key=lambda g: (-round(g.representative_point().y, 1), round(g.representative_point().x, 1)))
+
+    nomes_usados = {a["nome"] for i, a in enumerate(ambs) if i != idx_alvo}
+    novos_ambs = []
+    sugestoes_nome = [
+        (nome_parte_1 or f"{nome_ambiente} A").strip(),
+        (nome_parte_2 or f"{nome_ambiente} B").strip(),
+    ]
+
+    for k, p_sub in enumerate(partes):
+        base_n = sugestoes_nome[k] if k < len(sugestoes_nome) else f"{nome_ambiente} {k + 1}"
+        nome_final = _garantir_nome_unico(base_n, nomes_usados)
+        nomes_usados.add(nome_final)
+        novos_ambs.append(_construir_dict_ambiente(p_sub, nome_final, referencia=amb_orig))
+
+    dados["ambientes"] = ambs[:idx_alvo] + novos_ambs + ambs[idx_alvo + 1 :]
+    for k, a in enumerate(dados["ambientes"], start=1):
+        a["id"] = f"AMB_{k:02d}"
+
+    reassociar_elementos_aos_ambientes(dados)
+    nomes_criados = ", ".join(a["nome"] for a in novos_ambs)
+    return True, f"'{nome_ambiente}' dividido em {len(novos_ambs)} ambientes: {nomes_criados}."
+
+
+def unir_ambientes(dados: dict, nomes_ambientes: list[str], novo_nome: str) -> tuple[bool, str]:
+    """Une dois ou mais ambientes adjacentes (fechando automaticamente frestas de soleira/parede até 40 cm)."""
+    if len(nomes_ambientes) < 2:
+        return False, "Selecione pelo menos 2 ambientes para unir."
+
+    set_alvo = set(nomes_ambientes)
+    ambs = dados.get("ambientes", [])
+    selecionados = [a for a in ambs if a["nome"] in set_alvo]
+    restantes = [a for a in ambs if a["nome"] not in set_alvo]
+
+    if len(selecionados) < 2:
+        return False, "Não foi possível localizar todos os ambientes selecionados."
+
+    polys = [Polygon(a["poligono"]).buffer(0) for a in selecionados if len(a.get("poligono", [])) >= 4]
+    uniao = unary_union(polys)
+
+    if uniao.geom_type != "Polygon":
+        for raio_ponte in (0.08, 0.14, 0.22):
+            fechado = unary_union([p.buffer(raio_ponte, join_style=2, mitre_limit=2.0) for p in polys]).buffer(
+                -raio_ponte, join_style=2, mitre_limit=2.0
+            )
+            if fechado.geom_type == "Polygon" and not fechado.is_empty:
+                uniao = fechado.simplify(0.015, preserve_topology=True)
+                break
+
+    if uniao.geom_type != "Polygon" or uniao.is_empty:
+        return False, "Os ambientes selecionados não são adjacentes (estão muito distantes para formar um único cômodo)."
+
+    nomes_usados = {a["nome"] for a in restantes}
+    nome_final = _garantir_nome_unico(novo_nome or f"{selecionados[0]['nome']} + {selecionados[1]['nome']}", nomes_usados)
+    amb_unido = _construir_dict_ambiente(uniao, nome_final, referencia=selecionados[0])
+
+    dados["ambientes"] = restantes + [amb_unido]
+    dados["ambientes"].sort(key=lambda a: (-round(a["cy"], 1), round(a["cx"], 1)))
+    for k, a in enumerate(dados["ambientes"], start=1):
+        a["id"] = f"AMB_{k:02d}"
+
+    reassociar_elementos_aos_ambientes(dados)
+    return True, f"{len(selecionados)} ambientes unidos em '{nome_final}' ({amb_unido['area']:.2f} m²)."
+
+
+def _extrair_numero_id(codigo: str, prefixo: str) -> int:
+    m = re.match(rf"^{re.escape(prefixo)}(\d+)$", str(codigo or "").strip(), flags=re.IGNORECASE)
+    return int(m.group(1)) if m else 0
+
+
+def _vetor_direcao_esquadria(esq: dict) -> tuple[float, float]:
+    p1 = esq.get("p1_vao", [0.0, 0.0])
+    p2 = esq.get("p2_vao", [1.0, 0.0])
+    dx, dy = float(p2[0]) - float(p1[0]), float(p2[1]) - float(p1[1])
+    L = math.hypot(dx, dy)
+    if L < 1e-5:
+        return (1.0, 0.0)
+    return (dx / L, dy / L)
+
+
+def _reaplicar_operacoes_ambientes(dados_novos: dict, operacoes_ambientes: list[dict]) -> int:
+    aplicadas = 0
+    for op in (operacoes_ambientes or []):
+        tipo_op = op.get("tipo")
+        if tipo_op == "dividir":
+            p1 = tuple(op.get("p1", [0.0, 0.0]))
+            p2 = tuple(op.get("p2", [0.0, 0.0]))
+            linha_op = LineString([p1, p2])
+            mid_pt = Point(0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]))
+            alvo_nome = None
+            melhor_len = 0.0
+            for a in dados_novos.get("ambientes", []):
+                if len(a.get("poligono", [])) < 4:
+                    continue
+                poly = Polygon(a["poligono"]).buffer(0)
+                if poly.contains(mid_pt):
+                    alvo_nome = a["nome"]
+                    break
+                inter = poly.intersection(linha_op)
+                if not inter.is_empty and inter.length > max(0.15, melhor_len):
+                    melhor_len = inter.length
+                    alvo_nome = a["nome"]
+            if alvo_nome:
+                ok, _ = dividir_ambiente_por_linha(
+                    dados_novos,
+                    alvo_nome,
+                    p1,
+                    p2,
+                    op.get("nome_1", ""),
+                    op.get("nome_2", ""),
+                )
+                if ok:
+                    aplicadas += 1
+
+        elif tipo_op == "unir":
+            pontos = op.get("pontos", [])
+            nomes_encontrados = []
+            for pt_xy in pontos:
+                pt = Point(float(pt_xy[0]), float(pt_xy[1]))
+                for a in dados_novos.get("ambientes", []):
+                    if len(a.get("poligono", [])) < 4:
+                        continue
+                    if Polygon(a["poligono"]).buffer(0.05).contains(pt):
+                        if a["nome"] not in nomes_encontrados:
+                            nomes_encontrados.append(a["nome"])
+                        break
+            if len(nomes_encontrados) >= 2:
+                ok, _ = unir_ambientes(dados_novos, nomes_encontrados, op.get("novo_nome", ""))
+                if ok:
+                    aplicadas += 1
+    return aplicadas
+
+
+def mesclar_projeto_dxf(
+    dados_antigos: dict,
+    dados_novos: dict,
+    operacoes_ambientes: list[dict] | None = None,
+    reaplicar_ops_ambientes: bool = True,
+) -> tuple[dict, dict]:
+    """
+    Smart Sync (Atualização Diferencial):
+    Combina a geometria recém-lida do AutoCAD (.dxf) com todas as edições salvas
+    (ambientes, gesso, portas/janelas, telhados múltiplos, pontos elétricos e vigas).
+    """
+    if not dados_antigos:
+        return dados_novos, {
+            "amb_mantidos": 0,
+            "amb_novos": len(dados_novos.get("ambientes", [])),
+            "esq_mantidas": 0,
+            "esq_novas": len(dados_novos.get("esquadrias", [])),
+            "esq_removidas": 0,
+            "tel_mantidos": 0,
+            "tel_novos": len(dados_novos.get("telhados", [])),
+            "el_mantidos": 0,
+            "ops_reaplicadas": 0,
+        }
+
+    ops_reaplicadas = 0
+    if reaplicar_ops_ambientes and operacoes_ambientes:
+        ops_reaplicadas = _reaplicar_operacoes_ambientes(dados_novos, operacoes_ambientes)
+
+    # 1. MESCLAGEM DE AMBIENTES (por sobreposição de polígonos)
+    ambs_ant = dados_antigos.get("ambientes", [])
+    ambs_nov = dados_novos.get("ambientes", [])
+    polys_ant = [Polygon(a["poligono"]).buffer(0) if len(a.get("poligono", [])) >= 4 else None for a in ambs_ant]
+    polys_nov = [Polygon(a["poligono"]).buffer(0) if len(a.get("poligono", [])) >= 4 else None for a in ambs_nov]
+
+    pares_amb = []
+    for in_idx, pn in enumerate(polys_nov):
+        if pn is None or pn.is_empty or pn.area < 1e-4:
+            continue
+        for ia_idx, pa in enumerate(polys_ant):
+            if pa is None or pa.is_empty or pa.area < 1e-4:
+                continue
+            if not pn.intersects(pa):
+                continue
+            inter_a = pn.intersection(pa).area
+            if inter_a < 0.25:
+                continue
+            razao_min = inter_a / min(pn.area, pa.area)
+            iou = inter_a / max(pn.area + pa.area - inter_a, 1e-6)
+            contem_centro = pn.contains(Point(ambs_ant[ia_idx]["cx"], ambs_ant[ia_idx]["cy"]))
+            if razao_min >= 0.35 or (contem_centro and razao_min >= 0.20):
+                pares_amb.append((iou, inter_a, in_idx, ia_idx))
+
+    pares_amb.sort(key=lambda x: (x[0], x[1]), reverse=True)
+    usados_amb_n = set()
+    usados_amb_a = set()
+    nomes_amb_usados = set()
+
+    for _, _, in_idx, ia_idx in pares_amb:
+        if in_idx in usados_amb_n or ia_idx in usados_amb_a:
+            continue
+        usados_amb_n.add(in_idx)
+        usados_amb_a.add(ia_idx)
+        ant = ambs_ant[ia_idx]
+        nov = ambs_nov[in_idx]
+
+        nome_preservado = _garantir_nome_unico(ant.get("nome", nov["nome"]), nomes_amb_usados)
+        nomes_amb_usados.add(nome_preservado)
+        nov["nome"] = nome_preservado
+        for campo in (
+            "nivel_piso",
+            "tem_gesso",
+            "altura_gesso",
+            "espessura_gesso",
+            "peitoril_janela",
+            "altura_janela",
+            "altura_porta",
+            "altura_soleira",
+        ):
+            if campo in ant:
+                nov[campo] = ant[campo]
+
+    for in_idx, nov in enumerate(ambs_nov):
+        if in_idx not in usados_amb_n:
+            nov["nome"] = _garantir_nome_unico(nov["nome"], nomes_amb_usados)
+            nomes_amb_usados.add(nov["nome"])
+
+    for k, a in enumerate(ambs_nov, start=1):
+        a["id"] = f"AMB_{k:02d}"
+
+    # 2. MESCLAGEM DE PORTAS E JANELAS
+    esqs_ant = dados_antigos.get("esquadrias", [])
+    esqs_nov = dados_novos.get("esquadrias", [])
+
+    usados_esq_n = set()
+    usados_esq_a = set()
+    pares_esq_f1 = []
+    pares_esq_f2 = []
+
+    for in_idx, en in enumerate(esqs_nov):
+        unx, uny = _vetor_direcao_esquadria(en)
+        for ia_idx, ea in enumerate(esqs_ant):
+            uax, uay = _vetor_direcao_esquadria(ea)
+            dot = abs(unx * uax + uny * uay)
+            if dot < 0.78:
+                continue
+            d = math.hypot(float(en["cx"]) - float(ea["cx"]), float(en["cy"]) - float(ea["cy"]))
+            if d <= 0.22:
+                pares_esq_f1.append((d, in_idx, ia_idx))
+            elif d <= 1.20:
+                mesmo_tipo = en.get("tipo") == ea.get("tipo")
+                dlarg = abs(float(en["largura"]) - float(ea.get("largura_dxf", ea["largura"])))
+                if mesmo_tipo or dlarg <= 0.30:
+                    pares_esq_f2.append((d + (0.0 if mesmo_tipo else 0.25), in_idx, ia_idx))
+
+    pares_esq_f1.sort(key=lambda x: x[0])
+    pares_esq_f2.sort(key=lambda x: x[0])
+
+    ids_usados_esq = set()
+    max_num_p = max([_extrair_numero_id(e.get("id", ""), "P") for e in esqs_ant] + [0])
+    max_num_j = max([_extrair_numero_id(e.get("id", ""), "J") for e in esqs_ant] + [0])
+
+    def _aplicar_match_esq(in_idx: int, ia_idx: int):
+        en = esqs_nov[in_idx]
+        ea = esqs_ant[ia_idx]
+
+        id_ant = str(ea.get("id", en["id"]))
+        if id_ant not in ids_usados_esq:
+            en["id"] = id_ant
+        ids_usados_esq.add(en["id"])
+
+        en["ativa"] = bool(ea.get("ativa", True))
+        en["tipo"] = ea.get("tipo", en["tipo"])
+        en["peitoril"] = float(ea.get("peitoril", en["peitoril"]))
+        en["altura"] = float(ea.get("altura", en["altura"]))
+        en["soleira"] = float(ea.get("soleira", en["soleira"]))
+        en["alt_verga"] = float(ea.get("alt_verga", en["alt_verga"]))
+        en["ext_verga"] = float(ea.get("ext_verga", en["ext_verga"]))
+
+        larg_dxf_nova = float(en.get("largura_dxf", en["largura"]))
+        larg_dxf_ant = float(ea.get("largura_dxf", ea["largura"]))
+        if abs(larg_dxf_nova - larg_dxf_ant) <= 0.03:
+            en["largura"] = float(ea["largura"])
+
+        amb_ant = str(ea.get("ambiente", "")).strip()
+        if amb_ant and amb_ant in nomes_amb_usados:
+            en["ambiente"] = amb_ant
+
+    for lista_pares in (pares_esq_f1, pares_esq_f2):
+        for _, in_idx, ia_idx in lista_pares:
+            if in_idx in usados_esq_n or ia_idx in usados_esq_a:
+                continue
+            usados_esq_n.add(in_idx)
+            usados_esq_a.add(ia_idx)
+            _aplicar_match_esq(in_idx, ia_idx)
+
+    for in_idx, en in enumerate(esqs_nov):
+        if in_idx in usados_esq_n:
+            continue
+        if en.get("tipo") == "Porta":
+            max_num_p += 1
+            en["id"] = f"P{max_num_p:02d}"
+        else:
+            max_num_j += 1
+            en["id"] = f"J{max_num_j:02d}"
+        ids_usados_esq.add(en["id"])
+
+    # 3. MESCLAGEM DE TELHADOS (por sobreposição de polígonos)
+    tels_ant = dados_antigos.get("telhados", [])
+    tels_nov = dados_novos.get("telhados", [])
+    usados_tel_n = set()
+    usados_tel_a = set()
+
+    if tels_nov and tels_ant:
+        pt_ant = [Polygon(t["poligono"]).buffer(0) if len(t.get("poligono", [])) >= 4 else None for t in tels_ant]
+        pt_nov = [Polygon(t["poligono"]).buffer(0) if len(t.get("poligono", [])) >= 4 else None for t in tels_nov]
+        pares_tel = []
+        for in_idx, pn in enumerate(pt_nov):
+            if pn is None or pn.is_empty or pn.area < 1e-4:
+                continue
+            for ia_idx, pa in enumerate(pt_ant):
+                if pa is None or pa.is_empty or pa.area < 1e-4 or not pn.intersects(pa):
+                    continue
+                inter_a = pn.intersection(pa).area
+                if inter_a < 0.30:
+                    continue
+                iou = inter_a / max(pn.area + pa.area - inter_a, 1e-6)
+                razao = inter_a / min(pn.area, pa.area)
+                if razao >= 0.35:
+                    pares_tel.append((iou, inter_a, in_idx, ia_idx))
+        pares_tel.sort(key=lambda x: (x[0], x[1]), reverse=True)
+
+        for _, _, in_idx, ia_idx in pares_tel:
+            if in_idx in usados_tel_n or ia_idx in usados_tel_a:
+                continue
+            usados_tel_n.add(in_idx)
+            usados_tel_a.add(ia_idx)
+            ant = tels_ant[ia_idx]
+            nov = tels_nov[in_idx]
+            for campo in (
+                "ativo",
+                "nome",
+                "tipo_telha",
+                "qtd_aguas",
+                "direcao_queda",
+                "nivel_base_z",
+                "modo_altura",
+                "inclinacao_pct",
+                "altura_cumeeira",
+                "beiral",
+                "incluir_oitoes",
+            ):
+                if campo in ant:
+                    nov[campo] = ant[campo]
+    elif (not tels_nov) and tels_ant:
+        # Se a nova leitura não mapeou layer de telhados, preserva telhados manuais já salvos
+        dados_novos["telhados"] = tels_ant
+        usados_tel_n = set(range(len(tels_ant)))
+
+    # 4. MESCLAGEM DE PONTOS ELÉTRICOS
+    els_ant = dados_antigos.get("eletrica", [])
+    els_nov = dados_novos.get("eletrica", [])
+    usados_el_n = set()
+    usados_el_a = set()
+    pares_el = []
+
+    for in_idx, en in enumerate(els_nov):
+        for ia_idx, ea in enumerate(els_ant):
+            d = math.hypot(float(en["x"]) - float(ea["x"]), float(en["y"]) - float(ea["y"]))
+            mesmo_blk = str(en.get("bloco_dxf", "")) == str(ea.get("bloco_dxf", ""))
+            if d <= 0.18 or (d <= 1.00 and mesmo_blk):
+                pares_el.append((d + (0.0 if mesmo_blk else 0.15), in_idx, ia_idx))
+
+    pares_el.sort(key=lambda x: x[0])
+    max_num_el = max([_extrair_numero_id(e.get("id", ""), "EL") for e in els_ant] + [0])
+    ids_el_usados = set()
+
+    for _, in_idx, ia_idx in pares_el:
+        if in_idx in usados_el_n or ia_idx in usados_el_a:
+            continue
+        usados_el_n.add(in_idx)
+        usados_el_a.add(ia_idx)
+        en = els_nov[in_idx]
+        ea = els_ant[ia_idx]
+        if ea.get("id") and ea["id"] not in ids_el_usados:
+            en["id"] = ea["id"]
+        ids_el_usados.add(en["id"])
+        en["caixa"] = ea.get("caixa", en["caixa"])
+        en["funcao"] = ea.get("funcao", en["funcao"])
+        en["altura_m"] = float(ea.get("altura_m", en["altura_m"]))
+        if ea.get("ambiente") in nomes_amb_usados:
+            en["ambiente"] = ea["ambiente"]
+
+    for in_idx, en in enumerate(els_nov):
+        if in_idx not in usados_el_n:
+            max_num_el += 1
+            en["id"] = f"EL{max_num_el:02d}"
+
+    # 5. MESCLAGEM DE VIGAS
+    vgs_ant = dados_antigos.get("vigas", [])
+    vgs_nov = dados_novos.get("vigas", [])
+    usados_vg_a = set()
+    for vn in vgs_nov:
+        mxn, myn = 0.5 * (vn["x1"] + vn["x2"]), 0.5 * (vn["y1"] + vn["y2"])
+        melhor = None
+        melhor_d = 0.40
+        for ia_idx, va in enumerate(vgs_ant):
+            if ia_idx in usados_vg_a:
+                continue
+            mxa, mya = 0.5 * (va["x1"] + va["x2"]), 0.5 * (va["y1"] + va["y2"])
+            d = math.hypot(mxn - mxa, myn - mya)
+            if d < melhor_d:
+                melhor_d = d
+                melhor = ia_idx
+        if melhor is not None:
+            usados_vg_a.add(melhor)
+            va = vgs_ant[melhor]
+            vn["largura"] = float(va.get("largura", vn["largura"]))
+            vn["altura"] = float(va.get("altura", vn["altura"]))
+            vn["altura_fundo_piso"] = float(va.get("altura_fundo_piso", vn["altura_fundo_piso"]))
+
+    reassociar_elementos_aos_ambientes(dados_novos, preservar_validos=True)
+
+    resumo = {
+        "amb_mantidos": len(usados_amb_n),
+        "amb_novos": len(ambs_nov) - len(usados_amb_n),
+        "esq_mantidas": len(usados_esq_n),
+        "esq_novas": len(esqs_nov) - len(usados_esq_n),
+        "esq_removidas": max(0, len(esqs_ant) - len(usados_esq_a)),
+        "tel_mantidos": len(usados_tel_n),
+        "tel_novos": max(0, len(dados_novos.get("telhados", [])) - len(usados_tel_n)),
+        "el_mantidos": len(usados_el_n),
+        "ops_reaplicadas": ops_reaplicadas,
+    }
+    return dados_novos, resumo
