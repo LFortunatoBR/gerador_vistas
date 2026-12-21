@@ -30,14 +30,20 @@ if "dados_planta" not in st.session_state:
     st.session_state.dados_planta = None
 if "cortes_personalizados" not in st.session_state:
     st.session_state.cortes_personalizados = []
+if "operacoes_ambientes" not in st.session_state:
+    st.session_state.operacoes_ambientes = []
 if "versao_editor_esq" not in st.session_state:
     st.session_state.versao_editor_esq = 0
 if "versao_editor_amb" not in st.session_state:
     st.session_state.versao_editor_amb = 0
+if "versao_widgets_dxf" not in st.session_state:
+    st.session_state.versao_widgets_dxf = 0
 if "historico_ambientes" not in st.session_state:
     st.session_state.historico_ambientes = []
 if "ultimo_cmd_3d_proc" not in st.session_state:
     st.session_state.ultimo_cmd_3d_proc = ""
+if "resumo_sync_dxf" not in st.session_state:
+    st.session_state.resumo_sync_dxf = ""
 if "lote_export_cache" not in st.session_state:
     st.session_state.lote_export_cache = None
 if "lote_cortes_cache" not in st.session_state:
@@ -52,6 +58,17 @@ def _garantir_estrutura_cfg():
     cfg_atual.setdefault("espessura_laje_piso", 0.12)
     cfg_atual.setdefault("nivel_laje_sup", 2.90)
     cfg_atual.setdefault("espessura_laje_sup", 0.12)
+    cfg_atual.setdefault(
+        "entrada_dxf",
+        {
+            "unidade": "Metros (1.0)",
+            "exigir_vao_aberto_janelas": True,
+            "mapa_layers": {},
+        },
+    )
+    cfg_atual["entrada_dxf"].setdefault("unidade", "Metros (1.0)")
+    cfg_atual["entrada_dxf"].setdefault("exigir_vao_aberto_janelas", True)
+    cfg_atual["entrada_dxf"].setdefault("mapa_layers", {})
     cfg_atual.setdefault(
         "padrao_esquadrias",
         {
@@ -146,31 +163,29 @@ def _gerar_pacote_lote_dxf_e_zip(
     incluir_planta_chave: bool = True,
     colunas_grade: int = 4,
 ) -> dict:
-    """
-    Gera simultaneamente:
-    1) Um único arquivo DXF com todas as vistas selecionadas em grade (4 vistas por linha por padrão)
-    2) Um pacote .ZIP contendo 1 arquivo DXF por ambiente (com suas 4 vistas) + Fachadas/Cortes
-    """
     sv = cfg_atual["simbolo_vista"]
     set_ambs = set(nomes_ambientes)
     ambs_filtrados = [a for a in dados_ativos.get("ambientes", []) if a["nome"] in set_ambs]
     dados_filtrados = {**dados_ativos, "ambientes": ambs_filtrados}
 
-    planos_todos_amb = mvc.gerar_planos_ambientes_lote(
-        dados_filtrados,
-        prefixo=sv["prefixo"],
-        num_inicial=sv["numero_inicial"],
-        sequencial_global=sv["sequencial_global"],
-    ) if incluir_ambs else []
+    planos_todos_amb = (
+        mvc.gerar_planos_ambientes_lote(
+            dados_filtrados,
+            prefixo=sv["prefixo"],
+            num_inicial=sv["numero_inicial"],
+            sequencial_global=sv["sequencial_global"],
+        )
+        if incluir_ambs
+        else []
+    )
 
     planos_fach = mvc.gerar_planos_fachadas(dados_ativos) if incluir_fachadas else []
     planos_cort = list(cortes_salvos or []) if incluir_cortes else []
 
     planos_lote_unico = planos_todos_amb + planos_fach + planos_cort
     if not planos_lote_unico:
-        return {"qtd_vistas": 0, "qtd_arquivos_zip": 0, "dxf_unico": b"", "zip_separado": b""}
+        return {"qtd_vistas": 0, "qtd_ambientes": 0, "qtd_arquivos_zip": 0, "dxf_unico": b"", "zip_separado": b""}
 
-    # 1. Arquivo DXF único completo
     vistas_unicas = [
         mvc.gerar_vista_ou_corte(dados_ativos, cfg_atual, telhado_info, p, opcoes_dxf=opc)
         for p in planos_lote_unico
@@ -187,7 +202,6 @@ def _gerar_pacote_lote_dxf_e_zip(
         opcoes_dxf=opc,
     )
 
-    # 2. Pacote .ZIP com 1 DXF por ambiente (+ Fachadas.dxf e Cortes.dxf)
     buf_zip = io.BytesIO()
     qtd_arquivos = 0
     with zipfile.ZipFile(buf_zip, mode="w", compression=zipfile.ZIP_DEFLATED) as zf:
@@ -250,7 +264,12 @@ def _gerar_pacote_lote_dxf_e_zip(
 
 def _salvar_snapshot_ambientes(dados_atual: dict):
     hist = st.session_state.historico_ambientes
-    hist.append(copy.deepcopy(dados_atual["ambientes"]))
+    hist.append(
+        (
+            copy.deepcopy(dados_atual["ambientes"]),
+            copy.deepcopy(st.session_state.operacoes_ambientes),
+        )
+    )
     if len(hist) > 10:
         hist.pop(0)
 
@@ -365,18 +384,27 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
 
 
 def _carregar_bytes_dxf(conteudo: bytes):
+    """Carrega o DXF em memória sem apagar dados_planta já abertos do Neon ou .bim.json."""
     h = hashlib.md5(conteudo).hexdigest()[:10]
     if h != st.session_state.dxf_hash:
         st.session_state.dxf_bytes = conteudo
         st.session_state.dxf_hash = h
         st.session_state.inspecao = mdxf.inspecionar_dxf(conteudo)
-        st.session_state.dados_planta = None
-        st.session_state.historico_ambientes = []
-        _limpar_cache_lotes()
+        st.session_state.versao_widgets_dxf += 1
+
+
+def _defaults_layer_com_memoria(chave: str, layers_disp: list[str], sugestoes: dict, mapa_salvo: dict) -> list[str]:
+    if chave in mapa_salvo:
+        validas = [ly for ly in mapa_salvo.get(chave, []) if ly in layers_disp]
+        return validas
+    sug_cat = sugestoes.get(chave, [])
+    if chave == "paredes" and not sug_cat:
+        return layers_disp[:1]
+    return sug_cat
 
 
 # ==============================================================================
-# SIDEBAR: NEON / JSON + UPLOAD DXF + MAPEAMENTO SEPARADO DE LAYERS
+# SIDEBAR: NEON / JSON + UPLOAD DXF + SMART SYNC
 # ==============================================================================
 with st.sidebar:
     st.title("🏛️ Gerador BIM & Vistas")
@@ -391,6 +419,7 @@ with st.sidebar:
                     "dados_planta": st.session_state.dados_planta,
                     "cfg_global": st.session_state.cfg_global,
                     "cortes_personalizados": st.session_state.cortes_personalizados,
+                    "operacoes_ambientes": st.session_state.operacoes_ambientes,
                 }
                 ok, msg = db.salvar_projeto_neon(nome_proj, payload)
                 st.toast(msg)
@@ -406,9 +435,12 @@ with st.sidebar:
                         st.session_state.cfg_global = carregado.get("cfg_global", {})
                         _garantir_estrutura_cfg()
                         st.session_state.cortes_personalizados = carregado.get("cortes_personalizados", [])
+                        st.session_state.operacoes_ambientes = carregado.get("operacoes_ambientes", [])
                         st.session_state.historico_ambientes = []
+                        st.session_state.resumo_sync_dxf = ""
                         st.session_state.versao_editor_esq += 1
                         st.session_state.versao_editor_amb += 1
+                        st.session_state.versao_widgets_dxf += 1
                         _limpar_cache_lotes()
                         st.rerun()
         else:
@@ -420,6 +452,7 @@ with st.sidebar:
                     "dados_planta": st.session_state.dados_planta,
                     "cfg_global": st.session_state.cfg_global,
                     "cortes_personalizados": st.session_state.cortes_personalizados,
+                    "operacoes_ambientes": st.session_state.operacoes_ambientes,
                 },
                 ensure_ascii=False,
                 indent=2,
@@ -438,15 +471,18 @@ with st.sidebar:
             st.session_state.cfg_global = pacote.get("cfg_global", {})
             _garantir_estrutura_cfg()
             st.session_state.cortes_personalizados = pacote.get("cortes_personalizados", [])
+            st.session_state.operacoes_ambientes = pacote.get("operacoes_ambientes", [])
             st.session_state.historico_ambientes = []
+            st.session_state.resumo_sync_dxf = ""
             st.session_state.versao_editor_esq += 1
             st.session_state.versao_editor_amb += 1
+            st.session_state.versao_widgets_dxf += 1
             _limpar_cache_lotes()
             st.rerun()
 
     st.divider()
     st.subheader("📐 Planta Baixa AutoCAD (.DXF)")
-    up_dxf = st.file_uploader("Upload do arquivo .dxf", type=["dxf"])
+    up_dxf = st.file_uploader("Upload / Atualizar arquivo .dxf", type=["dxf"])
     if up_dxf is not None:
         _carregar_bytes_dxf(up_dxf.read())
 
@@ -454,6 +490,7 @@ with st.sidebar:
         _carregar_bytes_dxf(mdxf.gerar_dxf_exemplo())
         insp = st.session_state.inspecao
         pe = st.session_state.cfg_global["padrao_esquadrias"]
+        st.session_state.cfg_global["entrada_dxf"]["mapa_layers"] = insp["sugestoes"]
         st.session_state.dados_planta = mdxf.processar_planta_dxf(
             st.session_state.dxf_bytes,
             insp["sugestoes"],
@@ -466,9 +503,12 @@ with st.sidebar:
             alt_verga_padrao=pe["altura_verga"],
             ext_verga_padrao=pe["extensao_verga"],
         )
+        st.session_state.operacoes_ambientes = []
         st.session_state.historico_ambientes = []
+        st.session_state.resumo_sync_dxf = ""
         st.session_state.versao_editor_esq += 1
         st.session_state.versao_editor_amb += 1
+        st.session_state.versao_widgets_dxf += 1
         _limpar_cache_lotes()
         st.rerun()
 
@@ -476,59 +516,188 @@ with st.sidebar:
         insp = st.session_state.inspecao
         layers_disp = insp["layers"]
         sug = insp["sugestoes"]
+        ent_cfg = st.session_state.cfg_global["entrada_dxf"]
+        mapa_salvo = ent_cfg.get("mapa_layers", {})
+        vw = st.session_state.versao_widgets_dxf
 
         st.caption(f"DXF em memória (`{st.session_state.dxf_hash}`) • {len(layers_disp)} layers detectadas")
-        unidade = st.selectbox("Unidade do desenho DXF", ["Metros (1.0)", "Centímetros (0.01)", "Milímetros (0.001)"])
+        op_unid = ["Metros (1.0)", "Centímetros (0.01)", "Milímetros (0.001)"]
+        idx_u = op_unid.index(ent_cfg["unidade"]) if ent_cfg.get("unidade") in op_unid else 0
+        unidade = st.selectbox("Unidade do desenho DXF", op_unid, index=idx_u, key=f"sel_unid_dxf_{vw}")
         escala = 1.0 if "Metros" in unidade else (0.01 if "Centímetros" in unidade else 0.001)
 
         st.markdown("**Mapeamento de Layers:**")
-        l_paredes = st.multiselect("Paredes (Faces da Alvenaria)", layers_disp, default=sug.get("paredes") or layers_disp[:1])
-        l_portas = st.multiselect("Portas (Layers de Portas / Arcos)", layers_disp, default=sug.get("portas", []))
-        l_janelas = st.multiselect("Janelas (Layers de Janelas)", layers_disp, default=sug.get("janelas", []))
-        exigir_vao_jan = st.checkbox("Exigir vão aberto na parede p/ Janelas (evita falsas janelas)", value=True)
-        l_soleiras = st.multiselect("Soleiras / Divisores de Ambiente (Opcional)", layers_disp, default=sug.get("soleiras", []))
-        l_pilares = st.multiselect("Pilares (Opcional)", layers_disp, default=sug.get("pilares", []))
-        l_vigas = st.multiselect("Vigas (Opcional)", layers_disp, default=sug.get("vigas", []))
-        l_eletrica = st.multiselect("Blocos Elétricos (4x2/4x4)", layers_disp, default=sug.get("eletrica", []))
-        l_textos = st.multiselect("Textos de Ambientes", layers_disp, default=sug.get("textos", []))
+        l_paredes = st.multiselect(
+            "Paredes (Faces da Alvenaria)",
+            layers_disp,
+            default=_defaults_layer_com_memoria("paredes", layers_disp, sug, mapa_salvo),
+            key=f"ms_par_{vw}",
+        )
+        l_portas = st.multiselect(
+            "Portas (Layers de Portas / Arcos)",
+            layers_disp,
+            default=_defaults_layer_com_memoria("portas", layers_disp, sug, mapa_salvo),
+            key=f"ms_por_{vw}",
+        )
+        l_janelas = st.multiselect(
+            "Janelas (Layers de Janelas)",
+            layers_disp,
+            default=_defaults_layer_com_memoria("janelas", layers_disp, sug, mapa_salvo),
+            key=f"ms_jan_{vw}",
+        )
+        exigir_vao_jan = st.checkbox(
+            "Exigir vão aberto na parede p/ Janelas (evita falsas janelas)",
+            value=bool(ent_cfg.get("exigir_vao_aberto_janelas", True)),
+            key=f"chk_vao_jan_{vw}",
+        )
+        l_soleiras = st.multiselect(
+            "Soleiras / Divisores de Ambiente (Opcional)",
+            layers_disp,
+            default=_defaults_layer_com_memoria("soleiras", layers_disp, sug, mapa_salvo),
+            key=f"ms_sol_{vw}",
+        )
+        l_pilares = st.multiselect(
+            "Pilares (Opcional)",
+            layers_disp,
+            default=_defaults_layer_com_memoria("pilares", layers_disp, sug, mapa_salvo),
+            key=f"ms_pil_{vw}",
+        )
+        l_vigas = st.multiselect(
+            "Vigas (Opcional)",
+            layers_disp,
+            default=_defaults_layer_com_memoria("vigas", layers_disp, sug, mapa_salvo),
+            key=f"ms_vig_{vw}",
+        )
+        l_eletrica = st.multiselect(
+            "Blocos Elétricos (4x2/4x4)",
+            layers_disp,
+            default=_defaults_layer_com_memoria("eletrica", layers_disp, sug, mapa_salvo),
+            key=f"ms_ele_{vw}",
+        )
+        l_textos = st.multiselect(
+            "Textos de Ambientes",
+            layers_disp,
+            default=_defaults_layer_com_memoria("textos", layers_disp, sug, mapa_salvo),
+            key=f"ms_txt_{vw}",
+        )
 
-        if st.button("🔄 Processar / Re-ler DXF", type="primary", use_container_width=True):
-            pe = st.session_state.cfg_global["padrao_esquadrias"]
-            mapa = {
-                "paredes": l_paredes,
-                "portas": l_portas,
-                "janelas": l_janelas,
-                "soleiras": l_soleiras,
-                "pilares": l_pilares,
-                "vigas": l_vigas,
-                "eletrica": l_eletrica,
-                "textos": l_textos,
-            }
-            st.session_state.dados_planta = mdxf.processar_planta_dxf(
-                st.session_state.dxf_bytes,
-                mapa,
-                escala=escala,
-                exigir_vao_aberto_janelas=exigir_vao_jan,
-                soleira_padrao=pe["soleira_porta"],
-                alt_porta_padrao=pe["altura_porta"],
-                peitoril_padrao=pe["peitoril_janela"],
-                alt_janela_padrao=pe["altura_janela"],
-                alt_verga_padrao=pe["altura_verga"],
-                ext_verga_padrao=pe["extensao_verga"],
+        mapa_atual = {
+            "paredes": l_paredes,
+            "portas": l_portas,
+            "janelas": l_janelas,
+            "soleiras": l_soleiras,
+            "pilares": l_pilares,
+            "vigas": l_vigas,
+            "eletrica": l_eletrica,
+            "textos": l_textos,
+        }
+
+        if st.session_state.dados_planta is not None:
+            reaplicar_ops = st.checkbox(
+                f"Reaplicar divisões/uniões manuais ({len(st.session_state.operacoes_ambientes)})",
+                value=True,
+                key="chk_reaplicar_ops_sync",
             )
-            st.session_state.historico_ambientes = []
-            st.session_state.versao_editor_esq += 1
-            st.session_state.versao_editor_amb += 1
-            _limpar_cache_lotes()
-            st.success("Planta lida com sucesso!")
-            st.rerun()
+            if st.button("🔄 Sincronizar DXF (Manter Edições Salvas)", type="primary", use_container_width=True):
+                ent_cfg["unidade"] = unidade
+                ent_cfg["exigir_vao_aberto_janelas"] = exigir_vao_jan
+                ent_cfg["mapa_layers"] = mapa_atual
+                pe = st.session_state.cfg_global["padrao_esquadrias"]
+
+                dados_novos = mdxf.processar_planta_dxf(
+                    st.session_state.dxf_bytes,
+                    mapa_atual,
+                    escala=escala,
+                    exigir_vao_aberto_janelas=exigir_vao_jan,
+                    soleira_padrao=pe["soleira_porta"],
+                    alt_porta_padrao=pe["altura_porta"],
+                    peitoril_padrao=pe["peitoril_janela"],
+                    alt_janela_padrao=pe["altura_janela"],
+                    alt_verga_padrao=pe["altura_verga"],
+                    ext_verga_padrao=pe["extensao_verga"],
+                )
+                dados_sync, resumo = mdxf.mesclar_projeto_dxf(
+                    st.session_state.dados_planta,
+                    dados_novos,
+                    operacoes_ambientes=st.session_state.operacoes_ambientes,
+                    reaplicar_ops_ambientes=reaplicar_ops,
+                )
+                st.session_state.dados_planta = dados_sync
+                st.session_state.historico_ambientes = []
+                st.session_state.versao_editor_esq += 1
+                st.session_state.versao_editor_amb += 1
+                _limpar_cache_lotes()
+                st.session_state.resumo_sync_dxf = (
+                    f"Smart Sync concluído: {resumo['amb_mantidos']} amb. mantidos ({resumo['amb_novos']} novos) | "
+                    f"{resumo['esq_mantidas']} esq. mantidas ({resumo['esq_novas']} novas, {resumo['esq_removidas']} remov.) | "
+                    f"{resumo['el_mantidos']} elét. mantidos | {resumo['ops_reaplicadas']} div./uniões reaplicadas."
+                )
+                st.toast("DXF sincronizado preservando suas edições!", icon="✅")
+                st.rerun()
+
+            if st.button("🧹 Re-ler DXF do Zero (Resetar Edições)", use_container_width=True):
+                ent_cfg["unidade"] = unidade
+                ent_cfg["exigir_vao_aberto_janelas"] = exigir_vao_jan
+                ent_cfg["mapa_layers"] = mapa_atual
+                pe = st.session_state.cfg_global["padrao_esquadrias"]
+                st.session_state.dados_planta = mdxf.processar_planta_dxf(
+                    st.session_state.dxf_bytes,
+                    mapa_atual,
+                    escala=escala,
+                    exigir_vao_aberto_janelas=exigir_vao_jan,
+                    soleira_padrao=pe["soleira_porta"],
+                    alt_porta_padrao=pe["altura_porta"],
+                    peitoril_padrao=pe["peitoril_janela"],
+                    alt_janela_padrao=pe["altura_janela"],
+                    alt_verga_padrao=pe["altura_verga"],
+                    ext_verga_padrao=pe["extensao_verga"],
+                )
+                st.session_state.operacoes_ambientes = []
+                st.session_state.historico_ambientes = []
+                st.session_state.resumo_sync_dxf = "Planta recarregada do zero a partir do DXF."
+                st.session_state.versao_editor_esq += 1
+                st.session_state.versao_editor_amb += 1
+                _limpar_cache_lotes()
+                st.rerun()
+        else:
+            if st.button("🔄 Processar DXF", type="primary", use_container_width=True):
+                ent_cfg["unidade"] = unidade
+                ent_cfg["exigir_vao_aberto_janelas"] = exigir_vao_jan
+                ent_cfg["mapa_layers"] = mapa_atual
+                pe = st.session_state.cfg_global["padrao_esquadrias"]
+                st.session_state.dados_planta = mdxf.processar_planta_dxf(
+                    st.session_state.dxf_bytes,
+                    mapa_atual,
+                    escala=escala,
+                    exigir_vao_aberto_janelas=exigir_vao_jan,
+                    soleira_padrao=pe["soleira_porta"],
+                    alt_porta_padrao=pe["altura_porta"],
+                    peitoril_padrao=pe["peitoril_janela"],
+                    alt_janela_padrao=pe["altura_janela"],
+                    alt_verga_padrao=pe["altura_verga"],
+                    ext_verga_padrao=pe["extensao_verga"],
+                )
+                st.session_state.operacoes_ambientes = []
+                st.session_state.historico_ambientes = []
+                st.session_state.resumo_sync_dxf = ""
+                st.session_state.versao_editor_esq += 1
+                st.session_state.versao_editor_amb += 1
+                _limpar_cache_lotes()
+                st.success("Planta lida com sucesso!")
+                st.rerun()
+
+        if st.session_state.resumo_sync_dxf:
+            st.caption(f"✅ {st.session_state.resumo_sync_dxf}")
 
 
 # ==============================================================================
 # ÁREA PRINCIPAL
 # ==============================================================================
 if st.session_state.dados_planta is None:
-    st.info("👈 Suba o arquivo **.DXF** na barra lateral, escolha separadamente as layers de **Paredes**, **Portas**, **Janelas** e **Soleiras** e clique em **Processar / Re-ler DXF**.")
+    st.info(
+        "👈 Carregue um projeto salvo no **Neon / `.bim.json`** ou suba o arquivo **.DXF** na barra lateral, "
+        "mapeie as layers de **Paredes**, **Portas**, **Janelas** e **Soleiras** e clique em **Processar DXF**."
+    )
     st.stop()
 
 dados = st.session_state.dados_planta
@@ -537,6 +706,7 @@ cfg = st.session_state.cfg_global
 # Compatibilidade com projetos antigos salvos no Neon ou JSON
 for e_chk in dados.get("esquadrias", []):
     e_chk.setdefault("ativa", True)
+    e_chk.setdefault("largura_dxf", e_chk.get("largura", 0.80))
 for a_chk in dados.get("ambientes", []):
     if "tem_gesso" not in a_chk:
         nome_u = mdxf.normalizar_texto(a_chk.get("nome", ""))
@@ -545,6 +715,9 @@ for a_chk in dados.get("ambientes", []):
 # Aplica imediatamente qualquer edição enviada pelo clique no gráfico 3D
 if _processar_comando_edicao_3d(dados):
     st.rerun()
+
+if st.session_state.resumo_sync_dxf:
+    st.info(f"🔄 **{st.session_state.resumo_sync_dxf}** — salve no Neon ou em `.bim.json` para persistir a nova versão.")
 
 esq_ativas = [e for e in dados.get("esquadrias", []) if e.get("ativa", True)]
 m1, m2, m3, m4, m5, m6 = st.columns(6)
@@ -566,7 +739,7 @@ aba_3d, aba_esq, aba_param, aba_cortes, aba_export = st.tabs(
 )
 
 # ==============================================================================
-# ABA 2: EDIÇÃO INDIVIDUAL DE PORTAS E JANELAS
+# ABA 2: EDIÇÃO INDIVIDUAL DE PORTAS E JANELAS + QUADROS EXECUTIVOS EM DXF
 # ==============================================================================
 with aba_esq:
     st.subheader("🚪🪟 Ajuste Individual de Portas, Janelas, Peitoris e Vergas")
@@ -695,7 +868,7 @@ with aba_esq:
             incluir_fundo=incluir_fundo_quadro,
         )
         b_dl1.download_button(
-            f"⬇️ Baixar Tabela de Portas (.DXF)",
+            "⬇️ Baixar Tabela de Portas (.DXF)",
             data=dxf_q_portas,
             file_name="QUADRO_DE_PORTAS.dxf",
             mime="application/dxf",
@@ -715,7 +888,7 @@ with aba_esq:
             incluir_fundo=incluir_fundo_quadro,
         )
         b_dl2.download_button(
-            f"⬇️ Baixar Tabela de Janelas (.DXF)",
+            "⬇️ Baixar Tabela de Janelas (.DXF)",
             data=dxf_q_janelas,
             file_name="QUADRO_DE_JANELAS.dxf",
             mime="application/dxf",
@@ -744,8 +917,9 @@ with aba_esq:
     else:
         b_dl3.button("⬇️ Baixar Portas + Janelas (1 DXF)", disabled=True, use_container_width=True)
 
+
 # ==============================================================================
-# ABA 3: AMBIENTES (COM OPÇÃO DE TER/NÃO TER FORRO DE GESSO), ELÉTRICA, VIGAS E TELHADO
+# ABA 3: AMBIENTES (GESSO OPCIONAL + DIVIDIR/UNIR), ELÉTRICA, VIGAS E TELHADO
 # ==============================================================================
 with aba_param:
     st.subheader("1. Lajes e Níveis Estruturais")
@@ -817,7 +991,7 @@ with aba_param:
         st.success("Alturas das esquadrias atualizadas por ambiente!")
         st.rerun()
 
-    # Ferramenta Interativa: Dividir ou Unir Ambientes Manualmente
+    # Ferramenta Interativa: Dividir ou Unir Ambientes Manualmente (gravado para Smart Sync)
     with st.expander("✂️ Dividir Ambiente Aberto ou 🔗 Unir Dois Ambientes Manualmente", expanded=True):
         col_ferr, col_mapa_amb = st.columns([1.05, 1.35])
         nomes_amb_atual = [a["nome"] for a in dados["ambientes"]]
@@ -843,13 +1017,18 @@ with aba_param:
                 if modo_linha == "Horizontal (corta em Y)":
                     y_corte = st.slider(
                         "Posição Y da linha divisória (m):",
-                        float(ay0 + 0.05), float(ay1 - 0.05),
-                        float(round(0.5 * (ay0 + ay1), 2)), 0.05,
+                        float(ay0 + 0.05),
+                        float(ay1 - 0.05),
+                        float(round(0.5 * (ay0 + ay1), 2)),
+                        0.05,
                         key=f"div_y_{amb_div_nome}",
                     )
                     x_ini, x_fim = st.slider(
                         "Trecho em X (ajuste para cômodos em L):",
-                        float(ax0), float(ax1), (float(ax0), float(ax1)), 0.05,
+                        float(ax0),
+                        float(ax1),
+                        (float(ax0), float(ax1)),
+                        0.05,
                         key=f"div_xspan_{amb_div_nome}",
                     )
                     p1_div, p2_div = (x_ini, y_corte), (x_fim, y_corte)
@@ -857,13 +1036,18 @@ with aba_param:
                 elif modo_linha == "Vertical (corta em X)":
                     x_corte = st.slider(
                         "Posição X da linha divisória (m):",
-                        float(ax0 + 0.05), float(ax1 - 0.05),
-                        float(round(0.5 * (ax0 + ax1), 2)), 0.05,
+                        float(ax0 + 0.05),
+                        float(ax1 - 0.05),
+                        float(round(0.5 * (ax0 + ax1), 2)),
+                        0.05,
                         key=f"div_x_{amb_div_nome}",
                     )
                     y_ini, y_fim = st.slider(
                         "Trecho em Y (ajuste para cômodos em L):",
-                        float(ay0), float(ay1), (float(ay0), float(ay1)), 0.05,
+                        float(ay0),
+                        float(ay1),
+                        (float(ay0), float(ay1)),
+                        0.05,
                         key=f"div_yspan_{amb_div_nome}",
                     )
                     p1_div, p2_div = (x_corte, y_ini), (x_corte, y_fim)
@@ -888,6 +1072,15 @@ with aba_param:
                     if ok:
                         for a_novo in dados["ambientes"]:
                             a_novo.setdefault("tem_gesso", tem_g_orig)
+                        st.session_state.operacoes_ambientes.append(
+                            {
+                                "tipo": "dividir",
+                                "p1": [round(float(p1_div[0]), 4), round(float(p1_div[1]), 4)],
+                                "p2": [round(float(p2_div[0]), 4), round(float(p2_div[1]), 4)],
+                                "nome_1": nome_p1,
+                                "nome_2": nome_p2,
+                            }
+                        )
                         st.session_state.versao_editor_amb += 1
                         st.session_state.versao_editor_esq += 1
                         _limpar_cache_lotes()
@@ -905,8 +1098,20 @@ with aba_param:
 
                 if st.button("🔗 Unir Ambientes Selecionados", type="primary", use_container_width=True, disabled=len(ambs_unir) < 2):
                     _salvar_snapshot_ambientes(dados)
+                    pontos_unir = [
+                        [round(float(a["cx"]), 4), round(float(a["cy"]), 4)]
+                        for a in dados["ambientes"]
+                        if a["nome"] in set(ambs_unir)
+                    ]
                     ok, msg = mdxf.unir_ambientes(dados, ambs_unir, novo_nome_uniao)
                     if ok:
+                        st.session_state.operacoes_ambientes.append(
+                            {
+                                "tipo": "unir",
+                                "pontos": pontos_unir,
+                                "novo_nome": novo_nome_uniao,
+                            }
+                        )
                         st.session_state.versao_editor_amb += 1
                         st.session_state.versao_editor_esq += 1
                         _limpar_cache_lotes()
@@ -918,12 +1123,21 @@ with aba_param:
 
             if st.session_state.historico_ambientes:
                 if st.button("↩️ Desfazer Última Divisão / União", use_container_width=True):
-                    dados["ambientes"] = st.session_state.historico_ambientes.pop()
+                    snap = st.session_state.historico_ambientes.pop()
+                    if isinstance(snap, tuple):
+                        dados["ambientes"], st.session_state.operacoes_ambientes = snap
+                    else:
+                        dados["ambientes"] = snap
                     mdxf.reassociar_elementos_aos_ambientes(dados)
                     st.session_state.versao_editor_amb += 1
                     st.session_state.versao_editor_esq += 1
                     _limpar_cache_lotes()
                     st.rerun()
+
+            if st.session_state.operacoes_ambientes:
+                st.caption(
+                    f"📌 {len(st.session_state.operacoes_ambientes)} operação(ões) manual(is) gravada(s) para reaplicação automática no Smart Sync."
+                )
 
         with col_mapa_amb:
             fig_amb = mvc.criar_figura_ambientes_2d_plotly(
@@ -1015,7 +1229,7 @@ modelo_3d = m3d.construir_modelo_3d(dados_ativos, cfg)
 telhado_info = modelo_3d["telhado_info"]
 
 # ==============================================================================
-# ABA 4: CORTES, VISTAS INTERNAS E FACHADAS (COM DOWNLOAD POR AMBIENTE E EM LOTE)
+# ABA 4: CORTES, VISTAS INTERNAS E FACHADAS (OCLUSÃO + AVANÇO + LOTE DXF/ZIP)
 # ==============================================================================
 with aba_cortes:
     bminx, bminy, bmaxx, bmaxy = dados_ativos["bounds_gerais"]
@@ -1081,7 +1295,7 @@ with aba_cortes:
             avanco_fach = st.slider(
                 "Avançar plano da fachada (m) — pule muros na frente:",
                 0.0,
-                round(max_avanco * 0.8, 1),
+                max(1.0, round(max_avanco * 0.8, 1)),
                 0.0,
                 0.25,
                 key=f"avanco_fach_{fach_sel}",
@@ -1669,11 +1883,12 @@ with aba_export:
         st.subheader("📑 Exportação em Lote de Vistas, Cortes e Fachadas (.DXF / .ZIP)")
 
         opc = cfg["opcoes_dxf"]
-        with st.expander("🎨 Configurar Hachuras Automáticas e Cotas Verticais no DXF", expanded=True):
-            ch1, ch2, ch3 = st.columns(3)
-            opc["incluir_hachuras"] = ch1.checkbox("Exportar Hachuras em Corte", value=bool(opc["incluir_hachuras"]))
-            opc["incluir_cotas"] = ch2.checkbox("Exportar Cotas Verticais", value=bool(opc["incluir_cotas"]))
-            opc["cotar_eletrica"] = ch3.checkbox("Cotar Altura Elétrica (Vistas)", value=bool(opc["cotar_eletrica"]))
+        with st.expander("🎨 Configurar Hachuras Automáticas, Oclusão e Cotas Verticais no DXF", expanded=True):
+            ch1, ch2, ch3, ch4 = st.columns(4)
+            opc["incluir_hachuras"] = ch1.checkbox("Hachuras em Corte", value=bool(opc["incluir_hachuras"]))
+            opc["incluir_cotas"] = ch2.checkbox("Cotas Verticais", value=bool(opc["incluir_cotas"]))
+            opc["cotar_eletrica"] = ch3.checkbox("Cotar Elétrica", value=bool(opc["cotar_eletrica"]))
+            opc["ocultar_linhas_ocultas"] = ch4.checkbox("Ocultar Linhas Atrás", value=bool(opc.get("ocultar_linhas_ocultas", True)))
 
             p1, p2, p3 = st.columns(3)
             op_alv = ["ANSI31", "ANSI32", "ANSI37", "SOLID"]
@@ -1775,7 +1990,6 @@ with aba_export:
                 key="dl_lote_zip_sep",
             )
 
-        # Download rápido de um ambiente individual também na aba de exportação
         if todos_nomes_amb:
             st.divider()
             st.markdown("**🎯 Download Rápido de 1 Ambiente Específico (4 Vistas em 1 DXF):**")
