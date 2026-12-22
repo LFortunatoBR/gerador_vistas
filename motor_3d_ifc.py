@@ -987,7 +987,7 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
                 text=[a["nome"] for a in rots_amb],
                 textposition="top center",
                 textfont=dict(color="#0f172a", size=10),
-                marker=dict(size=5, color="#0ea5e9", symbol="diamond", line=dict(color="#0369a1", width=1)),
+                marker=dict(size=9, color="#0ea5e9", symbol="diamond", line=dict(color="#0369a1", width=1)),
                 customdata=[f"AMB:{a['id']}" for a in rots_amb],
                 hovertext=[
                     f"<b>{a['nome']}</b> ({a['area']:.2f} m²)<br>"
@@ -1039,10 +1039,10 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
                 z=[p["z"] for p in pts_ele],
                 mode="markers",
                 marker=dict(
-                    size=9,
+                    size=15,
                     color="#ff1744",
                     symbol="square",
-                    line=dict(color="#fde047", width=1.8),
+                    line=dict(color="#fde047", width=1.5),
                 ),
                 customdata=[f"ELE:{p['id']}" for p in pts_ele],
                 hovertext=[p["info"] for p in pts_ele],
