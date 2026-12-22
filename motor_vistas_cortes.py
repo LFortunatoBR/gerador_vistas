@@ -261,21 +261,44 @@ def _desenhar_caixa_eletrica_2d(u_c: float, z_c: float, caixa: str, funcao: str,
     z0, z1 = z_c - alt / 2.0, z_c + alt / 2.0
     segs.extend(_retangulo_linhas(u0, z0, u1, z1, "eletrica"))
 
-    colunas = 2 if caixa == "4x4" else 1
-    if "Tripla" in funcao or "3" in funcao:
-        linhas_mod = 3
-    elif "Dupl" in funcao or "+" in funcao or "2" in funcao:
-        linhas_mod = 2
+    f_low = (funcao or "").lower()
+
+    if "cega" in f_low:
+        segs.append({"camada": "eletrica", "pts": [(u0 + 0.01, z0 + 0.01), (u1 - 0.01, z1 - 0.01)]})
+        textos = [{"camada": "eletrica", "u": u_c, "z": z1 + 0.05, "texto": f"{caixa} Cega h={altura_label:.2f}", "h": 0.055}]
+        return segs, textos
+
+    eh_4x4 = caixa == "4x4"
+
+    if "6 interruptores" in f_low or ("4 interruptores" in f_low and "2 tomadas" in f_low):
+        total_mod = 6
+    elif "5 interruptores" in f_low or ("4 interruptores" in f_low and "tomada" in f_low):
+        total_mod = 5
+    elif "tripl" in f_low or "usb central" in f_low or ("duplo" in f_low and "tomada" in f_low):
+        total_mod = 3
+    elif "dupl" in f_low or "+" in f_low or "2 tomadas" in f_low:
+        total_mod = 2
     else:
-        linhas_mod = 1
+        total_mod = 1
+
+    if eh_4x4:
+        if total_mod == 1:
+            mods_por_col = [1]
+        elif total_mod == 2:
+            mods_por_col = [1, 1]
+        else:
+            mods_por_col = [min(3, (total_mod + 1) // 2), min(3, total_mod // 2)]
+    else:
+        mods_por_col = [min(3, total_mod)]
 
     marg_u, marg_z = 0.014, 0.016
-    mw = (larg - 2 * marg_u - (colunas - 1) * 0.008) / colunas
-    mh = (alt - 2 * marg_z - (linhas_mod - 1) * 0.008) / linhas_mod
+    n_cols_des = len(mods_por_col)
+    mw = (larg - 2 * marg_u - (n_cols_des - 1) * 0.008) / max(1, n_cols_des)
 
-    for c in range(colunas):
-        for r in range(linhas_mod):
-            mu0 = u0 + marg_u + c * (mw + 0.008)
+    for c_idx, n_lin in enumerate(mods_por_col):
+        mh = (alt - 2 * marg_z - (n_lin - 1) * 0.008) / max(1, n_lin)
+        for r in range(n_lin):
+            mu0 = u0 + marg_u + c_idx * (mw + 0.008)
             mz0 = z0 + marg_z + r * (mh + 0.008)
             segs.extend(_retangulo_linhas(mu0, mz0, mu0 + mw, mz0 + mh, "eletrica"))
 
