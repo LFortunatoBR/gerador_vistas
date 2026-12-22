@@ -2181,6 +2181,17 @@ with aba_3d:
         }
         for e in dados.get("esquadrias", [])
     }
+    meta_amb_3d = {
+        a["id"]: {
+            "id": a["id"],
+            "nome": a["nome"],
+            "area": round(float(a.get("area", 0.0)), 2),
+            "nivel_piso": round(float(a.get("nivel_piso", 0.0)), 3),
+            "tem_gesso": bool(a.get("tem_gesso", True)),
+            "altura_gesso": round(float(a.get("altura_gesso", 2.70)), 3),
+        }
+        for a in dados.get("ambientes", [])
+    }
     meta_ele_3d = {
         el["id"]: {
             "id": el["id"],
@@ -2198,458 +2209,481 @@ with aba_3d:
     html_modal_3d = """
     <script>
     (function() {
-        const parentWin = window.parent;
-        const parentDoc = parentWin.document;
+        try {
+            const parentWin = window.parent;
+            const parentDoc = parentWin.document;
 
-        parentWin.__gvMetaEsq = __JSON_ESQ__;
-        parentWin.__gvMetaAmb = __JSON_AMB__;
-        parentWin.__gvMetaEle = __JSON_ELE__;
-        parentWin.__gvListaAmbs = __JSON_LISTA_AMBS__;
+            parentWin.__gvMetaEsq = __JSON_ESQ__;
+            parentWin.__gvMetaAmb = __JSON_AMB__;
+            parentWin.__gvMetaEle = __JSON_ELE__;
+            parentWin.__gvListaAmbs = __JSON_LISTA_AMBS__;
 
-        function obterPlot3D() {
-            const plots = parentDoc.querySelectorAll('.js-plotly-plot');
-            for (const p of plots) {
-                if (p.querySelector('.gl-container canvas')) return p;
-            }
-            return null;
-        }
-
-        function enviarParaStreamlit(obj) {
-            const inputBridge = parentDoc.querySelector('input[aria-label="BRIDGE_3D_EDIT_INPUT"]');
-            if (!inputBridge) return;
-            obj.ts = Date.now();
-            const payload = JSON.stringify(obj);
-            const setter = Object.getOwnPropertyDescriptor(parentWin.HTMLInputElement.prototype, 'value').set;
-            inputBridge.focus();
-            setter.call(inputBridge, payload);
-            inputBridge.dispatchEvent(new parentWin.Event('input', { bubbles: true }));
-            inputBridge.dispatchEvent(new parentWin.Event('change', { bubbles: true }));
-            inputBridge.dispatchEvent(new parentWin.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-            inputBridge.blur();
-        }
-
-        function escHtml(str) {
-            return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
-        }
-
-        let modal = parentDoc.getElementById('gv-modal-edit-3d');
-        if (!modal) {
-            modal = parentDoc.createElement('div');
-            modal.id = 'gv-modal-edit-3d';
-            modal.style.cssText = 'display:none; position:fixed; top:50%; left:50%; transform:translate(-50%, -50%); width:440px; max-width:94vw; background:#0f172a; color:#f8fafc; border:2px solid #38bdf8; border-radius:12px; padding:18px 20px; z-index:999999; box-shadow:0 22px 55px rgba(0,0,0,0.78); font-family:sans-serif; font-size:13px;';
-            parentDoc.body.appendChild(modal);
-        }
-
-        parentWin.__gvFecharModal = function() {
-            modal.style.display = 'none';
-        };
-
-        parentWin.__gvStepInput = function(idInput, delta, minVal) {
-            const el = parentDoc.getElementById(idInput);
-            if (!el) return;
-            let v = parseFloat(String(el.value || '0').replace(',', '.'));
-            if (isNaN(v)) v = 0;
-            v = Math.max(minVal, v + delta);
-            el.value = v.toFixed(2);
-        };
-
-        parentWin.__gvSyncAmbInput = function() {
-            const sel = parentDoc.getElementById('gv-esq-amb-sel');
-            const inp = parentDoc.getElementById('gv-esq-amb-rename');
-            if (sel && inp) inp.value = sel.value;
-        };
-
-        parentWin.__gvSyncTipoLabel = function() {
-            const selTipo = parentDoc.getElementById('gv-esq-tipo');
-            const lbl = parentDoc.getElementById('gv-lbl-peitsol');
-            if (selTipo && lbl) {
-                lbl.textContent = selTipo.value === 'Porta' ? 'Soleira da Porta (m):' : 'Peitoril da Janela (m):';
-            }
-        };
-
-        parentWin.__gvToggleGessoAmb = function() {
-            const chk = parentDoc.getElementById('gv-amb-tem-gesso');
-            const wrap = parentDoc.getElementById('gv-amb-gesso-wrap');
-            if (chk && wrap) {
-                wrap.style.opacity = chk.checked ? '1' : '0.38';
-                wrap.style.pointerEvents = chk.checked ? 'auto' : 'none';
-            }
-        };
-
-        parentWin.__gvSalvarEsq = function(eid) {
-            const tipo = parentDoc.getElementById('gv-esq-tipo').value;
-            const ambSel = parentDoc.getElementById('gv-esq-amb-sel').value;
-            const novoNomeAmb = parentDoc.getElementById('gv-esq-amb-rename').value;
-            const peitSol = parseFloat(String(parentDoc.getElementById('gv-esq-peitsol').value).replace(',', '.'));
-            const altura = parseFloat(String(parentDoc.getElementById('gv-esq-alt').value).replace(',', '.'));
-            const largura = parseFloat(String(parentDoc.getElementById('gv-esq-larg').value).replace(',', '.'));
-            const ativa = parentDoc.getElementById('gv-esq-ativa').checked;
-            const aplicarAmb = parentDoc.getElementById('gv-esq-all-amb').checked;
-
-            enviarParaStreamlit({
-                action: 'EDIT_ESQ',
-                id: eid,
-                tipo: tipo,
-                ambiente_sel: ambSel,
-                novo_nome_amb: novoNomeAmb,
-                peit_sol: isNaN(peitSol) ? 0.0 : peitSol,
-                altura: isNaN(altura) ? 1.20 : altura,
-                largura: isNaN(largura) ? 0.80 : largura,
-                ativa: ativa,
-                aplicar_ambiente: aplicarAmb
-            });
-            modal.style.display = 'none';
-        };
-
-        parentWin.__gvSalvarAmb = function(aid) {
-            const nome = parentDoc.getElementById('gv-amb-nome').value;
-            const nivelPiso = parseFloat(String(parentDoc.getElementById('gv-amb-piso').value).replace(',', '.'));
-            const temGesso = parentDoc.getElementById('gv-amb-tem-gesso').checked;
-            const altGesso = parseFloat(String(parentDoc.getElementById('gv-amb-gesso').value).replace(',', '.'));
-
-            enviarParaStreamlit({
-                action: 'EDIT_AMB',
-                id: aid,
-                nome: nome,
-                nivel_piso: isNaN(nivelPiso) ? 0.0 : nivelPiso,
-                tem_gesso: temGesso,
-                altura_gesso: isNaN(altGesso) ? 2.70 : altGesso
-            });
-            modal.style.display = 'none';
-        };
-
-        parentWin.__gvSyncEleAmbInput = function() {
-            const sel = parentDoc.getElementById('gv-ele-amb-sel');
-            const inp = parentDoc.getElementById('gv-ele-amb-rename');
-            if (sel && inp) inp.value = sel.value;
-        };
-
-        parentWin.__gvSetEleAlt = function(val) {
-            const inp = parentDoc.getElementById('gv-ele-alt');
-            if (inp) inp.value = Number(val).toFixed(2);
-        };
-
-        parentWin.__gvSalvarEle = function(elid) {
-            const caixa = parentDoc.getElementById('gv-ele-caixa').value;
-            const funcao = parentDoc.getElementById('gv-ele-funcao').value;
-            const ambSel = parentDoc.getElementById('gv-ele-amb-sel').value;
-            const novoNomeAmb = parentDoc.getElementById('gv-ele-amb-rename').value;
-            const alturaM = parseFloat(String(parentDoc.getElementById('gv-ele-alt').value).replace(',', '.'));
-            const ativa = parentDoc.getElementById('gv-ele-ativa').checked;
-            const aplicarAmb = parentDoc.getElementById('gv-ele-all-amb').checked;
-
-            enviarParaStreamlit({
-                action: 'EDIT_ELE',
-                id: elid,
-                caixa: caixa,
-                funcao: funcao,
-                ambiente_sel: ambSel,
-                novo_nome_amb: novoNomeAmb,
-                altura_m: isNaN(alturaM) ? 0.30 : alturaM,
-                ativa: ativa,
-                aplicar_ambiente: aplicarAmb
-            });
-            modal.style.display = 'none';
-        };
-        
-        function abrirModalEsq(eid) {
-            const info = parentWin.__gvMetaEsq[eid];
-            if (!info) return;
-            const ehPorta = info.tipo === 'Porta';
-            const valPeitSol = ehPorta ? info.soleira : info.peitoril;
-            const ambs = parentWin.__gvListaAmbs || [];
-            let optsAmb = '<option value="">(Sem ambiente)</option>';
-            for (const a of ambs) {
-                const sel = (a === info.ambiente) ? ' selected' : '';
-                optsAmb += '<option value="' + escHtml(a) + '"' + sel + '>' + escHtml(a) + '</option>';
+            function obterPlot3D() {
+                const plots = parentDoc.querySelectorAll('.js-plotly-plot');
+                for (const p of plots) {
+                    if (
+                        p.querySelector('.gl-container canvas') ||
+                        p.querySelector('canvas.gl-canvas') ||
+                        (p._fullLayout && p._fullLayout.scene)
+                    ) {
+                        return p;
+                    }
+                }
+                return null;
             }
 
-            modal.innerHTML = `
-                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:12px;">
-                    <span style="font-size:16px; font-weight:bold; color:${ehPorta ? '#fb923c' : '#38bdf8'};">${ehPorta ? '🚪' : '🪟'} Editar ${escHtml(info.id)} (${escHtml(info.tipo)})</span>
-                    <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
-                </div>
+            function enviarParaStreamlit(obj) {
+                const inputBridge = parentDoc.querySelector('input[aria-label="BRIDGE_3D_EDIT_INPUT"]');
+                if (!inputBridge) return;
+                obj.ts = Date.now();
+                const payload = JSON.stringify(obj);
+                const setter = Object.getOwnPropertyDescriptor(parentWin.HTMLInputElement.prototype, 'value').set;
+                inputBridge.focus();
+                setter.call(inputBridge, payload);
+                inputBridge.dispatchEvent(new parentWin.Event('input', { bubbles: true }));
+                inputBridge.dispatchEvent(new parentWin.Event('change', { bubbles: true }));
+                inputBridge.dispatchEvent(new parentWin.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+                inputBridge.blur();
+            }
 
-                <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px;">
-                    <div>
-                        <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Tipo de Vão:</label>
-                        <select id="gv-esq-tipo" onchange="window.__gvSyncTipoLabel()" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px;">
-                            <option value="Porta"${ehPorta ? ' selected' : ''}>Porta</option>
-                            <option value="Janela"${!ehPorta ? ' selected' : ''}>Janela</option>
-                        </select>
+            function escHtml(str) {
+                return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
+            }
+
+            let modal = parentDoc.getElementById('gv-modal-edit-3d');
+            if (!modal) {
+                modal = parentDoc.createElement('div');
+                modal.id = 'gv-modal-edit-3d';
+                modal.style.cssText = 'display:none; position:fixed; top:50%; left:50%; transform:translate(-50%, -50%); width:440px; max-width:94vw; background:#0f172a; color:#f8fafc; border:2px solid #38bdf8; border-radius:12px; padding:18px 20px; z-index:999999; box-shadow:0 22px 55px rgba(0,0,0,0.78); font-family:sans-serif; font-size:13px;';
+                parentDoc.body.appendChild(modal);
+            }
+
+            parentWin.__gvFecharModal = function() {
+                const m = parentDoc.getElementById('gv-modal-edit-3d');
+                if (m) m.style.display = 'none';
+            };
+
+            parentWin.__gvStepInput = function(idInput, delta, minVal) {
+                const el = parentDoc.getElementById(idInput);
+                if (!el) return;
+                let v = parseFloat(String(el.value || '0').replace(',', '.'));
+                if (isNaN(v)) v = 0;
+                v = Math.max(minVal, v + delta);
+                el.value = v.toFixed(2);
+            };
+
+            parentWin.__gvSyncAmbInput = function() {
+                const sel = parentDoc.getElementById('gv-esq-amb-sel');
+                const inp = parentDoc.getElementById('gv-esq-amb-rename');
+                if (sel && inp) inp.value = sel.value;
+            };
+
+            parentWin.__gvSyncTipoLabel = function() {
+                const selTipo = parentDoc.getElementById('gv-esq-tipo');
+                const lbl = parentDoc.getElementById('gv-lbl-peitsol');
+                if (selTipo && lbl) {
+                    lbl.textContent = selTipo.value === 'Porta' ? 'Soleira da Porta (m):' : 'Peitoril da Janela (m):';
+                }
+            };
+
+            parentWin.__gvToggleGessoAmb = function() {
+                const chk = parentDoc.getElementById('gv-amb-tem-gesso');
+                const wrap = parentDoc.getElementById('gv-amb-gesso-wrap');
+                if (chk && wrap) {
+                    wrap.style.opacity = chk.checked ? '1' : '0.38';
+                    wrap.style.pointerEvents = chk.checked ? 'auto' : 'none';
+                }
+            };
+
+            parentWin.__gvSyncEleAmbInput = function() {
+                const sel = parentDoc.getElementById('gv-ele-amb-sel');
+                const inp = parentDoc.getElementById('gv-ele-amb-rename');
+                if (sel && inp) inp.value = sel.value;
+            };
+
+            parentWin.__gvSetEleAlt = function(val) {
+                const inp = parentDoc.getElementById('gv-ele-alt');
+                if (inp) inp.value = Number(val).toFixed(2);
+            };
+
+            parentWin.__gvSalvarEsq = function(eid) {
+                const tipo = parentDoc.getElementById('gv-esq-tipo').value;
+                const ambSel = parentDoc.getElementById('gv-esq-amb-sel').value;
+                const novoNomeAmb = parentDoc.getElementById('gv-esq-amb-rename').value;
+                const peitSol = parseFloat(String(parentDoc.getElementById('gv-esq-peitsol').value).replace(',', '.'));
+                const altura = parseFloat(String(parentDoc.getElementById('gv-esq-alt').value).replace(',', '.'));
+                const largura = parseFloat(String(parentDoc.getElementById('gv-esq-larg').value).replace(',', '.'));
+                const ativa = parentDoc.getElementById('gv-esq-ativa').checked;
+                const aplicarAmb = parentDoc.getElementById('gv-esq-all-amb').checked;
+
+                enviarParaStreamlit({
+                    action: 'EDIT_ESQ',
+                    id: eid,
+                    tipo: tipo,
+                    ambiente_sel: ambSel,
+                    novo_nome_amb: novoNomeAmb,
+                    peit_sol: isNaN(peitSol) ? 0.0 : peitSol,
+                    altura: isNaN(altura) ? 1.20 : altura,
+                    largura: isNaN(largura) ? 0.80 : largura,
+                    ativa: ativa,
+                    aplicar_ambiente: aplicarAmb
+                });
+                parentWin.__gvFecharModal();
+            };
+
+            parentWin.__gvSalvarAmb = function(aid) {
+                const nome = parentDoc.getElementById('gv-amb-nome').value;
+                const nivelPiso = parseFloat(String(parentDoc.getElementById('gv-amb-piso').value).replace(',', '.'));
+                const temGesso = parentDoc.getElementById('gv-amb-tem-gesso').checked;
+                const altGesso = parseFloat(String(parentDoc.getElementById('gv-amb-gesso').value).replace(',', '.'));
+
+                enviarParaStreamlit({
+                    action: 'EDIT_AMB',
+                    id: aid,
+                    nome: nome,
+                    nivel_piso: isNaN(nivelPiso) ? 0.0 : nivelPiso,
+                    tem_gesso: temGesso,
+                    altura_gesso: isNaN(altGesso) ? 2.70 : altGesso
+                });
+                parentWin.__gvFecharModal();
+            };
+
+            parentWin.__gvSalvarEle = function(elid) {
+                const caixa = parentDoc.getElementById('gv-ele-caixa').value;
+                const funcao = parentDoc.getElementById('gv-ele-funcao').value;
+                const ambSel = parentDoc.getElementById('gv-ele-amb-sel').value;
+                const novoNomeAmb = parentDoc.getElementById('gv-ele-amb-rename').value;
+                const alturaM = parseFloat(String(parentDoc.getElementById('gv-ele-alt').value).replace(',', '.'));
+                const ativa = parentDoc.getElementById('gv-ele-ativa').checked;
+                const aplicarAmb = parentDoc.getElementById('gv-ele-all-amb').checked;
+
+                enviarParaStreamlit({
+                    action: 'EDIT_ELE',
+                    id: elid,
+                    caixa: caixa,
+                    funcao: funcao,
+                    ambiente_sel: ambSel,
+                    novo_nome_amb: novoNomeAmb,
+                    altura_m: isNaN(alturaM) ? 0.30 : alturaM,
+                    ativa: ativa,
+                    aplicar_ambiente: aplicarAmb
+                });
+                parentWin.__gvFecharModal();
+            };
+
+            function abrirModalEsq(eid) {
+                const info = parentWin.__gvMetaEsq && parentWin.__gvMetaEsq[eid];
+                if (!info) return;
+                const ehPorta = info.tipo === 'Porta';
+                const valPeitSol = ehPorta ? info.soleira : info.peitoril;
+                const ambs = parentWin.__gvListaAmbs || [];
+                let optsAmb = '<option value="">(Sem ambiente)</option>';
+                for (const a of ambs) {
+                    const sel = (a === info.ambiente) ? ' selected' : '';
+                    optsAmb += '<option value="' + escHtml(a) + '"' + sel + '>' + escHtml(a) + '</option>';
+                }
+
+                modal.innerHTML = `
+                    <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:12px;">
+                        <span style="font-size:16px; font-weight:bold; color:${ehPorta ? '#fb923c' : '#38bdf8'};">${ehPorta ? '🚪' : '🪟'} Editar ${escHtml(info.id)} (${escHtml(info.tipo)})</span>
+                        <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
                     </div>
-                    <div>
-                        <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Largura (m):</label>
-                        <input id="gv-esq-larg" type="number" step="0.05" value="${Number(info.largura).toFixed(2)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px; font-weight:bold; text-align:center;" />
-                    </div>
-                </div>
 
-                <div style="background:#1e293b; padding:10px 12px; border-radius:8px; margin-bottom:12px;">
-                    <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Ambiente Associado:</label>
-                    <select id="gv-esq-amb-sel" onchange="window.__gvSyncAmbInput()" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px; margin-bottom:8px;">
-                        ${optsAmb}
-                    </select>
-                    <label style="display:block; font-size:12px; color:#fde047; margin-bottom:4px;">Nome do Ambiente (edite para renomear no projeto):</label>
-                    <input id="gv-esq-amb-rename" type="text" value="${escHtml(info.ambiente)}" placeholder="Ex: Quarto Casal, Banheiro Suíte..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px 10px;" />
-                </div>
-
-                <div style="margin-bottom:10px;">
-                    <label id="gv-lbl-peitsol" style="display:block; font-size:12px; font-weight:bold; color:#e2e8f0; margin-bottom:5px;">${ehPorta ? 'Soleira da Porta (m):' : 'Peitoril da Janela (m):'}</label>
-                    <div style="display:flex; gap:6px;">
-                        <button onclick="window.__gvStepInput('gv-esq-peitsol', -0.05, 0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
-                        <input id="gv-esq-peitsol" type="number" step="0.05" value="${Number(valPeitSol).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
-                        <button onclick="window.__gvStepInput('gv-esq-peitsol', 0.05, 0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
-                    </div>
-                </div>
-
-                <div style="margin-bottom:12px;">
-                    <label style="display:block; font-size:12px; font-weight:bold; color:#e2e8f0; margin-bottom:5px;">Altura do Vão (m):</label>
-                    <div style="display:flex; gap:6px;">
-                        <button onclick="window.__gvStepInput('gv-esq-alt', -0.05, 0.30)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
-                        <input id="gv-esq-alt" type="number" step="0.05" value="${Number(info.altura).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
-                        <button onclick="window.__gvStepInput('gv-esq-alt', 0.05, 0.30)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
-                    </div>
-                </div>
-
-                <div style="margin-bottom:14px; display:flex; flex-direction:column; gap:6px; font-size:12px; color:#cbd5e1;">
-                    <label style="cursor:pointer;"><input id="gv-esq-all-amb" type="checkbox" /> Aplicar altura e peitoril/soleira a todas as ${ehPorta ? 'Portas' : 'Janelas'} deste ambiente</label>
-                    <label style="cursor:pointer;"><input id="gv-esq-ativa" type="checkbox" ${info.ativa ? 'checked' : ''} /> Esquadria ativa no 3D e nas vistas (desmarque para remover)</label>
-                </div>
-
-                <div style="display:flex; gap:8px;">
-                    <button onclick="window.__gvSalvarEsq('${escHtml(info.id)}')" style="flex:2; background:#0284c7; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar e Atualizar 3D</button>
-                    <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
-                </div>
-            `;
-            modal.style.display = 'block';
-        }
-
-        function abrirModalAmb(aid) {
-            const info = parentWin.__gvMetaAmb[aid];
-            if (!info) return;
-            const temGesso = info.tem_gesso !== false;
-            modal.innerHTML = `
-                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:12px;">
-                    <span style="font-size:16px; font-weight:bold; color:#38bdf8;">🏷️ Editar Ambiente (${Number(info.area).toFixed(2)} m²)</span>
-                    <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
-                </div>
-
-                <div style="margin-bottom:12px;">
-                    <label style="display:block; font-size:12px; color:#fde047; margin-bottom:4px;">Nome do Ambiente:</label>
-                    <input id="gv-amb-nome" type="text" value="${escHtml(info.nome)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:8px 10px; font-size:14px;" />
-                </div>
-
-                <div style="margin-bottom:12px;">
-                    <label style="display:block; font-size:12px; font-weight:bold; color:#e2e8f0; margin-bottom:5px;">Nível do Piso (m):</label>
-                    <div style="display:flex; gap:6px;">
-                        <button onclick="window.__gvStepInput('gv-amb-piso', -0.01, -2.0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.01</button>
-                        <input id="gv-amb-piso" type="number" step="0.01" value="${Number(info.nivel_piso).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
-                        <button onclick="window.__gvStepInput('gv-amb-piso', 0.01, -2.0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.01</button>
-                    </div>
-                </div>
-
-                <div style="background:#1e293b; padding:10px 12px; border-radius:8px; margin-bottom:14px;">
-                    <label style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:bold; color:#f8fafc; cursor:pointer; margin-bottom:8px;">
-                        <input id="gv-amb-tem-gesso" type="checkbox" ${temGesso ? 'checked' : ''} onchange="window.__gvToggleGessoAmb()" style="width:16px; height:16px; cursor:pointer;" />
-                        Possui forro de gesso (espessura 1,5 cm)
-                    </label>
-                    <div id="gv-amb-gesso-wrap" style="opacity:${temGesso ? '1' : '0.38'}; pointer-events:${temGesso ? 'auto' : 'none'}; transition:opacity 0.15s;">
-                        <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:5px;">Altura do Forro de Gesso (m):</label>
-                        <div style="display:flex; gap:6px;">
-                            <button onclick="window.__gvStepInput('gv-amb-gesso', -0.05, 1.80)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
-                            <input id="gv-amb-gesso" type="number" step="0.05" value="${Number(info.altura_gesso).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
-                            <button onclick="window.__gvStepInput('gv-amb-gesso', 0.05, 1.80)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px;">
+                        <div>
+                            <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Tipo de Vão:</label>
+                            <select id="gv-esq-tipo" onchange="window.__gvSyncTipoLabel()" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px;">
+                                <option value="Porta"${ehPorta ? ' selected' : ''}>Porta</option>
+                                <option value="Janela"${!ehPorta ? ' selected' : ''}>Janela</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Largura (m):</label>
+                            <input id="gv-esq-larg" type="number" step="0.05" value="${Number(info.largura).toFixed(2)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px; font-weight:bold; text-align:center;" />
                         </div>
                     </div>
-                </div>
 
-                <div style="display:flex; gap:8px;">
-                    <button onclick="window.__gvSalvarAmb('${escHtml(info.id)}')" style="flex:2; background:#0284c7; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar Ambiente</button>
-                    <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
-                </div>
-            `;
-            modal.style.display = 'block';
-        }
-
-        function abrirModalEle(elid) {
-            const info = parentWin.__gvMetaEle[elid];
-            if (!info) return;
-            const ambs = parentWin.__gvListaAmbs || [];
-            let optsAmb = '<option value="">(Sem ambiente)</option>';
-            for (const a of ambs) {
-                const sel = (a === info.ambiente) ? ' selected' : '';
-                optsAmb += '<option value="' + escHtml(a) + '"' + sel + '>' + escHtml(a) + '</option>';
-            }
-
-            const funcoesPadrao = [
-                'Tomada Simples', 'Tomada Dupla', 'Tomada Tripla',
-                'Interruptor Simples', 'Interruptor Duplo',
-                'Interruptor + Tomada', 'Interruptor Duplo + Tomada'
-            ];
-            if (info.funcao && !funcoesPadrao.includes(info.funcao)) {
-                funcoesPadrao.unshift(info.funcao);
-            }
-            let optsFunc = '';
-            for (const f of funcoesPadrao) {
-                const selF = (f === info.funcao) ? ' selected' : '';
-                optsFunc += '<option value="' + escHtml(f) + '"' + selF + '>' + escHtml(f) + '</option>';
-            }
-
-            modal.innerHTML = `
-                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:12px;">
-                    <span style="font-size:16px; font-weight:bold; color:#f87171;">⚡ Editar ${escHtml(info.id)} (Caixa ${escHtml(info.caixa)})</span>
-                    <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
-                </div>
-
-                <div style="display:grid; grid-template-columns:0.8fr 1.6fr; gap:10px; margin-bottom:12px;">
-                    <div>
-                        <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Caixa:</label>
-                        <select id="gv-ele-caixa" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px;">
-                            <option value="4x2"${info.caixa === '4x2' ? ' selected' : ''}>4x2</option>
-                            <option value="4x4"${info.caixa === '4x4' ? ' selected' : ''}>4x4</option>
+                    <div style="background:#1e293b; padding:10px 12px; border-radius:8px; margin-bottom:12px;">
+                        <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Ambiente Associado:</label>
+                        <select id="gv-esq-amb-sel" onchange="window.__gvSyncAmbInput()" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px; margin-bottom:8px;">
+                            ${optsAmb}
                         </select>
+                        <label style="display:block; font-size:12px; color:#fde047; margin-bottom:4px;">Nome do Ambiente (edite para renomear no projeto):</label>
+                        <input id="gv-esq-amb-rename" type="text" value="${escHtml(info.ambiente)}" placeholder="Ex: Quarto Casal, Banheiro Suíte..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px 10px;" />
                     </div>
-                    <div>
-                        <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Função / Módulos:</label>
-                        <select id="gv-ele-funcao" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px;">
-                            ${optsFunc}
-                        </select>
+
+                    <div style="margin-bottom:10px;">
+                        <label id="gv-lbl-peitsol" style="display:block; font-size:12px; font-weight:bold; color:#e2e8f0; margin-bottom:5px;">${ehPorta ? 'Soleira da Porta (m):' : 'Peitoril da Janela (m):'}</label>
+                        <div style="display:flex; gap:6px;">
+                            <button onclick="window.__gvStepInput('gv-esq-peitsol', -0.05, 0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
+                            <input id="gv-esq-peitsol" type="number" step="0.05" value="${Number(valPeitSol).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
+                            <button onclick="window.__gvStepInput('gv-esq-peitsol', 0.05, 0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                        </div>
                     </div>
-                </div>
 
-                <div style="background:#1e293b; padding:10px 12px; border-radius:8px; margin-bottom:12px;">
-                    <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Ambiente Associado:</label>
-                    <select id="gv-ele-amb-sel" onchange="window.__gvSyncEleAmbInput()" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px; margin-bottom:8px;">
-                        ${optsAmb}
-                    </select>
-                    <label style="display:block; font-size:12px; color:#fde047; margin-bottom:4px;">Nome do Ambiente (edite para renomear no projeto):</label>
-                    <input id="gv-ele-amb-rename" type="text" value="${escHtml(info.ambiente)}" placeholder="Ex: Sala, Cozinha, Quarto..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px 10px;" />
-                </div>
-
-                <div style="margin-bottom:10px;">
-                    <label style="display:block; font-size:12px; font-weight:bold; color:#e2e8f0; margin-bottom:5px;">Altura do Piso (m):</label>
-                    <div style="display:flex; gap:6px; margin-bottom:7px;">
-                        <button onclick="window.__gvStepInput('gv-ele-alt', -0.05, 0.05)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
-                        <input id="gv-ele-alt" type="number" step="0.05" value="${Number(info.altura_m).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #f87171; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
-                        <button onclick="window.__gvStepInput('gv-ele-alt', 0.05, 0.05)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                    <div style="margin-bottom:12px;">
+                        <label style="display:block; font-size:12px; font-weight:bold; color:#e2e8f0; margin-bottom:5px;">Altura do Vão (m):</label>
+                        <div style="display:flex; gap:6px;">
+                            <button onclick="window.__gvStepInput('gv-esq-alt', -0.05, 0.30)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
+                            <input id="gv-esq-alt" type="number" step="0.05" value="${Number(info.altura).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
+                            <button onclick="window.__gvStepInput('gv-esq-alt', 0.05, 0.30)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                        </div>
                     </div>
-                    <div style="display:flex; gap:6px;">
-                        <button onclick="window.__gvSetEleAlt(0.30)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Baixa 0.30</button>
-                        <button onclick="window.__gvSetEleAlt(1.10)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Média 1.10</button>
-                        <button onclick="window.__gvSetEleAlt(1.20)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Bancada 1.20</button>
-                        <button onclick="window.__gvSetEleAlt(2.00)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Alta 2.00</button>
+
+                    <div style="margin-bottom:14px; display:flex; flex-direction:column; gap:6px; font-size:12px; color:#cbd5e1;">
+                        <label style="cursor:pointer;"><input id="gv-esq-all-amb" type="checkbox" /> Aplicar altura e peitoril/soleira a todas as ${ehPorta ? 'Portas' : 'Janelas'} deste ambiente</label>
+                        <label style="cursor:pointer;"><input id="gv-esq-ativa" type="checkbox" ${info.ativa ? 'checked' : ''} /> Esquadria ativa no 3D e nas vistas (desmarque para remover)</label>
                     </div>
-                </div>
 
-                <div style="margin-bottom:14px; display:flex; flex-direction:column; gap:6px; font-size:12px; color:#cbd5e1;">
-                    <label style="cursor:pointer;"><input id="gv-ele-all-amb" type="checkbox" /> Aplicar altura a todos os pontos desta mesma função neste ambiente</label>
-                    <label style="cursor:pointer;"><input id="gv-ele-ativa" type="checkbox" ${info.ativa ? 'checked' : ''} /> Ponto elétrico ativo no 3D e nas vistas (desmarque para remover)</label>
-                </div>
+                    <div style="display:flex; gap:8px;">
+                        <button onclick="window.__gvSalvarEsq('${escHtml(info.id)}')" style="flex:2; background:#0284c7; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar e Atualizar 3D</button>
+                        <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
+                    </div>
+                `;
+                modal.style.display = 'block';
+            }
 
-                <div style="display:flex; gap:8px;">
-                    <button onclick="window.__gvSalvarEle('${escHtml(info.id)}')" style="flex:2; background:#dc2626; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar e Atualizar 3D</button>
-                    <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
-                </div>
-            `;
-            modal.style.display = 'block';
-        }
-        
-        function abrirPorCodigo(cod) {
-            if (!cod) return;
-            const s = String(cod);
-            if (s.startsWith('ESQ:')) abrirModalEsq(s.slice(4));
-            else if (s.startsWith('AMB:')) abrirModalAmb(s.slice(4));
-            else if (s.startsWith('ELE:')) abrirModalEle(s.slice(4));
-        }
+            function abrirModalAmb(aid) {
+                const info = parentWin.__gvMetaAmb && parentWin.__gvMetaAmb[aid];
+                if (!info) return;
+                const temGesso = info.tem_gesso !== false;
+                modal.innerHTML = `
+                    <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:12px;">
+                        <span style="font-size:16px; font-weight:bold; color:#38bdf8;">🏷️ Editar Ambiente (${Number(info.area).toFixed(2)} m²)</span>
+                        <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
+                    </div>
 
-        if (!parentWin.__gvEscListener) {
-            parentWin.__gvEscListener = true;
-            parentWin.addEventListener('keydown', function(e) {
-                if (e.key === 'Escape') {
-                    const m = parentDoc.getElementById('gv-modal-edit-3d');
-                    if (m) m.style.display = 'none';
+                    <div style="margin-bottom:12px;">
+                        <label style="display:block; font-size:12px; color:#fde047; margin-bottom:4px;">Nome do Ambiente:</label>
+                        <input id="gv-amb-nome" type="text" value="${escHtml(info.nome)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:8px 10px; font-size:14px;" />
+                    </div>
+
+                    <div style="margin-bottom:12px;">
+                        <label style="display:block; font-size:12px; font-weight:bold; color:#e2e8f0; margin-bottom:5px;">Nível do Piso (m):</label>
+                        <div style="display:flex; gap:6px;">
+                            <button onclick="window.__gvStepInput('gv-amb-piso', -0.01, -2.0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.01</button>
+                            <input id="gv-amb-piso" type="number" step="0.01" value="${Number(info.nivel_piso).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
+                            <button onclick="window.__gvStepInput('gv-amb-piso', 0.01, -2.0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.01</button>
+                        </div>
+                    </div>
+
+                    <div style="background:#1e293b; padding:10px 12px; border-radius:8px; margin-bottom:14px;">
+                        <label style="display:flex; align-items:center; gap:8px; font-size:13px; font-weight:bold; color:#f8fafc; cursor:pointer; margin-bottom:8px;">
+                            <input id="gv-amb-tem-gesso" type="checkbox" ${temGesso ? 'checked' : ''} onchange="window.__gvToggleGessoAmb()" style="width:16px; height:16px; cursor:pointer;" />
+                            Possui forro de gesso (espessura 1,5 cm)
+                        </label>
+                        <div id="gv-amb-gesso-wrap" style="opacity:${temGesso ? '1' : '0.38'}; pointer-events:${temGesso ? 'auto' : 'none'}; transition:opacity 0.15s;">
+                            <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:5px;">Altura do Forro de Gesso (m):</label>
+                            <div style="display:flex; gap:6px;">
+                                <button onclick="window.__gvStepInput('gv-amb-gesso', -0.05, 1.80)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
+                                <input id="gv-amb-gesso" type="number" step="0.05" value="${Number(info.altura_gesso).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
+                                <button onclick="window.__gvStepInput('gv-amb-gesso', 0.05, 1.80)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div style="display:flex; gap:8px;">
+                        <button onclick="window.__gvSalvarAmb('${escHtml(info.id)}')" style="flex:2; background:#0284c7; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar Ambiente</button>
+                        <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
+                    </div>
+                `;
+                modal.style.display = 'block';
+            }
+
+            function abrirModalEle(elid) {
+                const info = parentWin.__gvMetaEle && parentWin.__gvMetaEle[elid];
+                if (!info) return;
+                const ambs = parentWin.__gvListaAmbs || [];
+                let optsAmb = '<option value="">(Sem ambiente)</option>';
+                for (const a of ambs) {
+                    const sel = (a === info.ambiente) ? ' selected' : '';
+                    optsAmb += '<option value="' + escHtml(a) + '"' + sel + '>' + escHtml(a) + '</option>';
                 }
-            });
-        }
 
-        function vincularEventos3D() {
-            const plot3d = obterPlot3D();
-            if (!plot3d) {
-                setTimeout(vincularEventos3D, 350);
-                return;
+                const funcoesPadrao = [
+                    'Tomada Simples', 'Tomada Dupla', 'Tomada Tripla',
+                    'Interruptor Simples', 'Interruptor Duplo',
+                    'Interruptor + Tomada', 'Interruptor Duplo + Tomada'
+                ];
+                if (info.funcao && !funcoesPadrao.includes(info.funcao)) {
+                    funcoesPadrao.unshift(info.funcao);
+                }
+                let optsFunc = '';
+                for (const f of funcoesPadrao) {
+                    const selF = (f === info.funcao) ? ' selected' : '';
+                    optsFunc += '<option value="' + escHtml(f) + '"' + selF + '>' + escHtml(f) + '</option>';
+                }
+
+                modal.innerHTML = `
+                    <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:12px;">
+                        <span style="font-size:16px; font-weight:bold; color:#f87171;">⚡ Editar ${escHtml(info.id)} (Caixa ${escHtml(info.caixa)})</span>
+                        <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
+                    </div>
+
+                    <div style="display:grid; grid-template-columns:0.8fr 1.6fr; gap:10px; margin-bottom:12px;">
+                        <div>
+                            <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Caixa:</label>
+                            <select id="gv-ele-caixa" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px;">
+                                <option value="4x2"${info.caixa === '4x2' ? ' selected' : ''}>4x2</option>
+                                <option value="4x4"${info.caixa === '4x4' ? ' selected' : ''}>4x4</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Função / Módulos:</label>
+                            <select id="gv-ele-funcao" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px;">
+                                ${optsFunc}
+                            </select>
+                        </div>
+                    </div>
+
+                    <div style="background:#1e293b; padding:10px 12px; border-radius:8px; margin-bottom:12px;">
+                        <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Ambiente Associado:</label>
+                        <select id="gv-ele-amb-sel" onchange="window.__gvSyncEleAmbInput()" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px; margin-bottom:8px;">
+                            ${optsAmb}
+                        </select>
+                        <label style="display:block; font-size:12px; color:#fde047; margin-bottom:4px;">Nome do Ambiente (edite para renomear no projeto):</label>
+                        <input id="gv-ele-amb-rename" type="text" value="${escHtml(info.ambiente)}" placeholder="Ex: Sala, Cozinha, Quarto..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px 10px;" />
+                    </div>
+
+                    <div style="margin-bottom:10px;">
+                        <label style="display:block; font-size:12px; font-weight:bold; color:#e2e8f0; margin-bottom:5px;">Altura do Piso (m):</label>
+                        <div style="display:flex; gap:6px; margin-bottom:7px;">
+                            <button onclick="window.__gvStepInput('gv-ele-alt', -0.05, 0.05)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
+                            <input id="gv-ele-alt" type="number" step="0.05" value="${Number(info.altura_m).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #f87171; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
+                            <button onclick="window.__gvStepInput('gv-ele-alt', 0.05, 0.05)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                        </div>
+                        <div style="display:flex; gap:6px;">
+                            <button onclick="window.__gvSetEleAlt(0.30)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Baixa 0.30</button>
+                            <button onclick="window.__gvSetEleAlt(1.10)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Média 1.10</button>
+                            <button onclick="window.__gvSetEleAlt(1.20)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Bancada 1.20</button>
+                            <button onclick="window.__gvSetEleAlt(2.00)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Alta 2.00</button>
+                        </div>
+                    </div>
+
+                    <div style="margin-bottom:14px; display:flex; flex-direction:column; gap:6px; font-size:12px; color:#cbd5e1;">
+                        <label style="cursor:pointer;"><input id="gv-ele-all-amb" type="checkbox" /> Aplicar altura a todos os pontos desta mesma função neste ambiente</label>
+                        <label style="cursor:pointer;"><input id="gv-ele-ativa" type="checkbox" ${info.ativa ? 'checked' : ''} /> Ponto elétrico ativo no 3D e nas vistas (desmarque para remover)</label>
+                    </div>
+
+                    <div style="display:flex; gap:8px;">
+                        <button onclick="window.__gvSalvarEle('${escHtml(info.id)}')" style="flex:2; background:#dc2626; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar e Atualizar 3D</button>
+                        <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
+                    </div>
+                `;
+                modal.style.display = 'block';
             }
-            if (plot3d.__gvClickBound) return;
-            plot3d.__gvClickBound = true;
 
-            let ultimoHoverCod = null;
-            let clearTimer = null;
-            let downPos = null;
-            let ultimoCliqueTs = 0;
+            parentWin.__gvAbrirPorCodigo = function(cod) {
+                if (!cod) return;
+                const s = String(cod);
+                if (s.startsWith('ESQ:')) abrirModalEsq(s.slice(4));
+                else if (s.startsWith('AMB:')) abrirModalAmb(s.slice(4));
+                else if (s.startsWith('ELE:')) abrirModalEle(s.slice(4));
+            };
+
+            if (!parentWin.__gvEscListener) {
+                parentWin.__gvEscListener = true;
+                parentWin.addEventListener('keydown', function(e) {
+                    if (e.key === 'Escape') {
+                        const m = parentDoc.getElementById('gv-modal-edit-3d');
+                        if (m) m.style.display = 'none';
+                    }
+                });
+            }
 
             function extrairCod(pt) {
-                if (!pt || !pt.customdata) return null;
-                const cd = Array.isArray(pt.customdata) ? String(pt.customdata[0]) : String(pt.customdata);
+                if (!pt) return null;
+                let raw = pt.customdata;
+                if (raw === undefined || raw === null) {
+                    if (pt.data && Array.isArray(pt.data.customdata) && typeof pt.pointNumber === 'number') {
+                        raw = pt.data.customdata[pt.pointNumber];
+                    }
+                }
+                if (raw === undefined || raw === null) return null;
+                const cd = Array.isArray(raw) ? String(raw[0]) : String(raw);
                 if (cd.startsWith('ESQ:') || cd.startsWith('AMB:') || cd.startsWith('ELE:')) return cd;
                 return null;
             }
-            if (typeof plot3d.on === 'function') {
-                plot3d.on('plotly_hover', function(data) {
-                    if (data && data.points && data.points.length > 0) {
-                        const cod = extrairCod(data.points[0]);
-                        if (cod) {
-                            if (clearTimer) { clearTimeout(clearTimer); clearTimer = null; }
-                            ultimoHoverCod = cod;
-                        }
-                    }
-                });
-                plot3d.on('plotly_unhover', function() {
-                    if (clearTimer) clearTimeout(clearTimer);
-                    clearTimer = setTimeout(function() { ultimoHoverCod = null; }, 160);
-                });
-                plot3d.on('plotly_click', function(data) {
-                    if (data && data.points && data.points.length > 0) {
-                        const cod = extrairCod(data.points[0]) || ultimoHoverCod;
-                        if (cod && (Date.now() - ultimoCliqueTs > 220)) {
-                            ultimoCliqueTs = Date.now();
-                            abrirPorCodigo(cod);
-                        }
-                    }
-                });
-            }
 
-            const glContainer = plot3d.querySelector('.gl-container');
-            if (glContainer) {
-                glContainer.addEventListener('mousedown', function(e) {
-                    if (e.button === 0) downPos = { x: e.clientX, y: e.clientY };
-                }, true);
-                glContainer.addEventListener('mouseup', function(e) {
-                    if (e.button === 0 && downPos) {
-                        const d = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
-                        downPos = null;
-                        if (d < 6 && ultimoHoverCod && (Date.now() - ultimoCliqueTs > 220)) {
-                            const alvo = ultimoHoverCod;
-                            setTimeout(function() {
-                                if (Date.now() - ultimoCliqueTs > 220) {
-                                    ultimoCliqueTs = Date.now();
-                                    abrirPorCodigo(alvo);
+            function vincularEventos3D() {
+                const plot3d = obterPlot3D();
+                if (!plot3d) {
+                    setTimeout(vincularEventos3D, 350);
+                    return;
+                }
+                if (plot3d.__gvClickBoundV2) return;
+                plot3d.__gvClickBoundV2 = true;
+
+                let ultimoHoverCod = null;
+                let clearTimer = null;
+                let downPos = null;
+                let ultimoCliqueTs = 0;
+
+                if (typeof plot3d.on === 'function') {
+                    plot3d.on('plotly_hover', function(data) {
+                        if (data && data.points && data.points.length > 0) {
+                            const cod = extrairCod(data.points[0]);
+                            if (cod) {
+                                if (clearTimer) { clearTimeout(clearTimer); clearTimer = null; }
+                                ultimoHoverCod = cod;
+                            }
+                        }
+                    });
+                    plot3d.on('plotly_unhover', function() {
+                        if (clearTimer) clearTimeout(clearTimer);
+                        clearTimer = setTimeout(function() { ultimoHoverCod = null; }, 220);
+                    });
+                    plot3d.on('plotly_click', function(data) {
+                        if (data && data.points && data.points.length > 0) {
+                            const cod = extrairCod(data.points[0]) || ultimoHoverCod;
+                            if (cod && (Date.now() - ultimoCliqueTs > 220)) {
+                                ultimoCliqueTs = Date.now();
+                                if (typeof parentWin.__gvAbrirPorCodigo === 'function') {
+                                    parentWin.__gvAbrirPorCodigo(cod);
                                 }
-                            }, 40);
+                            }
                         }
-                    }
-                }, true);
-            }
-        }
+                    });
+                }
 
-        vincularEventos3D();
+                const glContainer = plot3d.querySelector('.gl-container') || plot3d;
+                if (glContainer) {
+                    glContainer.addEventListener('mousedown', function(e) {
+                        if (e.button === 0) downPos = { x: e.clientX, y: e.clientY };
+                    }, true);
+                    glContainer.addEventListener('mouseup', function(e) {
+                        if (e.button === 0 && downPos) {
+                            const d = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+                            downPos = null;
+                            if (d < 8 && ultimoHoverCod && (Date.now() - ultimoCliqueTs > 220)) {
+                                const alvo = ultimoHoverCod;
+                                setTimeout(function() {
+                                    if (Date.now() - ultimoCliqueTs > 220) {
+                                        ultimoCliqueTs = Date.now();
+                                        if (typeof parentWin.__gvAbrirPorCodigo === 'function') {
+                                            parentWin.__gvAbrirPorCodigo(alvo);
+                                        }
+                                    }
+                                }, 40);
+                            }
+                        }
+                    }, true);
+                }
+            }
+
+            vincularEventos3D();
+        } catch (err) {
+            console.error('[GV3D Modal Error]', err);
+        }
     })();
     </script>
     """
 
     html_modal_3d = (
-        html_modal_3d.replace("__JSON_ESQ__", json.dumps(meta_esq_3d, ensure_ascii=False))
-        .replace("__JSON_AMB__", json.dumps(meta_amb_3d, ensure_ascii=False))
-        .replace("__JSON_ELE__", json.dumps(meta_ele_3d, ensure_ascii=False))
-        .replace("__JSON_LISTA_AMBS__", json.dumps(lista_nomes_amb, ensure_ascii=False))
+        html_modal_3d.replace("__JSON_ESQ__", json.dumps(meta_esq_3d, ensure_ascii=False).replace("</", "<\\/"))
+        .replace("__JSON_AMB__", json.dumps(meta_amb_3d, ensure_ascii=False).replace("</", "<\\/"))
+        .replace("__JSON_ELE__", json.dumps(meta_ele_3d, ensure_ascii=False).replace("</", "<\\/"))
+        .replace("__JSON_LISTA_AMBS__", json.dumps(lista_nomes_amb, ensure_ascii=False).replace("</", "<\\/"))
     )
     components.html(html_modal_3d, height=0)
 
