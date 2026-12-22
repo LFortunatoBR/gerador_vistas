@@ -6,6 +6,7 @@ import plotly.graph_objects as go
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import split
 
+import motor_moveis as mmov
 from motor_dxf import (
     calcular_analise_telhado,
     calcular_extensao_verga_na_parede,
@@ -651,6 +652,9 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "laje_sup": [],
         "gesso": [],
         "eletrica": [],
+        "moveis": [],
+        "bancadas": [],
+        "moveis_internos": [],
         "telhado": [],
         "telhado_oitoes": [],
     }
@@ -819,6 +823,11 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
             }
         )
 
+    mov_3d = mmov.gerar_malhas_3d_moveis(dados.get("moveis", []))
+    malhas["moveis"] = mov_3d["malhas"]["moveis"]
+    malhas["bancadas"] = mov_3d["malhas"]["bancadas"]
+    malhas["moveis_internos"] = mov_3d["malhas"]["moveis_internos"]
+    pontos_moveis = mov_3d["pontos_moveis"]
     telhado_info = gerar_geometria_telhados(dados, cfg_global, z_base_padrao=z_laje_sup + esp_laje_sup)
     malhas["telhado"] = telhado_info["faces"]
     malhas["telhado_oitoes"] = telhado_info["oitoes"]
@@ -831,6 +840,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "quadros_janelas": quadros_janelas,
         "rotulos_ambientes": rotulos_ambientes,
         "pontos_eletrica": pontos_eletrica,
+        "pontos_moveis": pontos_moveis,
     }
 
 
@@ -1009,6 +1019,9 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
         ("laje_piso", "Laje de Piso", "#cbd5e1", 0.30, "#64748b", 1.0, True),
         ("laje_sup", "Laje Superior", "#b0bec5", 0.18, "#607d8b", 1.0, "legendonly"),
         ("eletrica", "Caixas Elétricas (4x2 / 4x4)", "#e53935", 0.85, "#b71c1c", 2.0, True),
+        ("moveis", "Móveis / Marcenaria (Portas e Caixaria)", "#a1887f", 0.72, "#5d4037", 1.6, True),
+        ("bancadas", "Bancadas / Tampos", "#607d8b", 0.82, "#263238", 1.8, True),
+        ("moveis_internos", "Marcenaria Interna (Prat. / Gavetas)", "#ffb74d", 0.45, "#ef6c00", 1.2, "legendonly"),
     ]
 
     for chave, nome_leg, cor, opac, cor_borda, larg_borda, vis in camadas_extras:
@@ -1050,6 +1063,29 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
                 legendgroup="eletrica",
                 showlegend=False,
                 name="Caixas Elétricas (Clique p/ Editar)",
+            )
+        )
+
+    pts_mov = modelo_3d.get("pontos_moveis", [])
+    if pts_mov:
+        fig.add_trace(
+            go.Scatter3d(
+                x=[p["x"] for p in pts_mov],
+                y=[p["y"] for p in pts_mov],
+                z=[p["z"] for p in pts_mov],
+                mode="markers",
+                marker=dict(
+                    size=8,
+                    color="#10b981",
+                    symbol="diamond",
+                    line=dict(color="#fef08a", width=1.6),
+                ),
+                customdata=[f"MOV:{p['id']}" for p in pts_mov],
+                hovertext=[p["info"] for p in pts_mov],
+                hoverinfo="text",
+                legendgroup="moveis",
+                showlegend=False,
+                name="Móveis (Clique p/ Editar)",
             )
         )
     
@@ -1232,6 +1268,9 @@ def exportar_maquete_3d_dxf(modelo_3d: dict) -> bytes:
         "laje_piso": ("3D_LAJE_PISO", 252),
         "laje_sup": ("3D_LAJE_SUPERIOR", 252),
         "eletrica": ("3D_ELETRICA", 1),
+        "moveis": ("3D_MOVEIS", 32),
+        "bancadas": ("3D_BANCADAS", 8),
+        "moveis_internos": ("3D_MOVEIS_INTERNOS", 40),
     }
 
     for layer, cor in list(mapa_layers.values()) + [("3D_TELHADO", 14), ("3D_TELHADO_OITOES", 8)]:
@@ -1472,6 +1511,20 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
             nome_r = normalizar_texto(t_res.get("nome", t_res["id"]))
             elementos.append(add(f"IFCROOF('{_ifc_guid()}',#{owner},'{nome_r}',$,$,#{pl_r},#{pds_r},$,{enum_r})"))
 
+    for idx_m, mov_in in enumerate(dados.get("moveis", []), start=1):
+        mov_n = mmov.normalizar_movel_dict(dict(mov_in), idx=idx_m)
+        if not mov_n["ativo"]:
+            continue
+        mov_m3d = mmov.gerar_malhas_3d_moveis([mov_n])["malhas"]
+        faces_mov = []
+        for ch_m in ("moveis", "bancadas", "moveis_internos"):
+            for vm, qm in mov_m3d.get(ch_m, []):
+                faces_mov.extend(_malha_para_faces_3d(vm, qm))
+        pl_m, pds_m = criar_superficie_faces(faces_mov)
+        if pl_m and pds_m:
+            nome_m = normalizar_texto(mov_n.get("nome", mov_n["id"]))
+            elementos.append(add(f"IFCFURNISHINGELEMENT('{_ifc_guid()}',#{owner},'{nome_m}',$,$,#{pl_m},#{pds_m},$)"))
+    
     if elementos:
         refs = ",".join(f"#{e}" for e in elementos)
         add(f"IFCRELCONTAINEDINSPATIALSTRUCTURE('{_ifc_guid()}',#{owner},$,$,({refs}),#{storey})")
