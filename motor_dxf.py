@@ -2468,6 +2468,16 @@ def reassociar_elementos_aos_ambientes(dados: dict, preservar_validos: bool = Fa
                 el["ambiente"] = nome
                 break
 
+    for mov in dados.get("moveis", []):
+        if preservar_validos and mov.get("ambiente") in nomes_validos:
+            continue
+        pt = Point(float(mov.get("cx", 0.0)), float(mov.get("cy", 0.0)))
+        mov["ambiente"] = ""
+        for nome, poly in amb_polys:
+            if poly.buffer(0.25).contains(pt):
+                mov["ambiente"] = nome
+                break
+
 
 def dividir_ambiente_por_linha(
     dados: dict,
@@ -2947,6 +2957,11 @@ def mesclar_projeto_dxf(
             vn["altura"] = float(va.get("altura", vn["altura"]))
             vn["altura_fundo_piso"] = float(va.get("altura_fundo_piso", vn["altura_fundo_piso"]))
 
+    # 6. PRESERVAÇÃO DE MÓVEIS PARAMÉTRICOS NO SMART SYNC
+    movs_ant = dados_antigos.get("moveis", [])
+    if movs_ant and not dados_novos.get("moveis"):
+        dados_novos["moveis"] = [dict(m) for m in movs_ant]
+        
     reassociar_elementos_aos_ambientes(dados_novos, preservar_validos=True)
 
     resumo = {
