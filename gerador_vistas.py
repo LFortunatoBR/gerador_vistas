@@ -631,49 +631,49 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         return True
 
         if acao == "EDIT_MOV":
-        mid = str(cmd.get("id", ""))
-        mov_alvo = next((m for m in dados_atual.get("moveis", []) if m["id"] == mid), None)
-        if not mov_alvo:
-            return False
-
-        amb_sel = str(cmd.get("ambiente_sel", "")).strip()
-        novo_nome_amb = str(cmd.get("novo_nome_amb", "")).strip()
-        amb_final = amb_sel
-        if amb_sel and novo_nome_amb and novo_nome_amb != amb_sel:
-            amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
-
-        mov_alvo["nome"] = str(cmd.get("nome", mov_alvo["nome"])).strip() or mov_alvo["id"]
-        mov_alvo["categoria"] = str(cmd.get("categoria", mov_alvo["categoria"]))
-        mov_alvo["tipo_frente"] = str(cmd.get("tipo_frente", mov_alvo["tipo_frente"]))
-        mov_alvo["portas_abertas"] = bool(cmd.get("portas_abertas", mov_alvo.get("portas_abertas", False)))
-        mov_alvo["material_caixa"] = str(cmd.get("material_caixa", mov_alvo["material_caixa"]))
-        mov_alvo["material_tampo"] = str(cmd.get("material_tampo", mov_alvo["material_tampo"]))
-        mov_alvo["ambiente"] = amb_final
-        mov_alvo["largura"] = float(cmd.get("largura", mov_alvo["largura"]))
-        mov_alvo["profundidade"] = float(cmd.get("profundidade", mov_alvo["profundidade"]))
-        mov_alvo["altura"] = float(cmd.get("altura", mov_alvo["altura"]))
-        mov_alvo["z_base"] = float(cmd.get("z_base", mov_alvo["z_base"]))
-        mov_alvo["cx"] = float(cmd.get("cx", mov_alvo["cx"]))
-        mov_alvo["cy"] = float(cmd.get("cy", mov_alvo["cy"]))
-        mov_alvo["rotacao_graus"] = float(cmd.get("rotacao_graus", mov_alvo["rotacao_graus"]))
-        mov_alvo["qtd_modulos"] = int(cmd.get("qtd_modulos", mov_alvo.get("qtd_modulos", 2)))
-        mov_alvo["qtd_prateleiras"] = int(cmd.get("qtd_prateleiras", mov_alvo.get("qtd_prateleiras", 1)))
-        mov_alvo["qtd_gavetas"] = int(cmd.get("qtd_gavetas", mov_alvo.get("qtd_gavetas", 0)))
-        mov_alvo["tem_cabideiro"] = bool(cmd.get("tem_cabideiro", mov_alvo.get("tem_cabideiro", False)))
-        mov_alvo["tem_maleiro"] = bool(cmd.get("tem_maleiro", mov_alvo.get("tem_maleiro", False)))
-        mov_alvo["ativo"] = bool(cmd.get("ativo", True))
-        mmov.normalizar_movel_dict(mov_alvo)
-
-        st.session_state.versao_editor_mov += 1
-        st.session_state.versao_editor_amb += 1
-        _limpar_cache_lotes()
-        st.toast(
-            f"{mid} ({mov_alvo['nome']}) atualizado ({mov_alvo['largura']:.2f}x{mov_alvo['profundidade']:.2f}x{mov_alvo['altura']:.2f}m)!",
-            icon="🪑",
-        )
-        return True
-
-    return False
+            mid = str(cmd.get("id", ""))
+            mov_alvo = next((m for m in dados_atual.get("moveis", []) if m["id"] == mid), None)
+            if not mov_alvo:
+                return False
+    
+            amb_sel = str(cmd.get("ambiente_sel", "")).strip()
+            novo_nome_amb = str(cmd.get("novo_nome_amb", "")).strip()
+            amb_final = amb_sel
+            if amb_sel and novo_nome_amb and novo_nome_amb != amb_sel:
+                amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
+    
+            mov_alvo["nome"] = str(cmd.get("nome", mov_alvo["nome"])).strip() or mov_alvo["id"]
+            mov_alvo["categoria"] = str(cmd.get("categoria", mov_alvo["categoria"]))
+            mov_alvo["tipo_frente"] = str(cmd.get("tipo_frente", mov_alvo["tipo_frente"]))
+            mov_alvo["portas_abertas"] = bool(cmd.get("portas_abertas", mov_alvo.get("portas_abertas", False)))
+            mov_alvo["material_caixa"] = str(cmd.get("material_caixa", mov_alvo["material_caixa"]))
+            mov_alvo["material_tampo"] = str(cmd.get("material_tampo", mov_alvo["material_tampo"]))
+            mov_alvo["ambiente"] = amb_final
+            mov_alvo["largura"] = float(cmd.get("largura", mov_alvo["largura"]))
+            mov_alvo["profundidade"] = float(cmd.get("profundidade", mov_alvo["profundidade"]))
+            mov_alvo["altura"] = float(cmd.get("altura", mov_alvo["altura"]))
+            mov_alvo["z_base"] = float(cmd.get("z_base", mov_alvo["z_base"]))
+            mov_alvo["cx"] = float(cmd.get("cx", mov_alvo["cx"]))
+            mov_alvo["cy"] = float(cmd.get("cy", mov_alvo["cy"]))
+            mov_alvo["rotacao_graus"] = float(cmd.get("rotacao_graus", mov_alvo["rotacao_graus"]))
+            mov_alvo["qtd_modulos"] = int(cmd.get("qtd_modulos", mov_alvo.get("qtd_modulos", 2)))
+            mov_alvo["qtd_prateleiras"] = int(cmd.get("qtd_prateleiras", mov_alvo.get("qtd_prateleiras", 1)))
+            mov_alvo["qtd_gavetas"] = int(cmd.get("qtd_gavetas", mov_alvo.get("qtd_gavetas", 0)))
+            mov_alvo["tem_cabideiro"] = bool(cmd.get("tem_cabideiro", mov_alvo.get("tem_cabideiro", False)))
+            mov_alvo["tem_maleiro"] = bool(cmd.get("tem_maleiro", mov_alvo.get("tem_maleiro", False)))
+            mov_alvo["ativo"] = bool(cmd.get("ativo", True))
+            mmov.normalizar_movel_dict(mov_alvo)
+    
+            st.session_state.versao_editor_mov += 1
+            st.session_state.versao_editor_amb += 1
+            _limpar_cache_lotes()
+            st.toast(
+                f"{mid} ({mov_alvo['nome']}) atualizado ({mov_alvo['largura']:.2f}x{mov_alvo['profundidade']:.2f}x{mov_alvo['altura']:.2f}m)!",
+                icon="🪑",
+            )
+            return True
+    
+        return False
 
 
 def _carregar_bytes_dxf(conteudo: bytes):
