@@ -6,6 +6,7 @@ import numpy as np
 import plotly.graph_objects as go
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
+import motor_esquadrias as mesq
 from motor_dxf import (
     calcular_analise_telhado,
     consultar_cota_telhado_no_ponto,
@@ -226,11 +227,29 @@ def _recortar_segmento_profundidade(u1: float, v1: float, u2: float, v2: float, 
     )
 
 
-def _desenhar_esquadria_vista_segs(e_min: float, e_max: float, z_ref: float, z_inf: float, z_sup: float, eh_porta: bool, sol: float) -> list[dict]:
+def _desenhar_esquadria_vista_segs(
+    e_min: float,
+    e_max: float,
+    z_ref: float,
+    z_inf: float,
+    z_sup: float,
+    eh_porta: bool,
+    sol: float,
+    esq: dict | None = None,
+) -> list[dict]:
     segs = []
+    if eh_porta and sol > 0.002:
+        segs.extend(_retangulo_linhas(e_min, z_ref, e_max, z_inf, "esquadrias_vista"))
+
+    if esq is not None:
+        segs_det = mesq.gerar_segmentos_vista_esquadria(
+            e_min, e_max, z_ref, z_inf, z_sup, esq, camada="esquadrias_vista"
+        )
+        if segs_det:
+            segs.extend(segs_det)
+            return segs
+
     if eh_porta:
-        if sol > 0.002:
-            segs.extend(_retangulo_linhas(e_min, z_ref, e_max, z_inf, "esquadrias_vista"))
         segs.extend(_retangulo_linhas(e_min, z_inf, e_max, z_sup, "esquadrias_vista"))
         if (e_max - e_min) > 0.12 and (z_sup - z_inf) > 0.12:
             segs.extend(_retangulo_linhas(e_min + 0.04, z_inf + 0.03, e_max - 0.04, z_sup - 0.04, "esquadrias_vista"))
@@ -1398,7 +1417,7 @@ def gerar_vista_ou_corte(
             if ocultar_ocultas and frac_vis < 0.15:
                 continue
 
-            segs_esq = _desenhar_esquadria_vista_segs(e_min, e_max, z_ref, z_inf, z_sup, eh_porta, sol)
+            segs_esq = _desenhar_esquadria_vista_segs(e_min, e_max, z_ref, z_inf, z_sup, eh_porta, sol, esq=esq)
             segmentos.extend(_clip_segmentos_contra_oclusor(segs_esq, occ_ativo))
             u_vis_lista.extend([e_min, e_max])
 
@@ -2352,11 +2371,17 @@ def montar_dados_quadro_esquadrias(
     if agrupar_iguais:
         grupos = {}
         for e in filtradas:
-            larg = round(float(e.get("largura", 0.0)), 2)
-            alt = round(float(e.get("altura", 0.0)), 2)
-            peit = 0.0 if eh_porta else round(float(e.get("peitoril", 0.0)), 2)
-            chave = (larg, alt) if eh_porta else (larg, alt, peit)
-            grupos.setdefault(chave, []).append(e)
+            en = mesq.normalizar_esquadria_campos(dict(e))
+            larg = round(float(en.get("largura", 0.0)), 2)
+            alt = round(float(en.get("altura", 0.0)), 2)
+            peit = 0.0 if eh_porta else round(float(en.get("peitoril", 0.0)), 2)
+            tip = en["tipologia"]
+            mat = en["material"]
+            band_ok = en["bandeira_fixa"]
+            alt_b = round(float(en["altura_bandeira"]), 2)
+            desc = mesq.gerar_descricao_executiva(en)
+            chave = (larg, alt, peit, tip, mat, band_ok, alt_b, desc)
+            grupos.setdefault(chave, []).append(en)
 
         if eh_porta:
             colunas = ["CÓD.", "QTD.", "AMBIENTES", "LARG. (m)", "ALT. (m)"]
@@ -2371,17 +2396,16 @@ def montar_dados_quadro_esquadrias(
             key=lambda kv: _chave_ordenacao_id(kv[1][0].get("id", "")),
         )
         for chave, itens in itens_ord:
+            larg, alt, peit, _, _, _, _, desc = chave
             cods = ", ".join(str(x.get("id", "")) for x in itens)
             ambs_unicos = list(dict.fromkeys((str(x.get("ambiente", "")).strip() or "-") for x in itens))
             ambs_txt = ", ".join(ambs_unicos)
             if eh_porta:
-                larg, alt = chave
                 row = [cods, str(len(itens)), ambs_txt, f"{larg:.2f}", f"{alt:.2f}"]
             else:
-                larg, alt, peit = chave
                 row = [cods, str(len(itens)), ambs_txt, f"{larg:.2f}", f"{alt:.2f}", f"{peit:.2f}"]
             if incluir_obs:
-                row.append("")
+                row.append(desc)
             linhas.append(row)
         return colunas, linhas, total_un
 
@@ -2394,16 +2418,17 @@ def montar_dados_quadro_esquadrias(
 
     linhas = []
     for e in filtradas:
-        amb = str(e.get("ambiente", "")).strip() or "-"
-        larg = float(e.get("largura", 0.0))
-        alt = float(e.get("altura", 0.0))
+        en = mesq.normalizar_esquadria_campos(dict(e))
+        amb = str(en.get("ambiente", "")).strip() or "-"
+        larg = float(en.get("largura", 0.0))
+        alt = float(en.get("altura", 0.0))
         if eh_porta:
-            row = [str(e.get("id", "")), amb, f"{larg:.2f}", f"{alt:.2f}"]
+            row = [str(en.get("id", "")), amb, f"{larg:.2f}", f"{alt:.2f}"]
         else:
-            peit = float(e.get("peitoril", 0.0))
-            row = [str(e.get("id", "")), amb, f"{larg:.2f}", f"{alt:.2f}", f"{peit:.2f}"]
+            peit = float(en.get("peitoril", 0.0))
+            row = [str(en.get("id", "")), amb, f"{larg:.2f}", f"{alt:.2f}", f"{peit:.2f}"]
         if incluir_obs:
-            row.append("")
+            row.append(mesq.gerar_descricao_executiva(en))
         linhas.append(row)
 
     return colunas, linhas, total_un
@@ -2432,7 +2457,7 @@ def _desenhar_quadro_dxf(
         "LARG. (m)": 1.45,
         "ALT. (m)": 1.45,
         "PEITORIL (m)": 1.70,
-        "MATERIAL / OBS.": 3.80,
+        "MATERIAL / OBS.": 5.60,
     }
     larguras = [mapa_larg.get(c, 1.80) * s for c in colunas]
     if "QTD." in colunas and colunas[0] == "CÓD.":
@@ -2534,10 +2559,13 @@ def exportar_quadro_esquadrias_dxf(
     incluir_obs: bool = True,
     escala_tabela: float = 1.0,
     incluir_fundo: bool = True,
+    incluir_detalhes: bool = True,
+    colunas_detalhes: int = 3,
+    escala_detalhes: float = 1.0,
 ) -> bytes:
     """
     Gera arquivo DXF com o Quadro de Portas, Quadro de Janelas ou ambos lado a lado,
-    no padrão executivo de arquitetura.
+    e opcionalmente a prancha de elevações vetoriais cotadas em escala 1:1 (via motor_esquadrias.py).
     """
     doc = ezdxf.new("R2010")
     msp = doc.modelspace()
@@ -2554,6 +2582,7 @@ def exportar_quadro_esquadrias_dxf(
 
     x_cursor = 0.0
     gap = 1.50 * max(0.20, float(escala_tabela))
+    esqs_detalhe = []
 
     if tipo_quadro in ("Porta", "ambos"):
         cols_p, rows_p, tot_p = montar_dados_quadro_esquadrias(
@@ -2571,12 +2600,13 @@ def exportar_quadro_esquadrias_dxf(
             incluir_fundo=incluir_fundo,
         )
         x_cursor += larg_p + gap
+        esqs_detalhe.extend([e for e in esquadrias if e.get("ativa", True) and e.get("tipo") == "Porta"])
 
     if tipo_quadro in ("Janela", "ambos"):
         cols_j, rows_j, tot_j = montar_dados_quadro_esquadrias(
             esquadrias, "Janela", agrupar_iguais=agrupar_iguais, incluir_obs=incluir_obs
         )
-        _desenhar_quadro_dxf(
+        larg_j = _desenhar_quadro_dxf(
             msp,
             x_cursor,
             0.0,
@@ -2586,6 +2616,26 @@ def exportar_quadro_esquadrias_dxf(
             f"TOTAL DE JANELAS: {tot_j} un.",
             escala=escala_tabela,
             incluir_fundo=incluir_fundo,
+        )
+        x_cursor += larg_j + gap
+        esqs_detalhe.extend([e for e in esquadrias if e.get("ativa", True) and e.get("tipo") == "Janela"])
+
+    if incluir_detalhes and esqs_detalhe:
+        titulo_det = (
+            "DETALHAMENTO DE PORTAS"
+            if tipo_quadro == "Porta"
+            else ("DETALHAMENTO DE JANELAS" if tipo_quadro == "Janela" else "DETALHAMENTO DE ESQUADRIAS (PORTAS E JANELAS)")
+        )
+        mesq.desenhar_prancha_detalhes_esquadrias_dxf(
+            doc,
+            msp,
+            esqs_detalhe,
+            x0=x_cursor,
+            y0=0.0,
+            titulo_prancha=titulo_det,
+            agrupar_iguais=agrupar_iguais,
+            colunas=max(1, int(colunas_detalhes)),
+            escala=float(escala_detalhes),
         )
 
     stream = io.StringIO()
