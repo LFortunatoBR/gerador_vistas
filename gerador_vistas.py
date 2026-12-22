@@ -2708,7 +2708,142 @@ with aba_3d:
                     if (c) {
                         parentWin.__gvLastCam3D = c;
                         if (plot3d.layout && plot3d.layout.scene) {
-                            plot3d.layout.scene.camera
+                            plot3d.layout.scene.camera = JSON.parse(JSON.stringify(c));
+                        }
+                        if (plot3d._fullLayout && plot3d._fullLayout.scene) {
+                            plot3d._fullLayout.scene.camera = JSON.parse(JSON.stringify(c));
+                        }
+                    }
+                }
+
+                function agendarRestauracaoCam() {
+                    const alvoCam = parentWin.__gvLastCam3D;
+                    if (!alvoCam) return;
+                    [0, 40, 120, 260].forEach(function(ms) {
+                        setTimeout(function() { aplicarCamera3D(plot3d, alvoCam); }, ms);
+                    });
+                }
+
+                plot3d.on('plotly_relayout', function(ev) {
+                    if (ev && (ev['scene.camera'] || ev['scene.camera.eye'])) {
+                        salvarCamAtual();
+                    }
+                });
+
+                plot3d.on('plotly_legendclick', function() {
+                    salvarCamAtual();
+                    precisaRestaurarCam = true;
+                });
+
+                plot3d.on('plotly_legenddoubleclick', function() {
+                    salvarCamAtual();
+                    precisaRestaurarCam = true;
+                });
+
+                plot3d.on('plotly_restyle', function() {
+                    if (precisaRestaurarCam || parentWin.__gvLastCam3D) {
+                        precisaRestaurarCam = true;
+                        agendarRestauracaoCam();
+                    }
+                });
+
+                plot3d.on('plotly_afterplot', function() {
+                    if (precisaRestaurarCam && parentWin.__gvLastCam3D) {
+                        precisaRestaurarCam = false;
+                        agendarRestauracaoCam();
+                    }
+                });
+
+                plot3d.on('plotly_hover', function(data) {
+                    if (data && data.points && data.points.length > 0) {
+                        const cod = extrairCodDePontos(data.points);
+                        if (cod) {
+                            if (clearTimer) { clearTimeout(clearTimer); clearTimer = null; }
+                            ultimoHoverCod = cod;
+                            if (typeof parentWin.__gvSetStatus === 'function') {
+                                parentWin.__gvSetStatus('🟢 Em foco: ' + cod + ' — clique agora para abrir a edição.', '#38bdf8');
+                            }
+                        }
+                    }
+                });
+
+                plot3d.on('plotly_unhover', function() {
+                    if (clearTimer) clearTimeout(clearTimer);
+                    clearTimer = setTimeout(function() { ultimoHoverCod = null; }, 260);
+                });
+
+                plot3d.on('plotly_click', function(data) {
+                    if (data && data.points && data.points.length > 0) {
+                        const cod = extrairCodDePontos(data.points) || ultimoHoverCod;
+                        if (cod && (Date.now() - ultimoCliqueTs > 220)) {
+                            ultimoCliqueTs = Date.now();
+                            salvarCamAtual();
+                            if (typeof parentWin.__gvAbrirPorCodigo === 'function') {
+                                parentWin.__gvAbrirPorCodigo(cod);
+                            }
+                        }
+                    }
+                });
+
+                // Permite que o botão "Reset camera" da barra superior do Plotly continue funcionando
+                plot3d.addEventListener('click', function(e) {
+                    const btn = e.target && e.target.closest ? e.target.closest('a.modebar-btn') : null;
+                    if (btn) {
+                        const attr = btn.getAttribute('data-attr') || '';
+                        if (attr === 'resetDefault' || attr === 'resetLastSave') {
+                            parentWin.__gvLastCam3D = null;
+                            precisaRestaurarCam = false;
+                        }
+                    }
+                }, true);
+
+                const glContainer = plot3d.querySelector('.gl-container') || plot3d;
+                if (glContainer) {
+                    glContainer.addEventListener('mousedown', function(e) {
+                        if (e.button === 0) downPos = { x: e.clientX, y: e.clientY };
+                    }, true);
+                    glContainer.addEventListener('mouseup', function(e) {
+                        setTimeout(salvarCamAtual, 30);
+                        if (e.button === 0 && downPos) {
+                            const d = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
+                            downPos = null;
+                            if (d < 8 && ultimoHoverCod && (Date.now() - ultimoCliqueTs > 220)) {
+                                const alvo = ultimoHoverCod;
+                                setTimeout(function() {
+                                    if (Date.now() - ultimoCliqueTs > 220) {
+                                        ultimoCliqueTs = Date.now();
+                                        salvarCamAtual();
+                                        if (typeof parentWin.__gvAbrirPorCodigo === 'function') {
+                                            parentWin.__gvAbrirPorCodigo(alvo);
+                                        }
+                                    }
+                                }, 40);
+                            }
+                        }
+                    }, true);
+                    glContainer.addEventListener('wheel', function() {
+                        setTimeout(salvarCamAtual, 60);
+                    }, { passive: true });
+                }
+            }
+
+            vincularEventos3D();
+        } catch (err) {
+            console.error('[GV3D Modal Error]', err);
+            setStatus('🔴 Erro na ponte 3D: ' + (err && err.message ? err.message : String(err)), '#f87171');
+        }
+    })();
+    </script>
+    """
+
+    html_modal_3d = (
+        html_modal_3d.replace("__RENDER_SEQ__", str(render_seq))
+        .replace("__JSON_ESQ__", json.dumps(meta_esq_3d, ensure_ascii=False).replace("</", "<\\/"))
+        .replace("__JSON_AMB__", json.dumps(meta_amb_3d, ensure_ascii=False).replace("</", "<\\/"))
+        .replace("__JSON_ELE__", json.dumps(meta_ele_3d, ensure_ascii=False).replace("</", "<\\/"))
+        .replace("__JSON_LISTA_AMBS__", json.dumps(lista_nomes_amb, ensure_ascii=False).replace("</", "<\\/"))
+    )
+    components.html(html_modal_3d, height=34)
 
 # ==============================================================================
 # ABA 5: EXPORTAÇÃO EM LOTE DXF (ÚNICO OU ZIP POR AMBIENTE) & MAQUETE 3D / IFC4
