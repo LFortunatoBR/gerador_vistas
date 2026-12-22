@@ -2333,13 +2333,17 @@ with aba_3d:
                 return String(str || '').replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
             }
 
-            let modal = parentDoc.getElementById('gv-modal-edit-3d');
-            if (!modal) {
-                modal = parentDoc.createElement('div');
-                modal.id = 'gv-modal-edit-3d';
-                modal.style.cssText = 'display:none; position:fixed; top:50%; left:50%; transform:translate(-50%, -50%); width:440px; max-width:94vw; background:#0f172a; color:#f8fafc; border:2px solid #38bdf8; border-radius:12px; padding:18px 20px; z-index:999999; box-shadow:0 22px 55px rgba(0,0,0,0.78); font-family:sans-serif; font-size:13px;';
-                parentDoc.body.appendChild(modal);
+            function garantirModal() {
+                let m = parentDoc.getElementById('gv-modal-edit-3d');
+                if (!m) {
+                    m = parentDoc.createElement('div');
+                    m.id = 'gv-modal-edit-3d';
+                    m.style.cssText = 'display:none; position:fixed; top:50%; left:50%; transform:translate(-50%, -50%); width:440px; max-width:94vw; max-height:90vh; overflow-y:auto; background:#0f172a; color:#f8fafc; border:2px solid #38bdf8; border-radius:12px; padding:18px 20px; z-index:999999; box-shadow:0 22px 55px rgba(0,0,0,0.78); font-family:sans-serif; font-size:13px;';
+                    parentDoc.body.appendChild(m);
+                }
+                return m;
             }
+            const modal = garantirModal();
 
             parentWin.__gvFecharModal = function() {
                 const m = parentDoc.getElementById('gv-modal-edit-3d');
@@ -2506,6 +2510,7 @@ with aba_3d:
             function abrirModalEsq(eid) {
                 const info = parentWin.__gvMetaEsq && parentWin.__gvMetaEsq[eid];
                 if (!info) return;
+                const modal = garantirModal();
                 const ehPorta = info.tipo === 'Porta';
                 const valPeitSol = ehPorta ? info.soleira : info.peitoril;
                 const ambs = parentWin.__gvListaAmbs || [];
@@ -2578,6 +2583,7 @@ with aba_3d:
             function abrirModalAmb(aid) {
                 const info = parentWin.__gvMetaAmb && parentWin.__gvMetaAmb[aid];
                 if (!info) return;
+                const modal = garantirModal();
                 const temGesso = info.tem_gesso !== false;
                 modal.innerHTML = `
                     <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:12px;">
@@ -2704,10 +2710,17 @@ with aba_3d:
 
             parentWin.__gvAbrirPorCodigo = function(cod) {
                 if (!cod) return;
-                const s = String(cod);
-                if (s.startsWith('ESQ:')) abrirModalEsq(s.slice(4));
-                else if (s.startsWith('AMB:')) abrirModalAmb(s.slice(4));
-                else if (s.startsWith('ELE:')) abrirModalEle(s.slice(4));
+                try {
+                    const s = String(cod);
+                    if (s.startsWith('ESQ:')) abrirModalEsq(s.slice(4));
+                    else if (s.startsWith('AMB:')) abrirModalAmb(s.slice(4));
+                    else if (s.startsWith('ELE:')) abrirModalEle(s.slice(4));
+                } catch (err) {
+                    console.error('[GV3D AbrirModal Error]', err);
+                    if (typeof parentWin.__gvSetStatus === 'function') {
+                        parentWin.__gvSetStatus('🔴 Erro ao abrir edição: ' + (err && err.message ? err.message : String(err)), '#f87171');
+                    }
+                }
             };
 
             function extrairCodDePontos(points) {
@@ -2777,12 +2790,6 @@ with aba_3d:
                     const c = lerCamera3D(plot3d);
                     if (c) {
                         parentWin.__gvLastCam3D = c;
-                        if (plot3d.layout && plot3d.layout.scene) {
-                            plot3d.layout.scene.camera = JSON.parse(JSON.stringify(c));
-                        }
-                        if (plot3d._fullLayout && plot3d._fullLayout.scene) {
-                            plot3d._fullLayout.scene.camera = JSON.parse(JSON.stringify(c));
-                        }
                     }
                 }
 
