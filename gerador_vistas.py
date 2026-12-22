@@ -88,6 +88,32 @@ OPCOES_MODO_ALTURA_TEL = [
     "Por Cumeeira e Pontas (Z)",
 ]
 
+OPCOES_FUNCAO_ELE_4X2 = [
+    "Tomada Simples",
+    "Tomada Dupla",
+    "Tomada Tripla",
+    "Tomada + USB",
+    "2 Tomadas + USB Central",
+    "Interruptor Simples",
+    "Interruptor Duplo",
+    "Interruptor Triplo",
+    "Interruptor + Tomada",
+    "Interruptor Duplo + Tomada",
+    "Campainha",
+    "Caixa Cega",
+    "Rede",
+    "Telefone",
+    "Antena TV",
+]
+
+OPCOES_FUNCAO_ELE_4X4 = OPCOES_FUNCAO_ELE_4X2 + [
+    "4 Interruptores + Tomada",
+    "4 Interruptores + 2 Tomadas",
+    "5 Interruptores",
+    "6 Interruptores",
+    "Dados + Interfone",
+    "Rede + Antena TV",
+]
 
 def _garantir_estrutura_cfg():
     cfg_atual = st.session_state.cfg_global
@@ -1837,11 +1863,7 @@ with aba_param:
                     "caixa": st.column_config.SelectboxColumn("Caixa", options=["4x2", "4x4"]),
                     "funcao": st.column_config.SelectboxColumn(
                         "Função / Módulos",
-                        options=[
-                            "Tomada Simples", "Tomada Dupla", "Tomada Tripla",
-                            "Interruptor Simples", "Interruptor Duplo",
-                            "Interruptor + Tomada", "Interruptor Duplo + Tomada",
-                        ],
+                        options=OPCOES_FUNCAO_ELE_4X4,
                     ),
                     "altura_m": st.column_config.NumberColumn("Altura do Piso (m)", min_value=0.05, max_value=4.00, step=0.05, format="%.2f"),
                 },
@@ -2365,6 +2387,55 @@ with aba_3d:
                 if (inp) inp.value = Number(val).toFixed(2);
             };
 
+            const FUNCOES_ELE_4X2 = [
+                'Tomada Simples',
+                'Tomada Dupla',
+                'Tomada Tripla',
+                'Tomada + USB',
+                '2 Tomadas + USB Central',
+                'Interruptor Simples',
+                'Interruptor Duplo',
+                'Interruptor Triplo',
+                'Interruptor + Tomada',
+                'Interruptor Duplo + Tomada',
+                'Campainha',
+                'Caixa Cega',
+                'Rede',
+                'Telefone',
+                'Antena TV'
+            ];
+
+            const FUNCOES_ELE_4X4 = FUNCOES_ELE_4X2.concat([
+                '4 Interruptores + Tomada',
+                '4 Interruptores + 2 Tomadas',
+                '5 Interruptores',
+                '6 Interruptores',
+                'Dados + Interfone',
+                'Rede + Antena TV'
+            ]);
+
+            parentWin.__gvSyncEleCaixaOpcoes = function(elid) {
+                const selCaixa = parentDoc.getElementById('gv-ele-caixa');
+                const selFunc = parentDoc.getElementById('gv-ele-funcao');
+                const tit = parentDoc.getElementById('gv-ele-modal-titulo');
+                if (!selCaixa || !selFunc) return;
+                const caixaAtual = selCaixa.value;
+                const funcAtual = selFunc.value;
+                const lista = (caixaAtual === '4x4' ? FUNCOES_ELE_4X4 : FUNCOES_ELE_4X2).slice();
+                if (funcAtual && !lista.includes(funcAtual)) {
+                    lista.unshift(funcAtual);
+                }
+                let htmlOpts = '';
+                for (const f of lista) {
+                    const selF = (f === funcAtual) ? ' selected' : '';
+                    htmlOpts += '<option value="' + escHtml(f) + '"' + selF + '>' + escHtml(f) + '</option>';
+                }
+                selFunc.innerHTML = htmlOpts;
+                if (tit && elid) {
+                    tit.textContent = '⚡ Editar ' + elid + ' (Caixa ' + caixaAtual + ')';
+                }
+            };
+
             parentWin.__gvSalvarEsq = function(eid) {
                 const tipo = parentDoc.getElementById('gv-esq-tipo').value;
                 const ambSel = parentDoc.getElementById('gv-esq-amb-sel').value;
@@ -2552,6 +2623,7 @@ with aba_3d:
             function abrirModalEle(elid) {
                 const info = parentWin.__gvMetaEle && parentWin.__gvMetaEle[elid];
                 if (!info) return;
+                const modal = garantirModal();
                 const ambs = parentWin.__gvListaAmbs || [];
                 let optsAmb = '<option value="">(Sem ambiente)</option>';
                 for (const a of ambs) {
@@ -2559,11 +2631,7 @@ with aba_3d:
                     optsAmb += '<option value="' + escHtml(a) + '"' + sel + '>' + escHtml(a) + '</option>';
                 }
 
-                const funcoesPadrao = [
-                    'Tomada Simples', 'Tomada Dupla', 'Tomada Tripla',
-                    'Interruptor Simples', 'Interruptor Duplo',
-                    'Interruptor + Tomada', 'Interruptor Duplo + Tomada'
-                ];
+                const funcoesPadrao = (info.caixa === '4x4' ? FUNCOES_ELE_4X4 : FUNCOES_ELE_4X2).slice();
                 if (info.funcao && !funcoesPadrao.includes(info.funcao)) {
                     funcoesPadrao.unshift(info.funcao);
                 }
@@ -2575,14 +2643,14 @@ with aba_3d:
 
                 modal.innerHTML = `
                     <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:12px;">
-                        <span style="font-size:16px; font-weight:bold; color:#f87171;">⚡ Editar ${escHtml(info.id)} (Caixa ${escHtml(info.caixa)})</span>
+                        <span id="gv-ele-modal-titulo" style="font-size:16px; font-weight:bold; color:#f87171;">⚡ Editar ${escHtml(info.id)} (Caixa ${escHtml(info.caixa)})</span>
                         <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
                     </div>
 
                     <div style="display:grid; grid-template-columns:0.8fr 1.6fr; gap:10px; margin-bottom:12px;">
                         <div>
                             <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Caixa:</label>
-                            <select id="gv-ele-caixa" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px;">
+                            <select id="gv-ele-caixa" onchange="window.__gvSyncEleCaixaOpcoes('${escHtml(info.id)}')" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px;">
                                 <option value="4x2"${info.caixa === '4x2' ? ' selected' : ''}>4x2</option>
                                 <option value="4x4"${info.caixa === '4x4' ? ' selected' : ''}>4x4</option>
                             </select>
