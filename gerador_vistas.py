@@ -14,6 +14,7 @@ import streamlit.components.v1 as components
 import motor_3d_ifc as m3d
 import motor_db_neon as db
 import motor_dxf as mdxf
+import motor_esquadrias as mesq
 import motor_vistas_cortes as mvc
 
 st.set_page_config(
@@ -516,6 +517,13 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         if amb_sel and novo_nome_amb and novo_nome_amb != amb_sel:
             amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
 
+        tipologia_n = str(cmd.get("tipologia", esq_alvo.get("tipologia", ""))).strip()
+        material_n = str(cmd.get("material", esq_alvo.get("material", ""))).strip()
+        sentido_n = str(cmd.get("sentido_abertura", esq_alvo.get("sentido_abertura", "Direita"))).strip()
+        bandeira_n = bool(cmd.get("bandeira_fixa", esq_alvo.get("bandeira_fixa", False)))
+        alt_band_n = max(0.0, min(1.20, float(cmd.get("altura_bandeira", esq_alvo.get("altura_bandeira", 0.35 if bandeira_n else 0.0)))))
+        obs_manual_n = str(cmd.get("obs_manual", esq_alvo.get("obs_manual", ""))).strip()
+
         esq_alvo["tipo"] = tipo_novo
         esq_alvo["ambiente"] = amb_final
         esq_alvo["altura"] = round(altura_n, 3)
@@ -527,6 +535,15 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         else:
             esq_alvo["peitoril"] = round(peit_sol_n, 3)
             esq_alvo["soleira"] = 0.0
+        if tipologia_n:
+            esq_alvo["tipologia"] = tipologia_n
+        if material_n:
+            esq_alvo["material"] = material_n
+        esq_alvo["sentido_abertura"] = sentido_n
+        esq_alvo["bandeira_fixa"] = bandeira_n
+        esq_alvo["altura_bandeira"] = round(alt_band_n, 3)
+        esq_alvo["obs_manual"] = obs_manual_n
+        mesq.normalizar_esquadria_campos(esq_alvo)
 
         if aplicar_amb and amb_final:
             for e in dados_atual.get("esquadrias", []):
@@ -536,6 +553,14 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
                         e["soleira"] = round(peit_sol_n, 3)
                     else:
                         e["peitoril"] = round(peit_sol_n, 3)
+                    if tipologia_n:
+                        e["tipologia"] = tipologia_n
+                    if material_n:
+                        e["material"] = material_n
+                    e["sentido_abertura"] = sentido_n
+                    e["bandeira_fixa"] = bandeira_n
+                    e["altura_bandeira"] = round(alt_band_n, 3)
+                    mesq.normalizar_esquadria_campos(e)
 
         st.session_state.versao_editor_esq += 1
         st.session_state.versao_editor_amb += 1
@@ -953,6 +978,10 @@ for a_chk in dados.get("ambientes", []):
         nome_u = mdxf.normalizar_texto(a_chk.get("nome", ""))
         a_chk["tem_gesso"] = not any(k in nome_u for k in ["VARAND", "SACAD", "GARAG", "QUINTAL", "EXTER"])
 _garantir_telhados_estrutura(dados, cfg)
+for e_chk in dados.get("esquadrias", []):
+    e_chk.setdefault("ativa", True)
+    e_chk.setdefault("largura_dxf", e_chk.get("largura", 0.80))
+    mesq.normalizar_esquadria_campos(e_chk)
 
 # Aplica imediatamente qualquer edição enviada pelo clique no gráfico 3D
 if _processar_comando_edicao_3d(dados):
@@ -1016,6 +1045,9 @@ with aba_esq:
             st.rerun()
 
     if dados["esquadrias"]:
+        for e_n in dados["esquadrias"]:
+            mesq.normalizar_esquadria_campos(e_n)
+
         df_esq = pd.DataFrame(
             [
                 {
@@ -1023,12 +1055,18 @@ with aba_esq:
                     "id": e["id"],
                     "tipo": e["tipo"],
                     "ambiente": e.get("ambiente", ""),
+                    "tipologia": e["tipologia"],
+                    "material": e["material"],
+                    "sentido_abertura": e["sentido_abertura"],
+                    "bandeira_fixa": bool(e.get("bandeira_fixa", False)),
+                    "altura_bandeira": float(e.get("altura_bandeira", 0.0)),
                     "largura": float(e["largura"]),
                     "peitoril": float(e.get("peitoril", 0.0)),
                     "altura": float(e.get("altura", 2.10)),
                     "soleira": float(e.get("soleira", 0.0)),
                     "alt_verga": float(e.get("alt_verga", 0.10)),
                     "ext_verga": float(e.get("ext_verga", 0.30)),
+                    "obs_manual": str(e.get("obs_manual", "")),
                     "layer": e.get("layer", ""),
                     "cx": float(e["cx"]),
                     "cy": float(e["cy"]),
@@ -1047,12 +1085,18 @@ with aba_esq:
                 "id": st.column_config.TextColumn("ID", disabled=True),
                 "tipo": st.column_config.SelectboxColumn("Tipo", options=["Porta", "Janela"]),
                 "ambiente": st.column_config.TextColumn("Ambiente"),
+                "tipologia": st.column_config.SelectboxColumn("Tipologia / Abertura", options=mesq.OPCOES_TIPOLOGIA_TODAS),
+                "material": st.column_config.SelectboxColumn("Material / Preench.", options=mesq.OPCOES_MATERIAL_TODAS),
+                "sentido_abertura": st.column_config.SelectboxColumn("Sentido", options=mesq.OPCOES_SENTIDO_ABERTURA),
+                "bandeira_fixa": st.column_config.CheckboxColumn("Bandeira Fixa"),
+                "altura_bandeira": st.column_config.NumberColumn("Alt. Band. (m)", min_value=0.0, max_value=1.20, step=0.05, format="%.2f"),
                 "largura": st.column_config.NumberColumn("Largura (m)", min_value=0.35, max_value=5.0, step=0.05, format="%.2f"),
                 "peitoril": st.column_config.NumberColumn("Peitoril Janela (m)", min_value=0.0, max_value=3.0, step=0.05, format="%.2f"),
                 "altura": st.column_config.NumberColumn("Altura do Vão (m)", min_value=0.30, max_value=4.0, step=0.05, format="%.2f"),
                 "soleira": st.column_config.NumberColumn("Soleira Porta (m)", min_value=0.0, max_value=0.50, step=0.005, format="%.3f"),
                 "alt_verga": st.column_config.NumberColumn("Alt. Verga (m)", min_value=0.0, max_value=0.40, step=0.02, format="%.2f"),
                 "ext_verga": st.column_config.NumberColumn("Avanço Verga (m)", min_value=0.0, max_value=0.60, step=0.05, format="%.2f"),
+                "obs_manual": st.column_config.TextColumn("Obs. Extra"),
                 "layer": st.column_config.TextColumn("Layer CAD", disabled=True),
                 "cx": st.column_config.NumberColumn("X (m)", disabled=True, format="%.2f"),
                 "cy": st.column_config.NumberColumn("Y (m)", disabled=True, format="%.2f"),
@@ -1060,23 +1104,101 @@ with aba_esq:
         )
 
         for i, row in ed_esq.iterrows():
-            dados["esquadrias"][i]["ativa"] = bool(row["ativa"])
-            dados["esquadrias"][i]["tipo"] = row["tipo"]
-            dados["esquadrias"][i]["ambiente"] = row["ambiente"]
-            dados["esquadrias"][i]["largura"] = float(row["largura"])
-            dados["esquadrias"][i]["peitoril"] = float(row["peitoril"])
-            dados["esquadrias"][i]["altura"] = float(row["altura"])
-            dados["esquadrias"][i]["soleira"] = float(row["soleira"])
-            dados["esquadrias"][i]["alt_verga"] = float(row["alt_verga"])
-            dados["esquadrias"][i]["ext_verga"] = float(row["ext_verga"])
+            esq_i = dados["esquadrias"][i]
+            esq_i["ativa"] = bool(row["ativa"])
+            esq_i["tipo"] = row["tipo"]
+            esq_i["ambiente"] = row["ambiente"]
+            esq_i["tipologia"] = str(row["tipologia"])
+            esq_i["material"] = str(row["material"])
+            esq_i["sentido_abertura"] = str(row["sentido_abertura"])
+            esq_i["bandeira_fixa"] = bool(row["bandeira_fixa"])
+            esq_i["altura_bandeira"] = float(row["altura_bandeira"])
+            esq_i["largura"] = float(row["largura"])
+            esq_i["peitoril"] = float(row["peitoril"])
+            esq_i["altura"] = float(row["altura"])
+            esq_i["soleira"] = float(row["soleira"])
+            esq_i["alt_verga"] = float(row["alt_verga"])
+            esq_i["ext_verga"] = float(row["ext_verga"])
+            esq_i["obs_manual"] = str(row["obs_manual"] or "").strip()
+            mesq.normalizar_esquadria_campos(esq_i)
     else:
         st.warning("Nenhuma porta ou janela foi detectada nas layers selecionadas.")
+
+    st.divider()
+    st.subheader("🖼️ Galeria de Detalhes das Esquadrias (Prévia SVG -> Vetor 1:1 no DXF)")
+    st.caption(
+        "As elevações abaixo refletem exatamente o que será desenhado nas **Vistas Internas, Cortes, Fachadas** "
+        "e na prancha vetorial cotada que acompanha as **Tabelas de Portas e Janelas em DXF**."
+    )
+
+    cg1, cg2, cg3 = st.columns([1.1, 1.0, 1.0])
+    filtro_galeria = cg1.radio("Exibir na galeria:", ["Todas", "Portas", "Janelas"], horizontal=True, key="rad_filtro_gal_esq")
+    agrupar_galeria = cg2.checkbox("Agrupar tipologias/medidas iguais", value=True, key="chk_agrupar_gal_esq")
+    tema_escuro_svg = cg3.toggle("Fundo Escuro nas Prévias", value=True, key="tog_tema_svg_esq")
+
+    esqs_gal = [
+        e for e in dados.get("esquadrias", [])
+        if e.get("ativa", True)
+        and (
+            filtro_galeria == "Todas"
+            or (filtro_galeria == "Portas" and e.get("tipo") == "Porta")
+            or (filtro_galeria == "Janelas" and e.get("tipo") == "Janela")
+        )
+    ]
+
+    if esqs_gal:
+        itens_svg = []
+        if agrupar_galeria:
+            grupos_svg = {}
+            for e in esqs_gal:
+                en = mesq.normalizar_esquadria_campos(dict(e))
+                ch = (
+                    en["tipo"],
+                    round(float(en.get("largura", 0.0)), 2),
+                    round(float(en.get("altura", 0.0)), 2),
+                    0.0 if en["tipo"] == "Porta" else round(float(en.get("peitoril", 0.0)), 2),
+                    en["tipologia"],
+                    en["material"],
+                    en["bandeira_fixa"],
+                    round(float(en["altura_bandeira"]), 2),
+                )
+                grupos_svg.setdefault(ch, []).append(en)
+            for lst in sorted(grupos_svg.values(), key=lambda g: mesq._chave_ordenacao_id(g[0].get("id", ""))):
+                cod_lbl = ", ".join(str(x.get("id", "")) for x in lst)
+                itens_svg.append((cod_lbl, len(lst), lst[0]))
+        else:
+            for en in sorted([mesq.normalizar_esquadria_campos(dict(e)) for e in esqs_gal], key=lambda x: mesq._chave_ordenacao_id(x.get("id", ""))):
+                itens_svg.append((str(en.get("id", "")), 1, en))
+
+        cards_html = "".join(
+            mesq.gerar_svg_esquadria(
+                esq_item,
+                cod_label=cod_lbl,
+                qtd=qtd_item,
+                largura_px=290,
+                altura_px=255,
+                tema_escuro=tema_escuro_svg,
+            )
+            for cod_lbl, qtd_item, esq_item in itens_svg
+        )
+        linhas_est = (len(itens_svg) + 3) // 4
+        alt_gal = max(290, min(620, linhas_est * 272 + 24))
+        html_gal = (
+            "<div style='display:grid; grid-template-columns:repeat(auto-fill, minmax(285px, 1fr)); "
+            "gap:10px; padding:4px; align-items:start;'>"
+            + cards_html
+            + "</div>"
+        )
+        components.html(html_gal, height=alt_gal, scrolling=True)
+    else:
+        st.caption("Nenhuma esquadria ativa para o filtro selecionado.")
 
     st.divider()
     st.subheader("📋 Quadros de Esquadrias em DXF (Padrão Projeto Executivo)")
     st.caption(
         "Exporta somente as esquadrias ativas. **Portas:** Código, Ambiente, Largura e Altura (sem soleira, peitoril, vergas, Layer CAD ou X/Y). "
-        "**Janelas:** Código, Ambiente, Largura, Altura e Peitoril (sem soleira, vergas, Layer CAD ou X/Y)."
+        "**Janelas:** Código, Ambiente, Largura, Altura e Peitoril (sem soleira, vergas, Layer CAD ou X/Y). "
+        "A coluna **MATERIAL / OBS.** é preenchida automaticamente com a tipologia, material e bandeira escolhidos."
     )
 
     cq1, cq2, cq3, cq4 = st.columns([1.3, 1.3, 1.1, 1.0])
@@ -1084,6 +1206,15 @@ with aba_esq:
     incluir_obs_quadro = cq2.checkbox("Incluir coluna 'Material / Obs.'", value=True, key="chk_obs_quadro_esq")
     incluir_fundo_quadro = cq3.checkbox("Fundo cinza no cabeçalho", value=True, key="chk_fundo_quadro_esq")
     escala_quadro = cq4.number_input("Escala da Tabela", 0.25, 5.0, 1.0, 0.25, key="num_escala_quadro_esq")
+
+    cd1, cd2, cd3 = st.columns([1.8, 1.0, 1.0])
+    incluir_detalhes_dxf = cd1.checkbox(
+        "Incluir Elevações Cotadas das Esquadrias ao lado da Tabela (DXF 1:1)",
+        value=True,
+        key="chk_detalhes_dxf_esq",
+    )
+    colunas_det_dxf = cd2.number_input("Colunas na Prancha de Detalhes", 1, 6, 3, 1, key="num_cols_det_esq")
+    escala_det_dxf = cd3.number_input("Escala dos Detalhes", 0.25, 5.0, 1.0, 0.25, key="num_esc_det_esq")
 
     cols_p, rows_p, tot_p = mvc.montar_dados_quadro_esquadrias(
         dados["esquadrias"], "Porta", agrupar_iguais=agrupar_quadro, incluir_obs=incluir_obs_quadro
@@ -1109,6 +1240,9 @@ with aba_esq:
             incluir_obs=incluir_obs_quadro,
             escala_tabela=escala_quadro,
             incluir_fundo=incluir_fundo_quadro,
+            incluir_detalhes=incluir_detalhes_dxf,
+            colunas_detalhes=int(colunas_det_dxf),
+            escala_detalhes=escala_det_dxf,
         )
         b_dl1.download_button(
             "⬇️ Baixar Tabela de Portas (.DXF)",
@@ -1129,6 +1263,9 @@ with aba_esq:
             incluir_obs=incluir_obs_quadro,
             escala_tabela=escala_quadro,
             incluir_fundo=incluir_fundo_quadro,
+            incluir_detalhes=incluir_detalhes_dxf,
+            colunas_detalhes=int(colunas_det_dxf),
+            escala_detalhes=escala_det_dxf,
         )
         b_dl2.download_button(
             "⬇️ Baixar Tabela de Janelas (.DXF)",
@@ -1149,6 +1286,9 @@ with aba_esq:
             incluir_obs=incluir_obs_quadro,
             escala_tabela=escala_quadro,
             incluir_fundo=incluir_fundo_quadro,
+            incluir_detalhes=incluir_detalhes_dxf,
+            colunas_detalhes=int(colunas_det_dxf),
+            escala_detalhes=escala_det_dxf,
         )
         b_dl3.download_button(
             "⬇️ Baixar Portas + Janelas (1 DXF)",
@@ -2196,6 +2336,12 @@ with aba_3d:
             "id": e["id"],
             "tipo": e["tipo"],
             "ambiente": e.get("ambiente", ""),
+            "tipologia": e.get("tipologia", ""),
+            "material": e.get("material", ""),
+            "sentido_abertura": e.get("sentido_abertura", "Direita"),
+            "bandeira_fixa": bool(e.get("bandeira_fixa", False)),
+            "altura_bandeira": round(float(e.get("altura_bandeira", 0.0)), 3),
+            "obs_manual": str(e.get("obs_manual", "")),
             "largura": round(float(e["largura"]), 3),
             "altura": round(float(e["altura"]), 3),
             "peitoril": round(float(e.get("peitoril", 0.0)), 3),
@@ -2204,6 +2350,13 @@ with aba_3d:
             "layer": e.get("layer", ""),
         }
         for e in dados.get("esquadrias", [])
+    }
+    cat_esq_3d = {
+        "tip_porta": mesq.OPCOES_TIPOLOGIA_PORTA,
+        "tip_janela": mesq.OPCOES_TIPOLOGIA_JANELA,
+        "mat_porta": mesq.OPCOES_MATERIAL_PORTA,
+        "mat_janela": mesq.OPCOES_MATERIAL_JANELA,
+        "sentidos": mesq.OPCOES_SENTIDO_ABERTURA,
     }
     meta_amb_3d = {
         a["id"]: {
@@ -2253,6 +2406,7 @@ with aba_3d:
             const parentDoc = parentWin.document;
 
             parentWin.__gvMetaEsq = __JSON_ESQ__;
+            parentWin.__gvCatEsq = __JSON_CAT_ESQ__;
             parentWin.__gvMetaAmb = __JSON_AMB__;
             parentWin.__gvMetaEle = __JSON_ELE__;
             parentWin.__gvListaAmbs = __JSON_LISTA_AMBS__;
@@ -2365,11 +2519,38 @@ with aba_3d:
                 if (sel && inp) inp.value = sel.value;
             };
 
+            function _preencherOpts(selEl, lista, valorAtual) {
+                if (!selEl) return;
+                const itens = (lista || []).slice();
+                if (valorAtual && !itens.includes(valorAtual)) itens.unshift(valorAtual);
+                let out = '';
+                for (const item of itens) {
+                    const sel = (item === valorAtual) ? ' selected' : '';
+                    out += '<option value="' + escHtml(item) + '"' + sel + '>' + escHtml(item) + '</option>';
+                }
+                selEl.innerHTML = out;
+            }
+
             parentWin.__gvSyncTipoLabel = function() {
                 const selTipo = parentDoc.getElementById('gv-esq-tipo');
                 const lbl = parentDoc.getElementById('gv-lbl-peitsol');
+                const selTip = parentDoc.getElementById('gv-esq-tipologia');
+                const selMat = parentDoc.getElementById('gv-esq-material');
+                const cat = parentWin.__gvCatEsq || {};
                 if (selTipo && lbl) {
-                    lbl.textContent = selTipo.value === 'Porta' ? 'Soleira da Porta (m):' : 'Peitoril da Janela (m):';
+                    const ehP = selTipo.value === 'Porta';
+                    lbl.textContent = ehP ? 'Soleira da Porta (m):' : 'Peitoril da Janela (m):';
+                    _preencherOpts(selTip, ehP ? cat.tip_porta : cat.tip_janela, selTip ? selTip.value : '');
+                    _preencherOpts(selMat, ehP ? cat.mat_porta : cat.mat_janela, selMat ? selMat.value : '');
+                }
+            };
+
+            parentWin.__gvToggleBandeiraEsq = function() {
+                const chk = parentDoc.getElementById('gv-esq-bandeira');
+                const wrap = parentDoc.getElementById('gv-esq-band-wrap');
+                if (chk && wrap) {
+                    wrap.style.opacity = chk.checked ? '1' : '0.38';
+                    wrap.style.pointerEvents = chk.checked ? 'auto' : 'none';
                 }
             };
 
@@ -2444,6 +2625,12 @@ with aba_3d:
 
             parentWin.__gvSalvarEsq = function(eid) {
                 const tipo = parentDoc.getElementById('gv-esq-tipo').value;
+                const tipologia = parentDoc.getElementById('gv-esq-tipologia').value;
+                const material = parentDoc.getElementById('gv-esq-material').value;
+                const sentido = parentDoc.getElementById('gv-esq-sentido').value;
+                const bandeira = parentDoc.getElementById('gv-esq-bandeira').checked;
+                const altBand = parseFloat(String(parentDoc.getElementById('gv-esq-alt-band').value).replace(',', '.'));
+                const obsManual = parentDoc.getElementById('gv-esq-obs').value;
                 const ambSel = parentDoc.getElementById('gv-esq-amb-sel').value;
                 const novoNomeAmb = parentDoc.getElementById('gv-esq-amb-rename').value;
                 const peitSol = parseFloat(String(parentDoc.getElementById('gv-esq-peitsol').value).replace(',', '.'));
@@ -2456,6 +2643,12 @@ with aba_3d:
                     action: 'EDIT_ESQ',
                     id: eid,
                     tipo: tipo,
+                    tipologia: tipologia,
+                    material: material,
+                    sentido_abertura: sentido,
+                    bandeira_fixa: bandeira,
+                    altura_bandeira: isNaN(altBand) ? 0.35 : altBand,
+                    obs_manual: obsManual,
                     ambiente_sel: ambSel,
                     novo_nome_amb: novoNomeAmb,
                     peit_sol: isNaN(peitSol) ? 0.0 : peitSol,
@@ -2513,12 +2706,25 @@ with aba_3d:
                 const modal = garantirModal();
                 const ehPorta = info.tipo === 'Porta';
                 const valPeitSol = ehPorta ? info.soleira : info.peitoril;
+                const cat = parentWin.__gvCatEsq || {};
                 const ambs = parentWin.__gvListaAmbs || [];
                 let optsAmb = '<option value="">(Sem ambiente)</option>';
                 for (const a of ambs) {
                     const sel = (a === info.ambiente) ? ' selected' : '';
                     optsAmb += '<option value="' + escHtml(a) + '"' + sel + '>' + escHtml(a) + '</option>';
                 }
+                const montarOpts = function(lista, atual) {
+                    const itens = (lista || []).slice();
+                    if (atual && !itens.includes(atual)) itens.unshift(atual);
+                    return itens.map(function(it) {
+                        return '<option value="' + escHtml(it) + '"' + (it === atual ? ' selected' : '') + '>' + escHtml(it) + '</option>';
+                    }).join('');
+                };
+                const optsTip = montarOpts(ehPorta ? cat.tip_porta : cat.tip_janela, info.tipologia);
+                const optsMat = montarOpts(ehPorta ? cat.mat_porta : cat.mat_janela, info.material);
+                const optsSent = montarOpts(cat.sentidos || ['Direita', 'Esquerda', 'Simétrico / Central'], info.sentido_abertura || 'Direita');
+                const bandOn = Boolean(info.bandeira_fixa);
+                const altBandVal = Number(info.altura_bandeira || (bandOn ? 0.35 : 0.00)).toFixed(2);
 
                 modal.innerHTML = `
                     <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:12px;">
@@ -2526,7 +2732,7 @@ with aba_3d:
                         <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
                     </div>
 
-                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:12px;">
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:10px;">
                         <div>
                             <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Tipo de Vão:</label>
                             <select id="gv-esq-tipo" onchange="window.__gvSyncTipoLabel()" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px;">
@@ -2540,7 +2746,36 @@ with aba_3d:
                         </div>
                     </div>
 
-                    <div style="background:#1e293b; padding:10px 12px; border-radius:8px; margin-bottom:12px;">
+                    <div style="background:#1e293b; padding:10px 12px; border-radius:8px; margin-bottom:10px;">
+                        <label style="display:block; font-size:12px; color:#38bdf8; margin-bottom:4px;">Tipologia / Sistema de Abertura:</label>
+                        <select id="gv-esq-tipologia" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px; margin-bottom:8px;">
+                            ${optsTip}
+                        </select>
+                        <div style="display:grid; grid-template-columns:1.3fr 0.9fr; gap:8px; margin-bottom:8px;">
+                            <div>
+                                <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Material / Preenchimento:</label>
+                                <select id="gv-esq-material" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
+                                    ${optsMat}
+                                </select>
+                            </div>
+                            <div>
+                                <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Sentido:</label>
+                                <select id="gv-esq-sentido" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
+                                    ${optsSent}
+                                </select>
+                            </div>
+                        </div>
+                        <div style="display:flex; align-items:center; justify-content:space-between; gap:8px; margin-bottom:6px;">
+                            <label style="font-size:12px; color:#e2e8f0; cursor:pointer;"><input id="gv-esq-bandeira" type="checkbox" ${bandOn ? 'checked' : ''} onchange="window.__gvToggleBandeiraEsq()" /> Bandeira fixa superior</label>
+                            <div id="gv-esq-band-wrap" style="display:flex; align-items:center; gap:6px; opacity:${bandOn ? '1' : '0.38'}; pointer-events:${bandOn ? 'auto' : 'none'};">
+                                <span style="font-size:11px; color:#cbd5e1;">Alt. (m):</span>
+                                <input id="gv-esq-alt-band" type="number" step="0.05" min="0" max="1.20" value="${altBandVal}" style="width:68px; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px; text-align:center;" />
+                            </div>
+                        </div>
+                        <input id="gv-esq-obs" type="text" value="${escHtml(info.obs_manual || '')}" placeholder="Obs. extra p/ tabela DXF (opcional)..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px 8px; font-size:12px;" />
+                    </div>
+
+                    <div style="background:#1e293b; padding:10px 12px; border-radius:8px; margin-bottom:10px;">
                         <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Ambiente Associado:</label>
                         <select id="gv-esq-amb-sel" onchange="window.__gvSyncAmbInput()" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px; margin-bottom:8px;">
                             ${optsAmb}
@@ -2568,7 +2803,7 @@ with aba_3d:
                     </div>
 
                     <div style="margin-bottom:14px; display:flex; flex-direction:column; gap:6px; font-size:12px; color:#cbd5e1;">
-                        <label style="cursor:pointer;"><input id="gv-esq-all-amb" type="checkbox" /> Aplicar altura e peitoril/soleira a todas as ${ehPorta ? 'Portas' : 'Janelas'} deste ambiente</label>
+                        <label style="cursor:pointer;"><input id="gv-esq-all-amb" type="checkbox" /> Aplicar medidas, tipologia e material a todas as ${ehPorta ? 'Portas' : 'Janelas'} deste ambiente</label>
                         <label style="cursor:pointer;"><input id="gv-esq-ativa" type="checkbox" ${info.ativa ? 'checked' : ''} /> Esquadria ativa no 3D e nas vistas (desmarque para remover)</label>
                     </div>
 
@@ -2916,6 +3151,7 @@ with aba_3d:
     html_modal_3d = (
         html_modal_3d.replace("__RENDER_SEQ__", str(render_seq))
         .replace("__JSON_ESQ__", json.dumps(meta_esq_3d, ensure_ascii=False).replace("</", "<\\/"))
+        .replace("__JSON_CAT_ESQ__", json.dumps(cat_esq_3d, ensure_ascii=False).replace("</", "<\\/"))
         .replace("__JSON_AMB__", json.dumps(meta_amb_3d, ensure_ascii=False).replace("</", "<\\/"))
         .replace("__JSON_ELE__", json.dumps(meta_ele_3d, ensure_ascii=False).replace("</", "<\\/"))
         .replace("__JSON_LISTA_AMBS__", json.dumps(lista_nomes_amb, ensure_ascii=False).replace("</", "<\\/"))
