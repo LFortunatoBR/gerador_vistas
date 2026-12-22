@@ -11,6 +11,7 @@ import ezdxf.math
 import ezdxf.path
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import split, unary_union
+import motor_esquadrias as mesq
 
 
 OPCOES_TIPO_TELHA = [
@@ -1627,31 +1628,31 @@ def _extrair_esquadrias_separadas(
             alt = 0.60 if eh_basc else alt_janela_padrao
             sol = 0.0
 
-        esquadrias.append(
-            {
-                "id": eid,
-                "ativa": True,
-                "tipo": subtipo,
-                "nome_bloco": nome_b,
-                "layer": ly_b,
-                "ambiente": "",
-                "p1_vao": list(p1_v),
-                "p2_vao": list(p2_v),
-                "p1_ext": list(p1_ext),
-                "p2_ext": list(p2_ext),
-                "offset_norm": list(off_cor),
-                "espessura": esp_w,
-                "largura": round(larg_r, 3),
-                "largura_dxf": round(larg_r, 3),
-                "peitoril": round(peit, 3),
-                "altura": round(alt, 3),
-                "soleira": round(sol, 3),
-                "alt_verga": round(alt_verga_padrao, 3),
-                "ext_verga": round(ext_verga_padrao, 3),
-                "cx": cx_f,
-                "cy": cy_f,
-            }
-        )
+        esq_nova = {
+            "id": eid,
+            "ativa": True,
+            "tipo": subtipo,
+            "nome_bloco": nome_b,
+            "layer": ly_b,
+            "ambiente": "",
+            "p1_vao": list(p1_v),
+            "p2_vao": list(p2_v),
+            "p1_ext": list(p1_ext),
+            "p2_ext": list(p2_ext),
+            "offset_norm": list(off_cor),
+            "espessura": esp_w,
+            "largura": round(larg_r, 3),
+            "largura_dxf": round(larg_r, 3),
+            "peitoril": round(peit, 3),
+            "altura": round(alt, 3),
+            "soleira": round(sol, 3),
+            "alt_verga": round(alt_verga_padrao, 3),
+            "ext_verga": round(ext_verga_padrao, 3),
+            "cx": cx_f,
+            "cy": cy_f,
+        }
+        mesq.normalizar_esquadria_campos(esq_nova)
+        esquadrias.append(esq_nova)
 
     for arc_tuple, nome_p, ly_p in arcos_portas:
         res_p = extrair_vao_porta_por_arco_tuple(arc_tuple, paredes_segs, segs_folhas_porta)
@@ -2770,6 +2771,17 @@ def mesclar_projeto_dxf(
         en["soleira"] = float(ea.get("soleira", en["soleira"]))
         en["alt_verga"] = float(ea.get("alt_verga", en["alt_verga"]))
         en["ext_verga"] = float(ea.get("ext_verga", en["ext_verga"]))
+        for campo_tip in (
+            "tipologia",
+            "material",
+            "sentido_abertura",
+            "bandeira_fixa",
+            "altura_bandeira",
+            "obs_manual",
+        ):
+            if campo_tip in ea:
+                en[campo_tip] = ea[campo_tip]
+        mesq.normalizar_esquadria_campos(en)
 
         larg_dxf_nova = float(en.get("largura_dxf", en["largura"]))
         larg_dxf_ant = float(ea.get("largura_dxf", ea["largura"]))
