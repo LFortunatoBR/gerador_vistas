@@ -2206,9 +2206,24 @@ with aba_3d:
     }
     lista_nomes_amb = [a["nome"] for a in dados.get("ambientes", [])]
 
+    st.session_state["_gv3d_render_seq"] = st.session_state.get("_gv3d_render_seq", 0) + 1
+    render_seq = st.session_state["_gv3d_render_seq"]
+
     html_modal_3d = """
+    <div id="gv-status-bar" style="font-family:sans-serif; font-size:12px; color:#94a3b8; background:#0f172a; border:1px solid #334155; border-radius:6px; padding:4px 10px; display:flex; align-items:center; justify-content:space-between;">
+        <span id="gv-status-txt">⏳ Conectando edição 3D e trava de câmera...</span>
+        <span style="font-size:11px; color:#64748b;">render #__RENDER_SEQ__</span>
+    </div>
     <script>
     (function() {
+        const statusEl = document.getElementById('gv-status-txt');
+        function setStatus(msg, cor) {
+            if (statusEl) {
+                statusEl.textContent = msg;
+                if (cor) statusEl.style.color = cor;
+            }
+        }
+
         try {
             const parentWin = window.parent;
             const parentDoc = parentWin.document;
@@ -2217,24 +2232,68 @@ with aba_3d:
             parentWin.__gvMetaAmb = __JSON_AMB__;
             parentWin.__gvMetaEle = __JSON_ELE__;
             parentWin.__gvListaAmbs = __JSON_LISTA_AMBS__;
+            parentWin.__gvSetStatus = setStatus;
 
             function obterPlot3D() {
                 const plots = parentDoc.querySelectorAll('.js-plotly-plot');
                 for (const p of plots) {
-                    if (
+                    const temScene = Boolean(
+                        (p._fullLayout && p._fullLayout.scene) ||
                         p.querySelector('.gl-container canvas') ||
-                        p.querySelector('canvas.gl-canvas') ||
-                        (p._fullLayout && p._fullLayout.scene)
-                    ) {
+                        p.querySelector('canvas.gl-canvas')
+                    );
+                    if (temScene && typeof p.on === 'function') {
                         return p;
                     }
                 }
                 return null;
             }
 
+            function lerCamera3D(plot3d) {
+                try {
+                    const sc = plot3d && plot3d._fullLayout && plot3d._fullLayout.scene && plot3d._fullLayout.scene._scene;
+                    if (sc && typeof sc.getCamera === 'function') {
+                        const c = sc.getCamera();
+                        if (c && c.eye) return JSON.parse(JSON.stringify(c));
+                    }
+                    const cam = (plot3d && plot3d._fullLayout && plot3d._fullLayout.scene && plot3d._fullLayout.scene.camera)
+                        || (plot3d && plot3d.layout && plot3d.layout.scene && plot3d.layout.scene.camera);
+                    return (cam && cam.eye) ? JSON.parse(JSON.stringify(cam)) : null;
+                } catch (_) {
+                    return null;
+                }
+            }
+
+            function aplicarCamera3D(plot3d, cam) {
+                if (!plot3d || !cam || !cam.eye) return;
+                try {
+                    const copia = JSON.parse(JSON.stringify(cam));
+                    if (plot3d.layout && plot3d.layout.scene) {
+                        plot3d.layout.scene.camera = copia;
+                    }
+                    if (plot3d._fullLayout && plot3d._fullLayout.scene) {
+                        plot3d._fullLayout.scene.camera = copia;
+                        const sc = plot3d._fullLayout.scene._scene;
+                        if (sc && typeof sc.setCamera === 'function') {
+                            sc.setCamera(copia);
+                        }
+                        if (sc && sc.glplot && typeof sc.glplot.redraw === 'function') {
+                            sc.glplot.redraw();
+                        }
+                    }
+                } catch (_) {}
+            }
+
             function enviarParaStreamlit(obj) {
                 const inputBridge = parentDoc.querySelector('input[aria-label="BRIDGE_3D_EDIT_INPUT"]');
-                if (!inputBridge) return;
+                if (!inputBridge) {
+                    setStatus('🔴 Campo ponte BRIDGE_3D_EDIT_INPUT não encontrado.', '#f87171');
+                    return;
+                }
+                const plotAtual = obterPlot3D();
+                const camAtual = lerCamera3D(plotAtual);
+                if (camAtual) parentWin.__gvLastCam3D = camAtual;
+
                 obj.ts = Date.now();
                 const payload = JSON.stringify(obj);
                 const setter = Object.getOwnPropertyDescriptor(parentWin.HTMLInputElement.prototype, 'value').set;
@@ -2581,6 +2640,27 @@ with aba_3d:
                 else if (s.startsWith('ELE:')) abrirModalEle(s.slice(4));
             };
 
+            function extrairCodDePontos(points) {
+                if (!Array.isArray(points)) return null;
+                for (const pt of points) {
+                    if (!pt) continue;
+                    let raw = pt.customdata;
+                    if ((raw === undefined || raw === null) && typeof pt.pointNumber === 'number') {
+                        if (pt.data && Array.isArray(pt.data.customdata)) {
+                            raw = pt.data.customdata[pt.pointNumber];
+                        } else if (pt.fullData && Array.isArray(pt.fullData.customdata)) {
+                            raw = pt.fullData.customdata[pt.pointNumber];
+                        }
+                    }
+                    if (raw === undefined || raw === null) continue;
+                    const cd = Array.isArray(raw) ? String(raw[0]) : String(raw);
+                    if (cd.startsWith('ESQ:') || cd.startsWith('AMB:') || cd.startsWith('ELE:')) {
+                        return cd;
+                    }
+                }
+                return null;
+            }
+
             if (!parentWin.__gvEscListener) {
                 parentWin.__gvEscListener = true;
                 parentWin.addEventListener('keydown', function(e) {
@@ -2591,234 +2671,44 @@ with aba_3d:
                 });
             }
 
-            function extrairCod(pt) {
-                if (!pt) return null;
-                let raw = pt.customdata;
-                if (raw === undefined || raw === null) {
-                    if (pt.data && Array.isArray(pt.data.customdata) && typeof pt.pointNumber === 'number') {
-                        raw = pt.data.customdata[pt.pointNumber];
-                    }
-                }
-                if (raw === undefined || raw === null) return null;
-                const cd = Array.isArray(raw) ? String(raw[0]) : String(raw);
-                if (cd.startsWith('ESQ:') || cd.startsWith('AMB:') || cd.startsWith('ELE:')) return cd;
-                return null;
-            }
-
+            let tentativas = 0;
             function vincularEventos3D() {
                 const plot3d = obterPlot3D();
                 if (!plot3d) {
-                    setTimeout(vincularEventos3D, 350);
-                    return;
-                }
-                if (plot3d.__gvClickBoundV2) return;
-                plot3d.__gvClickBoundV2 = true;
-
-                let ultimoHoverCod = null;
-                let clearTimer = null;
-                let downPos = null;
-                let ultimoCliqueTs = 0;
-
-                if (typeof plot3d.on === 'function') {
-                    plot3d.on('plotly_hover', function(data) {
-                        if (data && data.points && data.points.length > 0) {
-                            const cod = extrairCod(data.points[0]);
-                            if (cod) {
-                                if (clearTimer) { clearTimeout(clearTimer); clearTimer = null; }
-                                ultimoHoverCod = cod;
-                            }
-                        }
-                    });
-                    plot3d.on('plotly_unhover', function() {
-                        if (clearTimer) clearTimeout(clearTimer);
-                        clearTimer = setTimeout(function() { ultimoHoverCod = null; }, 220);
-                    });
-                    plot3d.on('plotly_click', function(data) {
-                        if (data && data.points && data.points.length > 0) {
-                            const cod = extrairCod(data.points[0]) || ultimoHoverCod;
-                            if (cod && (Date.now() - ultimoCliqueTs > 220)) {
-                                ultimoCliqueTs = Date.now();
-                                if (typeof parentWin.__gvAbrirPorCodigo === 'function') {
-                                    parentWin.__gvAbrirPorCodigo(cod);
-                                }
-                            }
-                        }
-                    });
-                }
-
-                const glContainer = plot3d.querySelector('.gl-container') || plot3d;
-                if (glContainer) {
-                    glContainer.addEventListener('mousedown', function(e) {
-                        if (e.button === 0) downPos = { x: e.clientX, y: e.clientY };
-                    }, true);
-                    glContainer.addEventListener('mouseup', function(e) {
-                        if (e.button === 0 && downPos) {
-                            const d = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
-                            downPos = null;
-                            if (d < 8 && ultimoHoverCod && (Date.now() - ultimoCliqueTs > 220)) {
-                                const alvo = ultimoHoverCod;
-                                setTimeout(function() {
-                                    if (Date.now() - ultimoCliqueTs > 220) {
-                                        ultimoCliqueTs = Date.now();
-                                        if (typeof parentWin.__gvAbrirPorCodigo === 'function') {
-                                            parentWin.__gvAbrirPorCodigo(alvo);
-                                        }
-                                    }
-                                }, 40);
-                            }
-                        }
-                    }, true);
-                }
-            }
-
-            function lerCamera3D(plot3d) {
-                try {
-                    const sc = plot3d._fullLayout && plot3d._fullLayout.scene && plot3d._fullLayout.scene._scene;
-                    if (sc && typeof sc.getCamera === 'function') {
-                        return JSON.parse(JSON.stringify(sc.getCamera()));
+                    tentativas += 1;
+                    if (tentativas < 60) {
+                        setTimeout(vincularEventos3D, 250);
+                    } else {
+                        setStatus('⚠️ Gráfico 3D ainda não detectado nesta aba.', '#fbbf24');
                     }
-                    const cam = (plot3d._fullLayout && plot3d._fullLayout.scene && plot3d._fullLayout.scene.camera)
-                        || (plot3d.layout && plot3d.layout.scene && plot3d.layout.scene.camera);
-                    return cam ? JSON.parse(JSON.stringify(cam)) : null;
-                } catch (_) {
-                    return null;
-                }
-            }
-
-            function aplicarCamera3D(plot3d, cam) {
-                if (!plot3d || !cam) return;
-                try {
-                    const copia = JSON.parse(JSON.stringify(cam));
-                    const sc = plot3d._fullLayout && plot3d._fullLayout.scene && plot3d._fullLayout.scene._scene;
-                    if (sc && typeof sc.setCamera === 'function') {
-                        sc.setCamera(copia);
-                    }
-                    if (plot3d.layout && plot3d.layout.scene) {
-                        plot3d.layout.scene.camera = copia;
-                    }
-                } catch (_) {}
-            }
-
-            function vincularEventos3D() {
-                const plot3d = obterPlot3D();
-                if (!plot3d) {
-                    setTimeout(vincularEventos3D, 350);
                     return;
                 }
 
-                // Se veio de um rerun do Streamlit, restaura a última câmera conhecida
+                // Restaura a câmera salva após rerun do Streamlit
                 if (parentWin.__gvLastCam3D) {
                     const camSalva = parentWin.__gvLastCam3D;
-                    parentWin.requestAnimationFrame(function() { aplicarCamera3D(plot3d, camSalva); });
+                    [0, 80, 220, 450].forEach(function(ms) {
+                        setTimeout(function() { aplicarCamera3D(plot3d, camSalva); }, ms);
+                    });
                 }
 
-                if (plot3d.__gvClickBoundV3) return;
-                plot3d.__gvClickBoundV3 = true;
+                setStatus('🟢 Edição 3D e trava de câmera ativas — passe o mouse e clique em qualquer Porta, Janela, Caixa Elétrica ou Ambiente.', '#4ade80');
+
+                if (plot3d.__gvClickBoundV4) return;
+                plot3d.__gvClickBoundV4 = true;
 
                 let ultimoHoverCod = null;
                 let clearTimer = null;
                 let downPos = null;
                 let ultimoCliqueTs = 0;
-                let camAntesLegenda = null;
+                let precisaRestaurarCam = false;
 
                 function salvarCamAtual() {
                     const c = lerCamera3D(plot3d);
-                    if (c) parentWin.__gvLastCam3D = c;
-                }
-
-                if (typeof plot3d.on === 'function') {
-                    plot3d.on('plotly_relayout', function(ev) {
-                        if (ev && (ev['scene.camera'] || ev['scene.camera.eye'])) {
-                            salvarCamAtual();
-                        }
-                    });
-
-                    plot3d.on('plotly_legendclick', function() {
-                        camAntesLegenda = lerCamera3D(plot3d) || parentWin.__gvLastCam3D;
-                        if (camAntesLegenda) parentWin.__gvLastCam3D = camAntesLegenda;
-                    });
-
-                    plot3d.on('plotly_legenddoubleclick', function() {
-                        camAntesLegenda = lerCamera3D(plot3d) || parentWin.__gvLastCam3D;
-                        if (camAntesLegenda) parentWin.__gvLastCam3D = camAntesLegenda;
-                    });
-
-                    plot3d.on('plotly_restyle', function() {
-                        const alvoCam = camAntesLegenda || parentWin.__gvLastCam3D;
-                        if (alvoCam) {
-                            camAntesLegenda = null;
-                            parentWin.requestAnimationFrame(function() {
-                                aplicarCamera3D(plot3d, alvoCam);
-                                setTimeout(function() { aplicarCamera3D(plot3d, alvoCam); }, 60);
-                            });
-                        }
-                    });
-
-                    plot3d.on('plotly_hover', function(data) {
-                        if (data && data.points && data.points.length > 0) {
-                            const cod = extrairCod(data.points[0]);
-                            if (cod) {
-                                if (clearTimer) { clearTimeout(clearTimer); clearTimer = null; }
-                                ultimoHoverCod = cod;
-                            }
-                        }
-                    });
-                    plot3d.on('plotly_unhover', function() {
-                        if (clearTimer) clearTimeout(clearTimer);
-                        clearTimer = setTimeout(function() { ultimoHoverCod = null; }, 220);
-                    });
-                    plot3d.on('plotly_click', function(data) {
-                        if (data && data.points && data.points.length > 0) {
-                            const cod = extrairCod(data.points[0]) || ultimoHoverCod;
-                            if (cod && (Date.now() - ultimoCliqueTs > 220)) {
-                                ultimoCliqueTs = Date.now();
-                                if (typeof parentWin.__gvAbrirPorCodigo === 'function') {
-                                    parentWin.__gvAbrirPorCodigo(cod);
-                                }
-                            }
-                        }
-                    });
-                }
-
-                const glContainer = plot3d.querySelector('.gl-container') || plot3d;
-                if (glContainer) {
-                    glContainer.addEventListener('mousedown', function(e) {
-                        if (e.button === 0) downPos = { x: e.clientX, y: e.clientY };
-                    }, true);
-                    glContainer.addEventListener('mouseup', function(e) {
-                        setTimeout(salvarCamAtual, 30);
-                        if (e.button === 0 && downPos) {
-                            const d = Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y);
-                            downPos = null;
-                            if (d < 8 && ultimoHoverCod && (Date.now() - ultimoCliqueTs > 220)) {
-                                const alvo = ultimoHoverCod;
-                                setTimeout(function() {
-                                    if (Date.now() - ultimoCliqueTs > 220) {
-                                        ultimoCliqueTs = Date.now();
-                                        if (typeof parentWin.__gvAbrirPorCodigo === 'function') {
-                                            parentWin.__gvAbrirPorCodigo(alvo);
-                                        }
-                                    }
-                                }, 40);
-                            }
-                        }
-                    }, true);
-                    glContainer.addEventListener('wheel', function() {
-                        setTimeout(salvarCamAtual, 60);
-                    }, { passive: true });
-                }
-            }
-    })();
-    </script>
-    """
-
-    html_modal_3d = (
-        html_modal_3d.replace("__JSON_ESQ__", json.dumps(meta_esq_3d, ensure_ascii=False).replace("</", "<\\/"))
-        .replace("__JSON_AMB__", json.dumps(meta_amb_3d, ensure_ascii=False).replace("</", "<\\/"))
-        .replace("__JSON_ELE__", json.dumps(meta_ele_3d, ensure_ascii=False).replace("</", "<\\/"))
-        .replace("__JSON_LISTA_AMBS__", json.dumps(lista_nomes_amb, ensure_ascii=False).replace("</", "<\\/"))
-    )
-    components.html(html_modal_3d, height=0)
+                    if (c) {
+                        parentWin.__gvLastCam3D = c;
+                        if (plot3d.layout && plot3d.layout.scene) {
+                            plot3d.layout.scene.camera
 
 # ==============================================================================
 # ABA 5: EXPORTAÇÃO EM LOTE DXF (ÚNICO OU ZIP POR AMBIENTE) & MAQUETE 3D / IFC4
