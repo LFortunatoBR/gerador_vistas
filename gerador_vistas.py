@@ -2155,6 +2155,15 @@ with aba_cortes:
     opc["ocultar_linhas_ocultas"] = c_t2.toggle("Ocultar Linhas Atrás", value=bool(opc.get("ocultar_linhas_ocultas", True)))
     opc["incluir_hachuras"] = c_t3.toggle("Hachuras em Corte", value=bool(opc["incluir_hachuras"]))
     opc["incluir_cotas"] = c_t4.toggle("Cotas Verticais", value=bool(opc["incluir_cotas"]))
+    op_ocultas_map = mvc.OPCOES_LAYERS_OCULTAS_TRACEJADAS
+    opc_sel_atual = [k for k in opc.get("layers_ocultas_tracejadas", []) if k in op_ocultas_map]
+    opc["layers_ocultas_tracejadas"] = st.multiselect(
+        "Exibir atrás em linhas tracejadas (opcional — ex.: modulação interna de móveis):",
+        options=list(op_ocultas_map.keys()),
+        default=opc_sel_atual,
+        format_func=lambda k: op_ocultas_map[k],
+        key="ms_layers_ocultas_tracejadas_cortes",
+    )
 
     vista_atual = mvc.gerar_vista_ou_corte(dados_ativos, cfg, telhado_info, plano_ativo, opcoes_dxf=opc)
     dxf_indiv = mvc.exportar_vistas_dxf(
