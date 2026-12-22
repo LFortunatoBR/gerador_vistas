@@ -672,7 +672,7 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
             icon="🪑",
         )
         return True
-        
+
     return False
 
 
