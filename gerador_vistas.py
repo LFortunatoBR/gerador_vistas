@@ -1865,6 +1865,9 @@ with aba_param:
                         "Função / Módulos",
                         options=OPCOES_FUNCAO_ELE_4X4,
                     ),
+                 },
+        )
+
             for i, row in ed_el.iterrows():
                 dados["eletrica"][i]["ativa"] = bool(row["ativa"])
                 dados["eletrica"][i]["ambiente"] = row["ambiente"]
