@@ -1152,16 +1152,54 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
             )
         )
 
-    fig.update_layout(
-        uirevision="manter_camera_3d_vistas",
-        scene=dict(
+    all_x, all_y, all_z = [], [], []
+    for tr in fig.data:
+        for seq, dest in (
+            (getattr(tr, "x", None), all_x),
+            (getattr(tr, "y", None), all_y),
+            (getattr(tr, "z", None), all_z),
+        ):
+            if seq is None:
+                continue
+            for v in seq:
+                if isinstance(v, (int, float)) and math.isfinite(v):
+                    dest.append(float(v))
+
+    if all_x and all_y and all_z:
+        pad_xy, pad_z = 0.50, 0.30
+        xr = [round(min(all_x) - pad_xy, 3), round(max(all_x) + pad_xy, 3)]
+        yr = [round(min(all_y) - pad_xy, 3), round(max(all_y) + pad_xy, 3)]
+        zr = [round(min(all_z) - pad_z, 3), round(max(all_z) + pad_z, 3)]
+        dx_b = max(0.5, xr[1] - xr[0])
+        dy_b = max(0.5, yr[1] - yr[0])
+        dz_b = max(0.5, zr[1] - zr[0])
+        ref_b = max(dx_b, dy_b, dz_b)
+        scene_cfg = dict(
+            uirevision="manter_camera_3d_vistas",
+            aspectmode="manual",
+            aspectratio=dict(
+                x=round(dx_b / ref_b, 4),
+                y=round(dy_b / ref_b, 4),
+                z=round(dz_b / ref_b, 4),
+            ),
+            bgcolor="#f8fafc",
+            xaxis=dict(title="X (m)", range=xr, autorange=False, backgroundcolor="#f1f5f9", gridcolor="#cbd5e1"),
+            yaxis=dict(title="Y (m)", range=yr, autorange=False, backgroundcolor="#f1f5f9", gridcolor="#cbd5e1"),
+            zaxis=dict(title="Z (m)", range=zr, autorange=False, backgroundcolor="#e2e8f0", gridcolor="#cbd5e1"),
+        )
+    else:
+        scene_cfg = dict(
             uirevision="manter_camera_3d_vistas",
             aspectmode="data",
             bgcolor="#f8fafc",
             xaxis=dict(title="X (m)", backgroundcolor="#f1f5f9", gridcolor="#cbd5e1"),
             yaxis=dict(title="Y (m)", backgroundcolor="#f1f5f9", gridcolor="#cbd5e1"),
             zaxis=dict(title="Z (m)", backgroundcolor="#e2e8f0", gridcolor="#cbd5e1"),
-        ),
+        )
+
+    fig.update_layout(
+        uirevision="manter_camera_3d_vistas",
+        scene=scene_cfg,
         paper_bgcolor="#ffffff",
         margin=dict(l=0, r=0, t=10, b=0),
         height=680,
