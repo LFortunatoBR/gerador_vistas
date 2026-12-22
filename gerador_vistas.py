@@ -15,6 +15,7 @@ import motor_3d_ifc as m3d
 import motor_db_neon as db
 import motor_dxf as mdxf
 import motor_esquadrias as mesq
+import motor_moveis as mmov
 import motor_vistas_cortes as mvc
 
 st.set_page_config(
@@ -44,6 +45,8 @@ if "versao_editor_tel" not in st.session_state:
     st.session_state.versao_editor_tel = 0
 if "versao_editor_ele" not in st.session_state:
     st.session_state.versao_editor_ele = 0
+if "versao_editor_mov" not in st.session_state:
+    st.session_state.versao_editor_mov = 0
 if "versao_widgets_dxf" not in st.session_state:
     st.session_state.versao_widgets_dxf = 0
 if "historico_ambientes" not in st.session_state:
@@ -482,6 +485,9 @@ def _renomear_ambiente_em_todo_projeto(dados_atual: dict, nome_antigo: str, nome
     for el in dados_atual.get("eletrica", []):
         if el.get("ambiente") == nome_antigo:
             el["ambiente"] = novo
+    for mov in dados_atual.get("moveis", []):
+        if mov.get("ambiente") == nome_antigo:
+            mov["ambiente"] = novo
     return novo
 
 
@@ -622,6 +628,49 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         st.session_state.versao_editor_amb += 1
         _limpar_cache_lotes()
         st.toast(f"{elid} atualizado ({caixa_n} • {funcao_n} • h={altura_n:.2f}m • {amb_final or 'Sem ambiente'})!", icon="⚡")
+        return True
+
+        if acao == "EDIT_MOV":
+        mid = str(cmd.get("id", ""))
+        mov_alvo = next((m for m in dados_atual.get("moveis", []) if m["id"] == mid), None)
+        if not mov_alvo:
+            return False
+
+        amb_sel = str(cmd.get("ambiente_sel", "")).strip()
+        novo_nome_amb = str(cmd.get("novo_nome_amb", "")).strip()
+        amb_final = amb_sel
+        if amb_sel and novo_nome_amb and novo_nome_amb != amb_sel:
+            amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
+
+        mov_alvo["nome"] = str(cmd.get("nome", mov_alvo["nome"])).strip() or mov_alvo["id"]
+        mov_alvo["categoria"] = str(cmd.get("categoria", mov_alvo["categoria"]))
+        mov_alvo["tipo_frente"] = str(cmd.get("tipo_frente", mov_alvo["tipo_frente"]))
+        mov_alvo["portas_abertas"] = bool(cmd.get("portas_abertas", mov_alvo.get("portas_abertas", False)))
+        mov_alvo["material_caixa"] = str(cmd.get("material_caixa", mov_alvo["material_caixa"]))
+        mov_alvo["material_tampo"] = str(cmd.get("material_tampo", mov_alvo["material_tampo"]))
+        mov_alvo["ambiente"] = amb_final
+        mov_alvo["largura"] = float(cmd.get("largura", mov_alvo["largura"]))
+        mov_alvo["profundidade"] = float(cmd.get("profundidade", mov_alvo["profundidade"]))
+        mov_alvo["altura"] = float(cmd.get("altura", mov_alvo["altura"]))
+        mov_alvo["z_base"] = float(cmd.get("z_base", mov_alvo["z_base"]))
+        mov_alvo["cx"] = float(cmd.get("cx", mov_alvo["cx"]))
+        mov_alvo["cy"] = float(cmd.get("cy", mov_alvo["cy"]))
+        mov_alvo["rotacao_graus"] = float(cmd.get("rotacao_graus", mov_alvo["rotacao_graus"]))
+        mov_alvo["qtd_modulos"] = int(cmd.get("qtd_modulos", mov_alvo.get("qtd_modulos", 2)))
+        mov_alvo["qtd_prateleiras"] = int(cmd.get("qtd_prateleiras", mov_alvo.get("qtd_prateleiras", 1)))
+        mov_alvo["qtd_gavetas"] = int(cmd.get("qtd_gavetas", mov_alvo.get("qtd_gavetas", 0)))
+        mov_alvo["tem_cabideiro"] = bool(cmd.get("tem_cabideiro", mov_alvo.get("tem_cabideiro", False)))
+        mov_alvo["tem_maleiro"] = bool(cmd.get("tem_maleiro", mov_alvo.get("tem_maleiro", False)))
+        mov_alvo["ativo"] = bool(cmd.get("ativo", True))
+        mmov.normalizar_movel_dict(mov_alvo)
+
+        st.session_state.versao_editor_mov += 1
+        st.session_state.versao_editor_amb += 1
+        _limpar_cache_lotes()
+        st.toast(
+            f"{mid} ({mov_alvo['nome']}) atualizado ({mov_alvo['largura']:.2f}x{mov_alvo['profundidade']:.2f}x{mov_alvo['altura']:.2f}m)!",
+            icon="🪑",
+        )
         return True
         
     return False
@@ -978,10 +1027,9 @@ for a_chk in dados.get("ambientes", []):
         nome_u = mdxf.normalizar_texto(a_chk.get("nome", ""))
         a_chk["tem_gesso"] = not any(k in nome_u for k in ["VARAND", "SACAD", "GARAG", "QUINTAL", "EXTER"])
 _garantir_telhados_estrutura(dados, cfg)
-for e_chk in dados.get("esquadrias", []):
-    e_chk.setdefault("ativa", True)
-    e_chk.setdefault("largura_dxf", e_chk.get("largura", 0.80))
-    mesq.normalizar_esquadria_campos(e_chk)
+dados.setdefault("moveis", [])
+for i_mv, mv_chk in enumerate(dados["moveis"], start=1):
+    mmov.normalizar_movel_dict(mv_chk, idx=i_mv)
 
 # Aplica imediatamente qualquer edição enviada pelo clique no gráfico 3D
 if _processar_comando_edicao_3d(dados):
@@ -992,18 +1040,21 @@ if st.session_state.resumo_sync_dxf:
 
 esq_ativas = [e for e in dados.get("esquadrias", []) if e.get("ativa", True)]
 tel_ativos = [t for t in dados.get("telhados", []) if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"]
-m1, m2, m3, m4, m5, m6 = st.columns(6)
+mov_ativos = [m for m in dados.get("moveis", []) if m.get("ativo", True)]
+m1, m2, m3, m4, m5, m6, m7 = st.columns(7)
 m1.metric("Faces de Paredes", len(dados["paredes"]))
 m2.metric("Portas / Janelas", f"{sum(1 for e in esq_ativas if e['tipo'] == 'Porta')} / {sum(1 for e in esq_ativas if e['tipo'] == 'Janela')}")
 m3.metric("Ambientes", len(dados["ambientes"]))
 m4.metric("Telhados Ativos", len(tel_ativos))
 m5.metric("Pilares / Vigas", f"{len(dados['pilares'])} / {len(dados['vigas'])}")
 m6.metric("Pontos Elétricos", sum(1 for el in dados.get("eletrica", []) if el.get("ativa", True)))
+m7.metric("Móveis Ativos", len(mov_ativos))
 
-aba_3d, aba_esq, aba_param, aba_cortes, aba_export = st.tabs(
+aba_3d, aba_esq, aba_moveis, aba_param, aba_cortes, aba_export = st.tabs(
     [
         "🧊 Maquete 3D (Raio-X BIM)",
         "🚪🪟 Portas & Janelas (Uma por Uma)",
+        "🪑 Móveis & Marcenaria",
         "⚙️ Ambientes, Telhados, Elétrica & Estrutura",
         "✂️ Cortes, Vistas Internas & Fachadas",
         "📦 Exportar Lote DXF & Maquete 3D / IFC",
@@ -1300,6 +1351,276 @@ with aba_esq:
     else:
         b_dl3.button("⬇️ Baixar Portas + Janelas (1 DXF)", disabled=True, use_container_width=True)
 
+# ==============================================================================
+# ABA MÓVEIS & MARCENARIA PARAMÉTRICA (3D + OCLUSÃO 2D + TRACEJADO INTERNO + DXF)
+# ==============================================================================
+with aba_moveis:
+    st.subheader("🪑 Móveis & Marcenaria Paramétrica")
+    st.caption(
+        "Crie armários, bancadas, closets, racks e mobiliário com dimensões exatas. "
+        "As frentes atuam como **barreiras físicas opacas** nos cortes e vistas, enquanto prateleiras, divisórias e gaveteiros internos "
+        "ficam na camada **`moveis_internos`** (exibíveis em **linhas tracejadas** na aba de Cortes/Vistas mesmo com portas fechadas)."
+    )
+
+    nomes_amb_mov = [a["nome"] for a in dados.get("ambientes", [])]
+    mapa_amb_mov = {a["nome"]: a for a in dados.get("ambientes", [])}
+
+    with st.expander("➕ Adicionar Novo Móvel Paramétrico", expanded=len(dados["moveis"]) == 0):
+        cm1, cm2, cm3 = st.columns([1.3, 1.1, 1.1])
+        cat_novo = cm1.selectbox("Categoria do Móvel", mmov.OPCOES_CATEGORIA_MOVEL, key="sel_cat_novo_mov")
+        amb_novo = cm2.selectbox("Ambiente", ["(Livre)"] + nomes_amb_mov, key="sel_amb_novo_mov")
+        encosto_novo = cm3.selectbox(
+            "Posição Inicial no Ambiente",
+            [
+                "Centro do Ambiente",
+                "Parede Norte (+Y) — frente p/ Sul",
+                "Parede Sul (-Y) — frente p/ Norte",
+                "Parede Leste (+X) — frente p/ Oeste",
+                "Parede Oeste (-X) — frente p/ Leste",
+            ],
+            key="sel_encosto_novo_mov",
+        )
+
+        preset_sel = mmov.PRESETS_CATEGORIA[cat_novo]
+        if amb_novo in mapa_amb_mov:
+            a_ref = mapa_amb_mov[amb_novo]
+            bx0_m, by0_m, bx1_m, by1_m = a_ref["bounds"]
+            cx_sug, cy_sug = float(a_ref["cx"]), float(a_ref["cy"])
+            z_piso_sug = float(a_ref.get("nivel_piso", cfg["nivel_piso_base"]))
+            prof_p = float(preset_sel["profundidade"])
+            rot_sug = 0.0
+            if "Parede Norte" in encosto_novo:
+                cy_sug = by1_m - prof_p / 2.0 - 0.01
+                rot_sug = 0.0
+            elif "Parede Sul" in encosto_novo:
+                cy_sug = by0_m + prof_p / 2.0 + 0.01
+                rot_sug = 180.0
+            elif "Parede Leste" in encosto_novo:
+                cx_sug = bx1_m - prof_p / 2.0 - 0.01
+                rot_sug = 270.0
+            elif "Parede Oeste" in encosto_novo:
+                cx_sug = bx0_m + prof_p / 2.0 + 0.01
+                rot_sug = 90.0
+        else:
+            bx0_m, by0_m, bx1_m, by1_m = dados.get("bounds_gerais", [0.0, 0.0, 8.0, 6.0])
+            cx_sug = round(0.5 * (bx0_m + bx1_m), 3)
+            cy_sug = round(0.5 * (by0_m + by1_m), 3)
+            z_piso_sug = float(cfg["nivel_piso_base"])
+            rot_sug = 0.0
+
+        cn1, cn2, cn3, cn4, cn5 = st.columns(5)
+        larg_n_m = cn1.number_input("Largura (m)", 0.25, 12.0, float(preset_sel["largura"]), 0.05, key=f"nm_w_{cat_novo}")
+        prof_n_m = cn2.number_input("Profundidade (m)", 0.15, 4.0, float(preset_sel["profundidade"]), 0.05, key=f"nm_p_{cat_novo}")
+        alt_n_m = cn3.number_input("Altura (m)", 0.20, 4.5, float(preset_sel["altura"]), 0.05, key=f"nm_h_{cat_novo}")
+        zb_n_m = cn4.number_input("Base Z (m)", -2.0, 6.0, round(z_piso_sug + float(preset_sel["z_base"]), 3), 0.05, key=f"nm_z_{cat_novo}_{amb_novo}")
+        op_rots = [0.0, 90.0, 180.0, 270.0]
+        rot_n_m = cn5.selectbox(
+            "Frente voltada para",
+            op_rots,
+            index=op_rots.index(rot_sug) if rot_sug in op_rots else 0,
+            format_func=lambda r: mmov.OPCOES_ORIENTACAO_MOVEL[r],
+            key=f"nm_rot_{encosto_novo}",
+        )
+
+        if st.button("➕ Inserir Móvel no Projeto", type="primary", use_container_width=True, key="btn_add_movel_param"):
+            nums_exist = []
+            for mv_ex in dados["moveis"]:
+                m_id = re.match(r"^M(\d+)$", str(mv_ex.get("id", "")), flags=re.IGNORECASE)
+                if m_id:
+                    nums_exist.append(int(m_id.group(1)))
+            prox_idx = max(nums_exist + [0]) + 1
+            amb_grava = "" if amb_novo == "(Livre)" else amb_novo
+            novo_mv = mmov.criar_movel_padrao(
+                categoria=cat_novo,
+                idx=prox_idx,
+                cx=cx_sug,
+                cy=cy_sug,
+                ambiente=amb_grava,
+                rotacao_graus=rot_n_m,
+                z_piso_ambiente=z_piso_sug,
+            )
+            novo_mv["largura"] = round(float(larg_n_m), 4)
+            novo_mv["profundidade"] = round(float(prof_n_m), 4)
+            novo_mv["altura"] = round(float(alt_n_m), 4)
+            novo_mv["z_base"] = round(float(zb_n_m), 4)
+            if amb_grava in mapa_amb_mov:
+                bx0_m, by0_m, bx1_m, by1_m = mapa_amb_mov[amb_grava]["bounds"]
+                if "Parede Norte" in encosto_novo:
+                    novo_mv["cy"] = round(by1_m - novo_mv["profundidade"] / 2.0 - 0.01, 4)
+                elif "Parede Sul" in encosto_novo:
+                    novo_mv["cy"] = round(by0_m + novo_mv["profundidade"] / 2.0 + 0.01, 4)
+                elif "Parede Leste" in encosto_novo:
+                    novo_mv["cx"] = round(bx1_m - novo_mv["profundidade"] / 2.0 - 0.01, 4)
+                elif "Parede Oeste" in encosto_novo:
+                    novo_mv["cx"] = round(bx0_m + novo_mv["profundidade"] / 2.0 + 0.01, 4)
+            mmov.normalizar_movel_dict(novo_mv, idx=prox_idx)
+            dados["moveis"].append(novo_mv)
+            st.session_state.versao_editor_mov += 1
+            _limpar_cache_lotes()
+            st.toast(f"Móvel {novo_mv['id']} ({novo_mv['nome']}) adicionado!", icon="🪑")
+            st.rerun()
+
+    if dados["moveis"]:
+        df_mov = pd.DataFrame(
+            [
+                {
+                    "ativo": bool(m["ativo"]),
+                    "id": m["id"],
+                    "nome": m["nome"],
+                    "categoria": m["categoria"],
+                    "ambiente": m["ambiente"],
+                    "tipo_frente": m["tipo_frente"],
+                    "portas_abertas": bool(m["portas_abertas"]),
+                    "largura": float(m["largura"]),
+                    "profundidade": float(m["profundidade"]),
+                    "altura": float(m["altura"]),
+                    "z_base": float(m["z_base"]),
+                    "cx": float(m["cx"]),
+                    "cy": float(m["cy"]),
+                    "rotacao_graus": float(m["rotacao_graus"]),
+                    "material_caixa": m["material_caixa"],
+                    "material_tampo": m["material_tampo"],
+                    "qtd_modulos": int(m["qtd_modulos"]),
+                    "qtd_prateleiras": int(m["qtd_prateleiras"]),
+                    "qtd_gavetas": int(m["qtd_gavetas"]),
+                    "tem_cabideiro": bool(m["tem_cabideiro"]),
+                    "tem_maleiro": bool(m["tem_maleiro"]),
+                    "obs_manual": m["obs_manual"],
+                }
+                for m in dados["moveis"]
+            ]
+        )
+
+        ed_mov = st.data_editor(
+            df_mov,
+            use_container_width=True,
+            hide_index=True,
+            key=f"ed_moveis_v{st.session_state.versao_editor_mov}_{st.session_state.versao_editor_amb}_{st.session_state.versao_editor_tel}",
+            column_config={
+                "ativo": st.column_config.CheckboxColumn("Ativo"),
+                "id": st.column_config.TextColumn("ID", disabled=True),
+                "nome": st.column_config.TextColumn("Nome"),
+                "categoria": st.column_config.SelectboxColumn("Categoria", options=mmov.OPCOES_CATEGORIA_MOVEL),
+                "ambiente": st.column_config.TextColumn("Ambiente"),
+                "tipo_frente": st.column_config.SelectboxColumn("Frente / Portas", options=mmov.OPCOES_TIPO_FRENTE),
+                "portas_abertas": st.column_config.CheckboxColumn("Portas Abertas?"),
+                "largura": st.column_config.NumberColumn("Larg. (m)", min_value=0.25, max_value=12.0, step=0.05, format="%.2f"),
+                "profundidade": st.column_config.NumberColumn("Prof. (m)", min_value=0.15, max_value=4.0, step=0.05, format="%.2f"),
+                "altura": st.column_config.NumberColumn("Alt. (m)", min_value=0.20, max_value=4.5, step=0.05, format="%.2f"),
+                "z_base": st.column_config.NumberColumn("Base Z (m)", min_value=-2.0, max_value=6.0, step=0.05, format="%.2f"),
+                "cx": st.column_config.NumberColumn("X (m)", step=0.05, format="%.3f"),
+                "cy": st.column_config.NumberColumn("Y (m)", step=0.05, format="%.3f"),
+                "rotacao_graus": st.column_config.NumberColumn("Rot. (°)", min_value=0.0, max_value=359.0, step=90.0, format="%.0f"),
+                "material_caixa": st.column_config.SelectboxColumn("Material Caixa", options=mmov.OPCOES_MATERIAL_CAIXA),
+                "material_tampo": st.column_config.SelectboxColumn("Tampo / Bancada", options=mmov.OPCOES_MATERIAL_TAMPO),
+                "qtd_modulos": st.column_config.NumberColumn("Mód.", min_value=1, max_value=10, step=1),
+                "qtd_prateleiras": st.column_config.NumberColumn("Prat.", min_value=0, max_value=12, step=1),
+                "qtd_gavetas": st.column_config.NumberColumn("Gav.", min_value=0, max_value=12, step=1),
+                "tem_cabideiro": st.column_config.CheckboxColumn("Cabid."),
+                "tem_maleiro": st.column_config.CheckboxColumn("Maleiro"),
+                "obs_manual": st.column_config.TextColumn("Obs."),
+            },
+        )
+
+        for i, row in ed_mov.iterrows():
+            mv_i = dados["moveis"][i]
+            mv_i["ativo"] = bool(row["ativo"])
+            mv_i["nome"] = str(row["nome"]).strip() or mv_i["id"]
+            mv_i["categoria"] = str(row["categoria"])
+            mv_i["ambiente"] = str(row["ambiente"] or "").strip()
+            mv_i["tipo_frente"] = str(row["tipo_frente"])
+            mv_i["portas_abertas"] = bool(row["portas_abertas"])
+            mv_i["largura"] = float(row["largura"])
+            mv_i["profundidade"] = float(row["profundidade"])
+            mv_i["altura"] = float(row["altura"])
+            mv_i["z_base"] = float(row["z_base"])
+            mv_i["cx"] = float(row["cx"])
+            mv_i["cy"] = float(row["cy"])
+            mv_i["rotacao_graus"] = float(row["rotacao_graus"])
+            mv_i["material_caixa"] = str(row["material_caixa"])
+            mv_i["material_tampo"] = str(row["material_tampo"])
+            mv_i["qtd_modulos"] = int(row["qtd_modulos"])
+            mv_i["qtd_prateleiras"] = int(row["qtd_prateleiras"])
+            mv_i["qtd_gavetas"] = int(row["qtd_gavetas"])
+            mv_i["tem_cabideiro"] = bool(row["tem_cabideiro"])
+            mv_i["tem_maleiro"] = bool(row["tem_maleiro"])
+            mv_i["obs_manual"] = str(row["obs_manual"] or "").strip()
+            mmov.normalizar_movel_dict(mv_i, idx=i + 1)
+
+        ca_m1, ca_m2, ca_m3 = st.columns([1.4, 0.8, 0.8])
+        ops_mov_acao = [f"{m['id']} — {m['nome']}" for m in dados["moveis"]]
+        idx_mv_ac = ca_m1.selectbox("Ação rápida em um móvel:", range(len(dados["moveis"])), format_func=lambda k: ops_mov_acao[k], key="sel_acao_mov")
+        if ca_m2.button("📄 Duplicar Móvel", use_container_width=True, key="btn_dup_mov"):
+            base_m = copy.deepcopy(dados["moveis"][idx_mv_ac])
+            nums_ex = [int(re.match(r"^M(\d+)$", str(x["id"]), re.I).group(1)) for x in dados["moveis"] if re.match(r"^M(\d+)$", str(x["id"]), re.I)]
+            prox_id = max(nums_ex + [0]) + 1
+            base_m["id"] = f"M{prox_id:02d}"
+            base_m["nome"] = f"{base_m['nome'][:28]} (Cópia)"
+            base_m["cx"] = round(float(base_m["cx"]) + 0.40, 4)
+            dados["moveis"].append(mmov.normalizar_movel_dict(base_m, idx=prox_id))
+            st.session_state.versao_editor_mov += 1
+            _limpar_cache_lotes()
+            st.rerun()
+        if ca_m3.button("🗑️ Remover Móvel", use_container_width=True, key="btn_del_mov"):
+            dados["moveis"].pop(idx_mv_ac)
+            st.session_state.versao_editor_mov += 1
+            _limpar_cache_lotes()
+            st.rerun()
+
+        st.divider()
+        st.subheader("🖼️ Prévia Técnica de Marcenaria (Elevação Frontal + Modulação Interna)")
+        cgm1, cgm2 = st.columns(2)
+        mostrar_int_svg_mov = cgm1.checkbox("Mostrar modulação interna tracejada (portas fechadas)", value=True, key="chk_int_svg_mov")
+        tema_esc_svg_mov = cgm2.toggle("Fundo Escuro nas Prévias", value=True, key="tog_tema_svg_mov")
+
+        movs_vis_gal = [m for m in dados["moveis"] if m.get("ativo", True)]
+        if movs_vis_gal:
+            cards_mov_html = "".join(
+                mmov.gerar_svg_movel(
+                    mv,
+                    mostrar_interno_tracejado=mostrar_int_svg_mov,
+                    largura_px=310,
+                    altura_px=260,
+                    tema_escuro=tema_esc_svg_mov,
+                )
+                for mv in movs_vis_gal
+            )
+            lin_mv = (len(movs_vis_gal) + 2) // 3
+            alt_gal_mv = max(290, min(600, lin_mv * 275 + 20))
+            components.html(
+                "<div style='display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); gap:10px; padding:4px;'>"
+                + cards_mov_html
+                + "</div>",
+                height=alt_gal_mv,
+                scrolling=True,
+            )
+
+        st.divider()
+        st.subheader("📋 Quadro de Marcenaria & Prancha Executiva em DXF (1:1)")
+        cols_mv, rows_mv, tot_mv = mmov.montar_dados_quadro_moveis(dados["moveis"])
+        st.dataframe(pd.DataFrame(rows_mv, columns=cols_mv), use_container_width=True, hide_index=True)
+
+        cm_d1, cm_d2, cm_d3 = st.columns([1.6, 1.0, 1.0])
+        inc_int_dxf_mov = cm_d1.checkbox("Incluir modulação interna tracejada no DXF", value=True, key="chk_int_dxf_mov")
+        cols_dxf_mov = cm_d2.number_input("Colunas na Prancha", 1, 5, 2, 1, key="num_cols_dxf_mov")
+        esc_dxf_mov = cm_d3.number_input("Escala DXF", 0.25, 5.0, 1.0, 0.25, key="num_esc_dxf_mov")
+        if tot_mv > 0:
+            dxf_mov_bytes = mmov.exportar_detalhes_moveis_dxf(
+                dados["moveis"],
+                incluir_interno_tracejado=inc_int_dxf_mov,
+                colunas=int(cols_dxf_mov),
+                escala=esc_dxf_mov,
+            )
+            st.download_button(
+                f"⬇️ Baixar Prancha de Marcenaria — {tot_mv} Móvel(is) (.DXF)",
+                data=dxf_mov_bytes,
+                file_name="DETALHAMENTO_MARCENARIA_MOVEIS.dxf",
+                mime="application/dxf",
+                type="primary",
+                use_container_width=True,
+            )
+    else:
+        st.info("Nenhum móvel cadastrado ainda. Use o painel **➕ Adicionar Novo Móvel Paramétrico** acima para começar.")
 
 # ==============================================================================
 # ABA 3: AMBIENTES, MULTI-TELHADOS (POR POLILINHAS), ELÉTRICA E VIGAS
@@ -2046,6 +2367,7 @@ dados_ativos = {
     **dados,
     "esquadrias": [e for e in dados.get("esquadrias", []) if e.get("ativa", True)],
     "eletrica": [el for el in dados.get("eletrica", []) if el.get("ativa", True)],
+    "moveis": [m for m in dados.get("moveis", []) if m.get("ativo", True)],
     "telhados": [t for t in dados.get("telhados", []) if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"],
 }
 
@@ -2313,9 +2635,8 @@ with aba_cortes:
 # ==============================================================================
 # ABA 1: MAQUETE 3D RAIO-X BIM COM EDIÇÃO DIRETA POR CLIQUE (MODAL FLUTUANTE)
 # ==============================================================================
-with aba_3d:
-    st.caption(
-        "Arraste para orbitar • Scroll para zoom • **Clique em qualquer linha azul (Janela), laranja (Porta), caixa vermelha (Elétrica 4x2/4x4) ou marcador do Ambiente** para editar diretamente na tela."
+st.caption(
+        "Arraste para orbitar • Scroll para zoom • **Clique em qualquer linha azul (Janela), laranja (Porta), caixa vermelha (Elétrica), marcador verde (Móvel) ou marcador do Ambiente** para editar diretamente na tela."
     )
     fig_3d = m3d.criar_figura_3d_plotly(modelo_3d, plano_corte=plano_ativo)
     st.plotly_chart(fig_3d, use_container_width=True, key="grafico_3d_vistas_bim")
@@ -2390,6 +2711,38 @@ with aba_3d:
         }
         for el in dados.get("eletrica", [])
     }
+    meta_mov_3d = {
+        m["id"]: {
+            "id": m["id"],
+            "nome": m["nome"],
+            "categoria": m["categoria"],
+            "ambiente": m.get("ambiente", ""),
+            "tipo_frente": m["tipo_frente"],
+            "portas_abertas": bool(m.get("portas_abertas", False)),
+            "material_caixa": m["material_caixa"],
+            "material_tampo": m["material_tampo"],
+            "largura": round(float(m["largura"]), 3),
+            "profundidade": round(float(m["profundidade"]), 3),
+            "altura": round(float(m["altura"]), 3),
+            "z_base": round(float(m["z_base"]), 3),
+            "cx": round(float(m["cx"]), 4),
+            "cy": round(float(m["cy"]), 4),
+            "rotacao_graus": round(float(m["rotacao_graus"]), 1),
+            "qtd_modulos": int(m["qtd_modulos"]),
+            "qtd_prateleiras": int(m["qtd_prateleiras"]),
+            "qtd_gavetas": int(m["qtd_gavetas"]),
+            "tem_cabideiro": bool(m["tem_cabideiro"]),
+            "tem_maleiro": bool(m["tem_maleiro"]),
+            "ativo": bool(m.get("ativo", True)),
+        }
+        for m in dados.get("moveis", [])
+    }
+    cat_mov_3d = {
+        "categorias": mmov.OPCOES_CATEGORIA_MOVEL,
+        "frentes": mmov.OPCOES_TIPO_FRENTE,
+        "mat_caixa": mmov.OPCOES_MATERIAL_CAIXA,
+        "mat_tampo": mmov.OPCOES_MATERIAL_TAMPO,
+    }
     lista_nomes_amb = [a["nome"] for a in dados.get("ambientes", [])]
 
     st.session_state["_gv3d_render_seq"] = st.session_state.get("_gv3d_render_seq", 0) + 1
@@ -2418,6 +2771,8 @@ with aba_3d:
             parentWin.__gvCatEsq = __JSON_CAT_ESQ__;
             parentWin.__gvMetaAmb = __JSON_AMB__;
             parentWin.__gvMetaEle = __JSON_ELE__;
+            parentWin.__gvMetaMov = __JSON_MOV__;
+            parentWin.__gvCatMov = __JSON_CAT_MOV__;
             parentWin.__gvListaAmbs = __JSON_LISTA_AMBS__;
             parentWin.__gvSetStatus = setStatus;
 
@@ -2952,6 +3307,191 @@ with aba_3d:
                 modal.style.display = 'block';
             }
 
+            parentWin.__gvSyncMovAmbInput = function() {
+                const sel = parentDoc.getElementById('gv-mov-amb-sel');
+                const inp = parentDoc.getElementById('gv-mov-amb-rename');
+                if (sel && inp) inp.value = sel.value;
+            };
+
+            parentWin.__gvRotMov = function(delta) {
+                const inp = parentDoc.getElementById('gv-mov-rot');
+                if (!inp) return;
+                let v = parseFloat(String(inp.value || '0').replace(',', '.'));
+                if (isNaN(v)) v = 0;
+                v = ((v + delta) % 360 + 360) % 360;
+                inp.value = v.toFixed(0);
+            };
+
+            parentWin.__gvSalvarMov = function(mid) {
+                const pf = function(id, defVal) {
+                    const el = parentDoc.getElementById(id);
+                    if (!el) return defVal;
+                    const v = parseFloat(String(el.value || '').replace(',', '.'));
+                    return isNaN(v) ? defVal : v;
+                };
+                enviarParaStreamlit({
+                    action: 'EDIT_MOV',
+                    id: mid,
+                    nome: parentDoc.getElementById('gv-mov-nome').value,
+                    categoria: parentDoc.getElementById('gv-mov-cat').value,
+                    tipo_frente: parentDoc.getElementById('gv-mov-frente').value,
+                    portas_abertas: parentDoc.getElementById('gv-mov-abertas').checked,
+                    material_caixa: parentDoc.getElementById('gv-mov-matc').value,
+                    material_tampo: parentDoc.getElementById('gv-mov-matt').value,
+                    ambiente_sel: parentDoc.getElementById('gv-mov-amb-sel').value,
+                    novo_nome_amb: parentDoc.getElementById('gv-mov-amb-rename').value,
+                    largura: pf('gv-mov-larg', 1.20),
+                    profundidade: pf('gv-mov-prof', 0.60),
+                    altura: pf('gv-mov-alt', 0.90),
+                    z_base: pf('gv-mov-zbase', 0.00),
+                    cx: pf('gv-mov-cx', 2.0),
+                    cy: pf('gv-mov-cy', 2.0),
+                    rotacao_graus: pf('gv-mov-rot', 0.0),
+                    qtd_modulos: Math.max(1, Math.round(pf('gv-mov-mod', 2))),
+                    qtd_prateleiras: Math.max(0, Math.round(pf('gv-mov-prat', 1))),
+                    qtd_gavetas: Math.max(0, Math.round(pf('gv-mov-gav', 0))),
+                    tem_cabideiro: parentDoc.getElementById('gv-mov-cabid').checked,
+                    tem_maleiro: parentDoc.getElementById('gv-mov-maleiro').checked,
+                    ativo: parentDoc.getElementById('gv-mov-ativo').checked
+                });
+                parentWin.__gvFecharModal();
+            };
+
+            function abrirModalMov(mid) {
+                const info = parentWin.__gvMetaMov && parentWin.__gvMetaMov[mid];
+                if (!info) return;
+                const modal = garantirModal();
+                const cat = parentWin.__gvCatMov || {};
+                const ambs = parentWin.__gvListaAmbs || [];
+                const montarOpts = function(lista, atual) {
+                    const itens = (lista || []).slice();
+                    if (atual && !itens.includes(atual)) itens.unshift(atual);
+                    return itens.map(function(it) {
+                        return '<option value="' + escHtml(it) + '"' + (it === atual ? ' selected' : '') + '>' + escHtml(it) + '</option>';
+                    }).join('');
+                };
+                let optsAmb = '<option value="">(Sem ambiente)</option>' + montarOpts(ambs, info.ambiente);
+
+                modal.innerHTML = `
+                    <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:12px;">
+                        <span style="font-size:16px; font-weight:bold; color:#34d399;">🪑 Editar ${escHtml(info.id)} — ${escHtml(info.nome)}</span>
+                        <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
+                    </div>
+
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+                        <div>
+                            <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:3px;">Nome do Móvel:</label>
+                            <input id="gv-mov-nome" type="text" value="${escHtml(info.nome)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #34d399; border-radius:6px; padding:6px 8px;" />
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:3px;">Categoria:</label>
+                            <select id="gv-mov-cat" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
+                                ${montarOpts(cat.categorias, info.categoria)}
+                            </select>
+                        </div>
+                    </div>
+
+                    <div style="background:#1e293b; padding:9px 11px; border-radius:8px; margin-bottom:10px;">
+                        <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
+                            <div>
+                                <label style="display:block; font-size:11px; color:#38bdf8; margin-bottom:3px;">Tipo de Frente:</label>
+                                <select id="gv-mov-frente" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
+                                    ${montarOpts(cat.frentes, info.tipo_frente)}
+                                </select>
+                            </div>
+                            <div>
+                                <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Material Caixa:</label>
+                                <select id="gv-mov-matc" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
+                                    ${montarOpts(cat.mat_caixa, info.material_caixa)}
+                                </select>
+                            </div>
+                        </div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Tampo / Bancada:</label>
+                        <select id="gv-mov-matt" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
+                            ${montarOpts(cat.mat_tampo, info.material_tampo)}
+                        </select>
+                    </div>
+
+                    <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:6px; margin-bottom:10px;">
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Larg (m):</label>
+                            <input id="gv-mov-larg" type="number" step="0.05" value="${Number(info.largura).toFixed(2)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #34d399; border-radius:5px; padding:6px; text-align:center; font-weight:bold;" />
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Prof (m):</label>
+                            <input id="gv-mov-prof" type="number" step="0.05" value="${Number(info.profundidade).toFixed(2)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:6px; text-align:center;" />
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Alt (m):</label>
+                            <input id="gv-mov-alt" type="number" step="0.05" value="${Number(info.altura).toFixed(2)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #34d399; border-radius:5px; padding:6px; text-align:center; font-weight:bold;" />
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Base Z:</label>
+                            <input id="gv-mov-zbase" type="number" step="0.05" value="${Number(info.z_base).toFixed(2)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:6px; text-align:center;" />
+                        </div>
+                    </div>
+
+                    <div style="display:grid; grid-template-columns:1fr 1fr 1.2fr; gap:6px; margin-bottom:10px;">
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Posição X (m):</label>
+                            <input id="gv-mov-cx" type="number" step="0.05" value="${Number(info.cx).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:6px; text-align:center;" />
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Posição Y (m):</label>
+                            <input id="gv-mov-cy" type="number" step="0.05" value="${Number(info.cy).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:6px; text-align:center;" />
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Rotação (°):</label>
+                            <div style="display:flex; gap:4px;">
+                                <input id="gv-mov-rot" type="number" step="90" value="${Number(info.rotacao_graus).toFixed(0)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:6px; text-align:center;" />
+                                <button onclick="window.__gvRotMov(90)" style="background:#334155; color:#fff; border:none; border-radius:5px; padding:0 8px; cursor:pointer; font-weight:bold;">+90°</button>
+                            </div>
+                        </div>
+                    </div>
+
+                    <div style="background:#1e293b; padding:8px 11px; border-radius:8px; margin-bottom:10px;">
+                        <div style="font-size:11px; color:#fde047; margin-bottom:6px; font-weight:bold;">Modulação Interna (camada tracejada):</div>
+                        <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; margin-bottom:6px;">
+                            <div>
+                                <label style="display:block; font-size:11px; color:#cbd5e1;">Módulos:</label>
+                                <input id="gv-mov-mod" type="number" min="1" max="10" step="1" value="${Number(info.qtd_modulos)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                            </div>
+                            <div>
+                                <label style="display:block; font-size:11px; color:#cbd5e1;">Prateleiras:</label>
+                                <input id="gv-mov-prat" type="number" min="0" max="12" step="1" value="${Number(info.qtd_prateleiras)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                            </div>
+                            <div>
+                                <label style="display:block; font-size:11px; color:#cbd5e1;">Gavetas:</label>
+                                <input id="gv-mov-gav" type="number" min="0" max="12" step="1" value="${Number(info.qtd_gavetas)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                            </div>
+                        </div>
+                        <div style="display:flex; gap:12px; font-size:12px; color:#cbd5e1;">
+                            <label style="cursor:pointer;"><input id="gv-mov-cabid" type="checkbox" ${info.tem_cabideiro ? 'checked' : ''} /> Cabideiro</label>
+                            <label style="cursor:pointer;"><input id="gv-mov-maleiro" type="checkbox" ${info.tem_maleiro ? 'checked' : ''} /> Maleiro</label>
+                            <label style="cursor:pointer;"><input id="gv-mov-abertas" type="checkbox" ${info.portas_abertas ? 'checked' : ''} /> Portas Abertas</label>
+                        </div>
+                    </div>
+
+                    <div style="background:#1e293b; padding:8px 11px; border-radius:8px; margin-bottom:10px;">
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Ambiente Associado:</label>
+                        <select id="gv-mov-amb-sel" onchange="window.__gvSyncMovAmbInput()" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:5px; margin-bottom:6px;">
+                            ${optsAmb}
+                        </select>
+                        <input id="gv-mov-amb-rename" type="text" value="${escHtml(info.ambiente)}" placeholder="Renomear ambiente (opcional)..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:6px 8px; font-size:12px;" />
+                    </div>
+
+                    <div style="margin-bottom:12px; font-size:12px; color:#cbd5e1;">
+                        <label style="cursor:pointer;"><input id="gv-mov-ativo" type="checkbox" ${info.ativo ? 'checked' : ''} /> Móvel ativo no 3D, vistas e marcenaria (desmarque para ocultar)</label>
+                    </div>
+
+                    <div style="display:flex; gap:8px;">
+                        <button onclick="window.__gvSalvarMov('${escHtml(info.id)}')" style="flex:2; background:#059669; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar e Atualizar 3D</button>
+                        <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
+                    </div>
+                `;
+                modal.style.display = 'block';
+            }
+
             parentWin.__gvAbrirPorCodigo = function(cod) {
                 if (!cod) return;
                 try {
@@ -2959,6 +3499,7 @@ with aba_3d:
                     if (s.startsWith('ESQ:')) abrirModalEsq(s.slice(4));
                     else if (s.startsWith('AMB:')) abrirModalAmb(s.slice(4));
                     else if (s.startsWith('ELE:')) abrirModalEle(s.slice(4));
+                    else if (s.startsWith('MOV:')) abrirModalMov(s.slice(4));
                 } catch (err) {
                     console.error('[GV3D AbrirModal Error]', err);
                     if (typeof parentWin.__gvSetStatus === 'function') {
@@ -2988,6 +3529,10 @@ with aba_3d:
                 return null;
             }
 
+            if (cd.startsWith('ESQ:') || cd.startsWith('AMB:') || cd.startsWith('ELE:') || cd.startsWith('MOV:')) {
+                        return cd;
+                    }
+            
             if (!parentWin.__gvEscListener) {
                 parentWin.__gvEscListener = true;
                 parentWin.addEventListener('keydown', function(e) {
@@ -3163,6 +3708,8 @@ with aba_3d:
         .replace("__JSON_CAT_ESQ__", json.dumps(cat_esq_3d, ensure_ascii=False).replace("</", "<\\/"))
         .replace("__JSON_AMB__", json.dumps(meta_amb_3d, ensure_ascii=False).replace("</", "<\\/"))
         .replace("__JSON_ELE__", json.dumps(meta_ele_3d, ensure_ascii=False).replace("</", "<\\/"))
+        .replace("__JSON_MOV__", json.dumps(meta_mov_3d, ensure_ascii=False).replace("</", "<\\/"))
+        .replace("__JSON_CAT_MOV__", json.dumps(cat_mov_3d, ensure_ascii=False).replace("</", "<\\/"))
         .replace("__JSON_LISTA_AMBS__", json.dumps(lista_nomes_amb, ensure_ascii=False).replace("</", "<\\/"))
     )
     components.html(html_modal_3d, height=34)
