@@ -1865,8 +1865,10 @@ with aba_param:
                         "Função / Módulos",
                         options=OPCOES_FUNCAO_ELE_4X4,
                     ),
-                 },
-        )
+                    "altura_m": st.column_config.NumberColumn("Altura do Piso (m)", min_value=0.05, max_value=4.00, step=0.05, format="%.2f"),
+                },
+            )
+
 
             for i, row in ed_el.iterrows():
                 dados["eletrica"][i]["ativa"] = bool(row["ativa"])
