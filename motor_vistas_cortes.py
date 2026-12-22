@@ -34,6 +34,10 @@ LAYERS_PADRAO_SAIDA = {
     "hachura_concreto": ("EST_HACHURA_CONCRETO", 252),
     "hachura_gesso": ("ARQ_HACHURA_GESSO", 254),
     "cotas": ("ARQ_COTAS_VERTICAIS", 1),
+    "moveis": ("ARQ_MOVEIS_VISTA", 3),
+    "moveis_internos": ("ARQ_MOVEIS_INTERNOS", 30),
+    "bancadas": ("ARQ_BANCADAS_VISTA", 8),
+    "objetos": ("ARQ_OBJETOS_VISTA", 9),
 }
 
 CORES_PLOTLY_CAMADA = {
@@ -54,6 +58,10 @@ CORES_PLOTLY_CAMADA = {
     "hachura_concreto": "#b0bec5",
     "hachura_gesso": "#e1bee7",
     "cotas": "#ff5252",
+    "moveis": "#80cbc4",
+    "moveis_internos": "#ffb74d",
+    "bancadas": "#b0bec5",
+    "objetos": "#a5d6a7",
 }
 
 OPCOES_DXF_PADRAO = {
@@ -68,8 +76,111 @@ OPCOES_DXF_PADRAO = {
     "cotar_eletrica": True,
     "ocultar_linhas_ocultas": True,
     "modo_cota_dxf": "Cota Nativa AutoCAD (DIMENSION)",
+    "layers_ocultas_tracejadas": [],
 }
 
+OPCOES_LAYERS_OCULTAS_TRACEJADAS = {
+    "paredes_vista": "Paredes atrás",
+    "esquadrias_vista": "Portas / Janelas / Vidros atrás",
+    "pilares": "Pilares atrás",
+    "vigas": "Vigas atrás",
+    "eletrica": "Caixas Elétricas atrás",
+    "gesso": "Forros de Gesso atrás",
+    "telhado": "Telhados atrás",
+    "moveis": "Móveis / Bancadas atrás",
+    "moveis_internos": "Modulação Interna de Móveis (portas fechadas)",
+    "objetos": "Objetos atrás",
+}
+
+
+def _emitir_poligono_com_oclusao(
+    geom,
+    occ_ativo,
+    camada_vis: str,
+    chave_oculta: str,
+    camadas_tracejadas: set[str],
+    segmentos: list[dict],
+    ocultar_ocultas: bool = True,
+):
+    """Emite a parte visível (linha sólida) e, se a layer estiver marcada, a parte oculta (tracejada)."""
+    if geom is None or geom.is_empty:
+        return geom
+    if not ocultar_ocultas or occ_ativo is None or occ_ativo.is_empty:
+        segmentos.extend(_poligonos_para_segmentos(geom, camada_vis))
+        return geom
+
+    vis = geom.difference(occ_ativo)
+    if not vis.is_empty:
+        segmentos.extend(_poligonos_para_segmentos(vis, camada_vis))
+
+    if chave_oculta in camadas_tracejadas:
+        hid = geom.intersection(occ_ativo)
+        if not hid.is_empty:
+            for seg in _poligonos_para_segmentos(hid, camada_vis):
+                seg["tracejado"] = True
+                segmentos.append(seg)
+    return vis
+
+
+def _emitir_segmentos_com_oclusao(
+    segs_list: list[dict],
+    occ_ativo,
+    chave_oculta: str,
+    camadas_tracejadas: set[str],
+    segmentos: list[dict],
+    ocultar_ocultas: bool = True,
+    forcar_tracejado: bool = False,
+):
+    """Recorta segmentos contra o oclusor: sólido no visível e tracejado apenas nas layers escolhidas."""
+    if not ocultar_ocultas or occ_ativo is None or occ_ativo.is_empty:
+        for seg in segs_list:
+            item_s = dict(seg)
+            if forcar_tracejado:
+                item_s["tracejado"] = True
+            segmentos.append(item_s)
+        return
+
+    try:
+        occ_clip = occ_ativo.buffer(0.004)
+    except Exception:
+        occ_clip = occ_ativo
+
+    mostrar_oculto = chave_oculta in camadas_tracejadas
+    for seg in segs_list:
+        pts = seg.get("pts", [])
+        if len(pts) < 2:
+            continue
+        cam = seg["camada"]
+        try:
+            ls_orig = LineString(pts)
+            vis = ls_orig.difference(occ_clip)
+            for ls in _extrair_linhas_sh(vis):
+                if ls.length >= 0.015:
+                    item_s = {"camada": cam, "pts": list(ls.coords)}
+                    if forcar_tracejado or seg.get("tracejado"):
+                        item_s["tracejado"] = True
+                    segmentos.append(item_s)
+            if mostrar_oculto:
+                hid = ls_orig.intersection(occ_clip)
+                for ls in _extrair_linhas_sh(hid):
+                    if ls.length >= 0.015:
+                        segmentos.append({"camada": cam, "pts": list(ls.coords), "tracejado": True})
+        except Exception:
+            segmentos.append(dict(seg))
+
+
+def _label_colide(
+    u_novo: float,
+    z_novo: float,
+    texto_novo: str,
+    labels_usados: list[tuple[float, float, float]],
+    h_txt: float = 0.09,
+) -> bool:
+    meia_w = max(0.35, 0.5 * len(texto_novo) * h_txt * 0.62)
+    for uc, zc, mw_ex in labels_usados:
+        if abs(z_novo - zc) < (h_txt * 1.55) and abs(u_novo - uc) < (meia_w + mw_ex):
+            return True
+    return False 
 
 def _retangulo_linhas(u0, z0, u1, z1, camada: str, fechado=True) -> list[dict]:
     pts = [(u0, z0), (u1, z0), (u1, z1), (u0, z1)]
@@ -983,6 +1094,7 @@ def gerar_vista_ou_corte(
     incluir_cotas = bool(opc.get("incluir_cotas", True))
     cotar_eletrica = bool(opc.get("cotar_eletrica", True))
     ocultar_ocultas = bool(opc.get("ocultar_linhas_ocultas", True))
+    camadas_tracejadas = set(opc.get("layers_ocultas_tracejadas") or [])
 
     x1, y1, x2, y2 = plano["x1"], plano["y1"], plano["x2"], plano["y2"]
     dx, dy = x2 - x1, y2 - y1
@@ -1009,6 +1121,7 @@ def gerar_vista_ou_corte(
     profundidade = float(plano.get("profundidade", 6.0))
     eh_vista_interna = plano.get("tipo") == "vista_ambiente"
     eh_fachada = plano.get("tipo") == "fachada"
+    eh_corte = plano.get("tipo") == "corte"
     amb_alvo = plano.get("ambiente_alvo")
 
     def proj(px, py):
@@ -1022,11 +1135,14 @@ def gerar_vista_ou_corte(
     z_topo_laje = z_laje_sup + esp_laje_sup
     amb_por_nome = {a["nome"]: a for a in dados.get("ambientes", [])}
     superficies_tel = preparar_superficies_telhados(dados, cfg_global, z_topo_laje=z_topo_laje)
-    
+
     segmentos = []
     hachuras = []
     cotas_verticais = []
     textos = []
+    labels_amb_usados = []
+    itens_vista = []
+    trechos_ambientes = []
 
     def add_hachura(u0, z0, u1, z1, mat: str):
         if incluir_hachuras:
@@ -1046,8 +1162,9 @@ def gerar_vista_ou_corte(
                 }
             )
 
-    # 1. Forro de gesso (1,5 cm) opcional por ambiente
-    trechos_ambientes = []
+    # 1. Forro de gesso (1,5 cm) e rótulos de ambientes:
+    #    - Se cortado pelo plano v=0 -> desenha em corte (gesso_corte + hachura + rótulo).
+    #    - Se estiver atrás (min(vs) > 0.05) -> envia para itens_vista (respeita oclusão!).
     for amb in dados.get("ambientes", []):
         if eh_vista_interna and amb_alvo and amb["nome"] != amb_alvo:
             continue
@@ -1056,49 +1173,51 @@ def gerar_vista_ou_corte(
         bx0, by0, bx1, by1 = amb["bounds"]
         uvs = [proj(px, py) for px, py in [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1)]]
         us, vs = [p[0] for p in uvs], [p[1] for p in uvs]
-        if max(vs) < -0.1 or min(vs) > profundidade:
+        if max(vs) < -0.05 or min(vs) > profundidade:
             continue
         ua, ub = max(0.0, min(us)), min(L_plano, max(us))
         if ub - ua < 0.1:
             continue
+
         z_p = float(amb["nivel_piso"])
         tem_gesso = bool(amb.get("tem_gesso", True))
-        if abs(z_p - z_piso_base) > 0.002:
-            segmentos.append({"camada": "lajes_corte", "pts": [(ua, z_p), (ub, z_p)]})
+        z_g0 = z_p + float(amb["altura_gesso"]) if tem_gesso else z_laje_sup
+        esp_g = float(amb["espessura_gesso"]) if tem_gesso else 0.0
+        z_g1 = z_g0 + esp_g
+        esta_cortado = (min(vs) <= 0.05 and max(vs) >= -0.05) or (eh_vista_interna and amb["nome"] == amb_alvo)
 
-        if tem_gesso:
-            z_g0 = z_p + float(amb["altura_gesso"])
-            esp_g = float(amb["espessura_gesso"])
-            z_g1 = z_g0 + esp_g
-            segmentos.extend(_retangulo_linhas(ua, z_g0, ub, z_g1, "gesso_corte"))
-            add_hachura(ua, z_g0, ub, z_g1, "gesso")
-            trechos_ambientes.append((ua, ub, z_p, z_g0, z_g1, True, amb["nome"]))
-            textos.append(
-                {
-                    "camada": "textos",
-                    "u": 0.5 * (ua + ub),
-                    "z": z_g0 - 0.14,
-                    "texto": f"{amb['nome']} (PD={amb['altura_gesso']:.2f}m)",
-                    "h": 0.09,
-                }
-            )
+        if esta_cortado:
+            if abs(z_p - z_piso_base) > 0.002:
+                segmentos.append({"camada": "lajes_corte", "pts": [(ua, z_p), (ub, z_p)]})
+            if tem_gesso:
+                segmentos.extend(_retangulo_linhas(ua, z_g0, ub, z_g1, "gesso_corte"))
+                add_hachura(ua, z_g0, ub, z_g1, "gesso")
+                rot_amb = f"{amb['nome']} (PD={amb['altura_gesso']:.2f}m)"
+            else:
+                pd_laje = max(0.10, z_laje_sup - z_p)
+                rot_amb = f"{amb['nome']} (PD={pd_laje:.2f}m - sem gesso)"
+            trechos_ambientes.append((ua, ub, z_p, z_g0, z_g1, tem_gesso, amb["nome"]))
+            u_lbl_a, z_lbl_a = 0.5 * (ua + ub), z_g0 - 0.14
+            textos.append({"camada": "textos", "u": u_lbl_a, "z": z_lbl_a, "texto": rot_amb, "h": 0.09})
+            labels_amb_usados.append((u_lbl_a, z_lbl_a, max(0.35, 0.5 * len(rot_amb) * 0.09 * 0.62)))
         else:
-            pd_laje = max(0.10, z_laje_sup - z_p)
-            trechos_ambientes.append((ua, ub, z_p, z_laje_sup, z_laje_sup, False, amb["nome"]))
-            textos.append(
+            itens_vista.append(
                 {
-                    "camada": "textos",
-                    "u": 0.5 * (ua + ub),
-                    "z": z_laje_sup - 0.14,
-                    "texto": f"{amb['nome']} (PD={pd_laje:.2f}m - sem gesso)",
-                    "h": 0.09,
+                    "kind": "forro_vista",
+                    "v": max(0.06, min(vs)),
+                    "poly": box(ua, z_g0, ub, max(z_g0 + 0.015, z_g1)),
+                    "amb": amb,
+                    "ua": ua,
+                    "ub": ub,
+                    "z_p": z_p,
+                    "z_g0": z_g0,
+                    "z_g1": z_g1,
+                    "tem_gesso": tem_gesso,
                 }
             )
 
-    # 2. Esquadrias em corte (v = 0) e em vista (0.02 < v <= profundidade)
+    # 2. Esquadrias em corte (v = 0) e em vista (0.005 <= v <= profundidade)
     esquadrias_cortadas = []
-    itens_vista = []
-
     for esq in dados.get("esquadrias", []):
         p1, p2 = esq["p1_vao"], esq["p2_vao"]
         u1, v1 = proj(p1[0], p1[1])
@@ -1146,20 +1265,20 @@ def gerar_vista_ou_corte(
 
         z_te1 = min(z_laje_sup, z_teto_e1) if z_teto_e1 is not None else z_laje_sup
         z_te2 = min(z_laje_sup, z_teto_e2) if z_teto_e2 is not None else z_laje_sup
-        rec_e = _recortar_segmento_profundidade_com_z(u1, v1, z_te1, u2, v2, z_te2, 0.02, profundidade)
+        rec_e = _recortar_segmento_profundidade_com_z(u1, v1, z_te1, u2, v2, z_te2, 0.005, profundidade)
         if rec_e is not None and z_sup > z_inf + 0.02:
             ru1, rv1, rz1, ru2, rv2, rz2 = rec_e
-            if abs(ru2 - ru1) > 0.15:
+            if abs(ru2 - ru1) > 0.10:
                 if ru1 <= ru2:
                     ua_r, za_r, ub_r, zb_r = ru1, rz1, ru2, rz2
                 else:
                     ua_r, za_r, ub_r, zb_r = ru2, rz2, ru1, rz1
                 e_min, e_max = max(0.0, ua_r), min(L_plano, ub_r)
-                if e_max - e_min >= 0.10:
+                if e_max - e_min >= 0.08:
                     du_r = max(1e-6, ub_r - ua_r)
                     z_top_a = za_r + (zb_r - za_r) * ((e_min - ua_r) / du_r)
                     z_top_b = za_r + (zb_r - za_r) * ((e_max - ua_r) / du_r)
-                    v_front = max(0.02, 0.5 * (rv1 + rv2) - esp_w / 2.0)
+                    v_front = max(0.005, 0.5 * (rv1 + rv2) - esp_w / 2.0)
                     z_bot_col = min(z_piso_base, z_ref)
                     poly_col_e = Polygon(
                         [(e_min, z_bot_col), (e_max, z_bot_col), (e_max, max(z_bot_col + 0.01, z_top_b)), (e_min, max(z_bot_col + 0.01, z_top_a))]
@@ -1196,10 +1315,10 @@ def gerar_vista_ou_corte(
         for sa, sb, zb_w, zta_w, ztb_w in trechos_w:
             su1, sv1 = proj(sa[0], sa[1])
             su2, sv2 = proj(sb[0], sb[1])
-            rec_w = _recortar_segmento_profundidade_com_z(su1, sv1, zta_w, su2, sv2, ztb_w, 0.02, profundidade)
+            rec_w = _recortar_segmento_profundidade_com_z(su1, sv1, zta_w, su2, sv2, ztb_w, 0.005, profundidade)
             if rec_w is not None:
                 ru1, rv1, rz1, ru2, rv2, rz2 = rec_w
-                if abs(ru2 - ru1) > 0.04:
+                if abs(ru2 - ru1) > 0.03:
                     if ru1 <= ru2:
                         ua_r, za_r, ub_r, zb_r = ru1, rz1, ru2, rz2
                     else:
@@ -1286,7 +1405,7 @@ def gerar_vista_ou_corte(
                 segmentos.extend(segs_p)
                 if incluir_hachuras and h_p:
                     hachuras.append(h_p)
-            elif vp > 0.02:
+            elif vp > 0.005:
                 pa, pb = max(0.0, up - larg_p / 2.0), min(L_plano, up + larg_p / 2.0)
                 if pb > pa + 0.02:
                     poly_p = Polygon(
@@ -1296,7 +1415,7 @@ def gerar_vista_ou_corte(
                         itens_vista.append(
                             {
                                 "kind": "pilar",
-                                "v": max(0.02, vp - prof_p / 2.0),
+                                "v": max(0.005, vp - prof_p / 2.0),
                                 "poly": poly_p,
                             }
                         )
@@ -1318,21 +1437,22 @@ def gerar_vista_ou_corte(
                     segmentos.extend(_retangulo_linhas(uc - hw_v, z0_v, uc + hw_v, z1_v, "vigas_corte"))
                     add_hachura(uc - hw_v, z0_v, uc + hw_v, z1_v, "concreto")
         elif not eh_fachada:
-            rec_v = _recortar_segmento_profundidade(u1, v1, u2, v2, 0.02, profundidade)
+            rec_v = _recortar_segmento_profundidade(u1, v1, u2, v2, 0.005, profundidade)
             if rec_v is not None:
                 ru1, rv1, ru2, rv2 = rec_v
-                if abs(ru2 - ru1) > 0.15:
+                if abs(ru2 - ru1) > 0.10:
                     ua, ub = max(0.0, min(ru1, ru2)), min(L_plano, max(ru1, ru2))
-                    if ub > ua + 0.05:
+                    if ub > ua + 0.04:
                         itens_vista.append(
                             {
                                 "kind": "viga",
-                                "v": max(0.02, 0.5 * (rv1 + rv2) - vg["largura"] / 2.0),
+                                "v": max(0.005, 0.5 * (rv1 + rv2) - vg["largura"] / 2.0),
                                 "poly": box(ua, z0_v, ub, z1_v),
                             }
                         )
 
     # 6. Pontos elétricos (caixas 4x2 / 4x4)
+    #    Offset curto (-0.02m): mantém caixas da face FRONTAL visíveis e esconde as da face TRASEIRA.
     for el in dados.get("eletrica", []):
         if eh_fachada:
             continue
@@ -1343,22 +1463,102 @@ def gerar_vista_ou_corte(
             amb = amb_por_nome.get(el.get("ambiente", ""), {})
             z_ref = float(amb.get("nivel_piso", z_piso_base))
             zc = z_ref + float(el.get("altura_m", 0.30))
+            larg_el = 0.12 if el.get("caixa") == "4x4" else 0.075
+            alt_el = 0.12
             itens_vista.append(
                 {
                     "kind": "eletrica",
-                    "v": max(0.02, ve - 0.10),
+                    "v": max(0.002, ve - 0.02),
                     "ue": ue,
                     "zc": zc,
                     "z_ref": z_ref,
                     "el": el,
+                    "poly_el": box(ue - larg_el / 2.0, zc - alt_el / 2.0, ue + larg_el / 2.0, zc + alt_el / 2.0),
                 }
             )
 
-    # 7. MOTOR DE REMOÇÃO DE LINHAS OCULTAS (OCLUSÃO POR PLANOS DE PROFUNDIDADE)
+    # 6b. Móveis, bancadas e objetos (já preparado para o futuro motor paramétrico de móveis!)
+    for obj in list(dados.get("moveis", [])) + list(dados.get("objetos_vista", [])):
+        if eh_fachada and not bool(obj.get("visivel_fachada", False)):
+            continue
+        if eh_vista_interna and amb_alvo and obj.get("ambiente") and obj["ambiente"] != amb_alvo:
+            continue
+        pts_o = obj.get("poligono")
+        if pts_o and len(pts_o) >= 3:
+            uvs_o = [proj(p[0], p[1]) for p in pts_o]
+        else:
+            ox1, oy1 = float(obj.get("x1", 0.0)), float(obj.get("y1", 0.0))
+            ox2, oy2 = float(obj.get("x2", 0.0)), float(obj.get("y2", 0.0))
+            uvs_o = [proj(ox1, oy1), proj(ox2, oy1), proj(ox2, oy2), proj(ox1, oy2)]
+        us_o = [p[0] for p in uvs_o]
+        vs_o = [p[1] for p in uvs_o]
+        if max(vs_o) < 0.005 or min(vs_o) > profundidade:
+            continue
+        ua_o, ub_o = max(0.0, min(us_o)), min(L_plano, max(us_o))
+        z0_o, z1_o = float(obj.get("z0", z_piso_base)), float(obj.get("z1", z_piso_base + 0.90))
+        if (ub_o - ua_o) < 0.01 or (z1_o - z0_o) < 0.01:
+            continue
+        cam_o = str(obj.get("camada", "moveis"))
+        chave_oc = cam_o if cam_o in OPCOES_LAYERS_OCULTAS_TRACEJADAS else "objetos"
+        itens_vista.append(
+            {
+                "kind": "objeto",
+                "v": max(0.005, min(vs_o)),
+                "poly": box(ua_o, z0_o, ub_o, z1_o),
+                "camada": cam_o,
+                "chave_oculta": chave_oc,
+                "opaco": bool(obj.get("opaco", chave_oc != "moveis_internos")),
+                "obj": obj,
+            }
+        )
+
+    # 6c. Telhados (em cortes e fachadas):
+    #     - Cortados em v=0 desenham direto.
+    #     - Atrás (min(vs) > 0.05) entram na fila de oclusão para serem escondidos por paredes mais altas.
+    z_cumeeira_max = z_topo_laje
+    z_base_tel_min = z_topo_laje
+    telhados_em_corte_segs = []
+    if not eh_vista_interna:
+        telhados_ativos = _coletar_telhados_ativos(dados, cfg_global, telhado_info)
+        for tel in telhados_ativos:
+            met_t = calcular_metricas_telhado(tel, z_topo_laje)
+            if met_t["num_aguas_norm"] == "Sem Telhado" or not met_t["analise"]["aguas"]:
+                continue
+            uvs_t = [proj(px, py) for px, py in list(met_t["analise"]["poly_ef"].exterior.coords)]
+            vs_t = [p[1] for p in uvs_t]
+            segs_t, z_bt, z_ct = _desenhar_telhado_em_vista_2d(
+                tel,
+                z_topo_laje=z_topo_laje,
+                proj_fn=proj,
+                tx=tx,
+                ty=ty,
+                nx=nx,
+                ny=ny,
+                L_plano=L_plano,
+                profundidade=profundidade,
+                modo_corte=eh_corte,
+            )
+            if not segs_t:
+                continue
+            z_cumeeira_max = max(z_cumeeira_max, z_ct)
+            z_base_tel_min = min(z_base_tel_min, z_bt)
+            v_min_t = min(vs_t)
+            if eh_corte and v_min_t <= 0.05 and max(vs_t) >= -0.05:
+                telhados_em_corte_segs.extend(segs_t)
+            else:
+                itens_vista.append(
+                    {
+                        "kind": "telhado_vista",
+                        "v": max(0.06, v_min_t),
+                        "segs": segs_t,
+                    }
+                )
+
+    # 7. MOTOR DE REMOÇÃO ORTOGONAL DE LINHAS OCULTAS (PROFUNDIDADE + TRACEJADO SELETIVO)
     itens_vista.sort(key=lambda it: it["v"])
 
     planos_prof = []
-    tol_plano_v = 0.08
+    tol_plano_v = 0.025  # 2,5 cm: separa com precisão até paredes finas de 10 cm
     for it in itens_vista:
         if not planos_prof or (it["v"] - planos_prof[-1][0]["v"]) > tol_plano_v:
             planos_prof.append([it])
@@ -1382,12 +1582,14 @@ def gerar_vista_ou_corte(
                     )
                 except Exception:
                     uniao_plano = unary_union(polys_par)
-                vis_par = uniao_plano.difference(occ_ativo) if occ_ativo is not None else uniao_plano
-                segmentos.extend(_poligonos_para_segmentos(vis_par, "paredes_vista"))
-                for p_vis in _extrair_poligonos_sh(vis_par):
-                    if p_vis.area >= 0.015:
-                        b0, _, b2, _ = p_vis.bounds
-                        u_vis_lista.extend([b0, b2])
+                vis_par = _emitir_poligono_com_oclusao(
+                    uniao_plano, occ_ativo, "paredes_vista", "paredes_vista", camadas_tracejadas, segmentos, True
+                )
+                if vis_par is not None:
+                    for p_vis in _extrair_poligonos_sh(vis_par):
+                        if p_vis.area >= 0.015:
+                            b0, _, b2, _ = p_vis.bounds
+                            u_vis_lista.extend([b0, b2])
             else:
                 for it in grupo:
                     if it["kind"] == "parede":
@@ -1398,67 +1600,143 @@ def gerar_vista_ou_corte(
         for it in grupo:
             if it["kind"] != "pilar":
                 continue
-            vis_p = it["poly"].difference(occ_ativo) if occ_ativo is not None else it["poly"]
-            segmentos.extend(_poligonos_para_segmentos(vis_p, "paredes_vista"))
+            _emitir_poligono_com_oclusao(
+                it["poly"], occ_ativo, "paredes_vista", "pilares", camadas_tracejadas, segmentos, ocultar_ocultas
+            )
 
         for it in grupo:
             if it["kind"] != "viga":
                 continue
-            vis_v = it["poly"].difference(occ_ativo) if occ_ativo is not None else it["poly"]
-            segmentos.extend(_poligonos_para_segmentos(vis_v, "vigas_corte"))
+            _emitir_poligono_com_oclusao(
+                it["poly"], occ_ativo, "vigas_corte", "vigas", camadas_tracejadas, segmentos, ocultar_ocultas
+            )
+
+        for it in grupo:
+            if it["kind"] != "objeto":
+                continue
+            cam_o = it["camada"] if it["camada"] in CORES_PLOTLY_CAMADA else "paredes_vista"
+            _emitir_poligono_com_oclusao(
+                it["poly"], occ_ativo, cam_o, it["chave_oculta"], camadas_tracejadas, segmentos, ocultar_ocultas
+            )
 
         for it in grupo:
             if it["kind"] != "esquadria":
                 continue
             e_min, e_max, z_ref, z_inf, z_sup, eh_porta, sol, alt, esq = it["data"]
             poly_ab = it["poly_ab"]
-            vis_ab = poly_ab.difference(occ_ativo) if occ_ativo is not None else poly_ab
+            vis_ab = poly_ab.difference(occ_ativo) if (ocultar_ocultas and occ_ativo is not None) else poly_ab
             frac_vis = vis_ab.area / max(poly_ab.area, 1e-6)
+            segs_esq = _desenhar_esquadria_vista_segs(e_min, e_max, z_ref, z_inf, z_sup, eh_porta, sol, esq=esq)
+
             if ocultar_ocultas and frac_vis < 0.15:
+                if "esquadrias_vista" in camadas_tracejadas:
+                    _emitir_segmentos_com_oclusao(
+                        segs_esq, occ_ativo, "esquadrias_vista", camadas_tracejadas, segmentos, True
+                    )
                 continue
 
-            segs_esq = _desenhar_esquadria_vista_segs(e_min, e_max, z_ref, z_inf, z_sup, eh_porta, sol, esq=esq)
-            segmentos.extend(_clip_segmentos_contra_oclusor(segs_esq, occ_ativo))
+            _emitir_segmentos_com_oclusao(
+                segs_esq, occ_ativo, "esquadrias_vista", camadas_tracejadas, segmentos, ocultar_ocultas
+            )
             u_vis_lista.extend([e_min, e_max])
 
             if (not ocultar_ocultas) or frac_vis >= 0.30:
                 u_lbl = 0.5 * (vis_ab.bounds[0] + vis_ab.bounds[2]) if not vis_ab.is_empty else 0.5 * (e_min + e_max)
-                textos.append(
-                    {
-                        "camada": "textos",
-                        "u": u_lbl,
-                        "z": z_sup + 0.06,
-                        "texto": f"{esq['id']} ({esq['largura']:.2f}x{alt:.2f})",
-                        "h": 0.065,
-                    }
-                )
-                esquadrias_em_vista.append((e_min, e_max, z_ref, z_inf, z_sup, eh_porta, esq))
+                z_lbl = z_sup + 0.06
+                if (not ocultar_ocultas) or occ_ativo is None or not occ_ativo.contains(Point(u_lbl, z_lbl)):
+                    textos.append(
+                        {
+                            "camada": "textos",
+                            "u": u_lbl,
+                            "z": z_lbl,
+                            "texto": f"{esq['id']} ({esq['largura']:.2f}x{alt:.2f})",
+                            "h": 0.065,
+                        }
+                    )
+                    esquadrias_em_vista.append((e_min, e_max, z_ref, z_inf, z_sup, eh_porta, esq))
+
+        for it in grupo:
+            if it["kind"] != "forro_vista":
+                continue
+            vis_f = _emitir_poligono_com_oclusao(
+                it["poly"], occ_ativo, "gesso_corte", "gesso", camadas_tracejadas, segmentos, ocultar_ocultas
+            )
+            if vis_f is not None and not vis_f.is_empty:
+                ps_f = list(_extrair_poligonos_sh(vis_f))
+                if ps_f:
+                    maior_f = max(ps_f, key=lambda p: p.bounds[2] - p.bounds[0])
+                    larg_vis = maior_f.bounds[2] - maior_f.bounds[0]
+                    if larg_vis >= 0.80:
+                        amb_f = it["amb"]
+                        u_lbl_f = 0.5 * (maior_f.bounds[0] + maior_f.bounds[2])
+                        z_lbl_f = it["z_g0"] - 0.14
+                        rot_f = (
+                            f"{amb_f['nome']} (PD={amb_f['altura_gesso']:.2f}m)"
+                            if it["tem_gesso"]
+                            else f"{amb_f['nome']} (PD={max(0.10, z_laje_sup - it['z_p']):.2f}m - sem gesso)"
+                        )
+                        if (not ocultar_ocultas) or occ_ativo is None or not occ_ativo.contains(Point(u_lbl_f, z_lbl_f)):
+                            if _label_colide(u_lbl_f, z_lbl_f, rot_f, labels_amb_usados):
+                                z_lbl_f -= 0.22
+                            if not _label_colide(u_lbl_f, z_lbl_f, rot_f, labels_amb_usados):
+                                textos.append({"camada": "textos", "u": u_lbl_f, "z": z_lbl_f, "texto": rot_f, "h": 0.085})
+                                labels_amb_usados.append((u_lbl_f, z_lbl_f, max(0.35, 0.5 * len(rot_f) * 0.085 * 0.62)))
+                                trechos_ambientes.append(
+                                    (maior_f.bounds[0], maior_f.bounds[2], it["z_p"], it["z_g0"], it["z_g1"], it["tem_gesso"], amb_f["nome"])
+                                )
+
+        for it in grupo:
+            if it["kind"] != "telhado_vista":
+                continue
+            _emitir_segmentos_com_oclusao(
+                it["segs"], occ_ativo, "telhado", camadas_tracejadas, segmentos, ocultar_ocultas
+            )
 
         for it in grupo:
             if it["kind"] != "eletrica":
                 continue
-            ue, zc, z_ref, el = it["ue"], it["zc"], it["z_ref"], it["el"]
-            if occ_ativo is not None and occ_ativo.contains(Point(ue, zc)):
-                continue
+            ue, zc, z_ref, el, p_el = it["ue"], it["zc"], it["z_ref"], it["el"], it["poly_el"]
+            vis_el = p_el.difference(occ_ativo) if (ocultar_ocultas and occ_ativo is not None) else p_el
+            frac_el = vis_el.area / max(p_el.area, 1e-6)
+            eh_vis_el = (not ocultar_ocultas) or (frac_el >= 0.50)
+
             segs_el, txts_el = _desenhar_caixa_eletrica_2d(
                 ue, zc, el.get("caixa", "4x2"), el.get("funcao", "Tomada Simples"), float(el.get("altura_m", 0.30))
             )
-            segmentos.extend(segs_el)
-            textos.extend(txts_el)
-            if cotar_eletrica and eh_vista_interna:
-                u_cota_el = ue + 0.14
-                if all(abs(u_cota_el - u_ex) > 0.22 for u_ex in pos_cotas_usadas):
-                    add_cota_v(u_cota_el, ue, z_ref, zc, "")
-                    pos_cotas_usadas.append(u_cota_el)
+            if eh_vis_el:
+                segmentos.extend(segs_el)
+                textos.extend(txts_el)
+                if cotar_eletrica and eh_vista_interna:
+                    u_cota_el = ue + 0.14
+                    if all(abs(u_cota_el - u_ex) > 0.22 for u_ex in pos_cotas_usadas):
+                        add_cota_v(u_cota_el, ue, z_ref, zc, "")
+                        pos_cotas_usadas.append(u_cota_el)
+            elif "eletrica" in camadas_tracejadas:
+                for seg_e in segs_el:
+                    seg_e["tracejado"] = True
+                    segmentos.append(seg_e)
 
         if ocultar_ocultas:
-            opacos_plano = [it["poly"] for it in grupo if it["kind"] in ("parede", "esquadria", "pilar", "viga")]
+            opacos_plano = [
+                it["poly"]
+                for it in grupo
+                if (
+                    it["kind"] in ("parede", "esquadria", "pilar", "viga")
+                    or (it["kind"] == "objeto" and it.get("opaco", True))
+                    or (it["kind"] == "forro_vista" and it.get("tem_gesso", True))
+                )
+                and it.get("poly") is not None
+                and not it["poly"].is_empty
+            ]
             if opacos_plano:
                 try:
                     bloco_op = unary_union(opacos_plano)
                     occluder = bloco_op if occluder is None else unary_union([occluder, bloco_op])
                 except Exception:
                     pass
+
+    if telhados_em_corte_segs:
+        segmentos.extend(telhados_em_corte_segs)
 
     # 8. Lajes inferior e superior
     if eh_fachada and u_vis_lista:
@@ -1474,30 +1752,7 @@ def gerar_vista_ou_corte(
     else:
         segmentos.append({"camada": "simbolos", "pts": [(u_edif_min - 0.50, z_piso_base), (u_edif_max + 0.50, z_piso_base)]})
 
-    # 9. Múltiplos Telhados circunscritos às suas polilinhas fechadas (em cortes e fachadas)
-    z_cumeeira_max = z_topo_laje
-    z_base_tel_min = z_topo_laje
-    if not eh_vista_interna:
-        telhados_ativos = _coletar_telhados_ativos(dados, cfg_global, telhado_info)
-        for tel in telhados_ativos:
-            segs_t, z_bt, z_ct = _desenhar_telhado_em_vista_2d(
-                tel,
-                z_topo_laje=z_topo_laje,
-                proj_fn=proj,
-                tx=tx,
-                ty=ty,
-                nx=nx,
-                ny=ny,
-                L_plano=L_plano,
-                profundidade=profundidade,
-                modo_corte=(plano.get("tipo") == "corte"),
-            )
-            if segs_t:
-                segmentos.extend(segs_t)
-                z_cumeeira_max = max(z_cumeeira_max, z_ct)
-                z_base_tel_min = min(z_base_tel_min, z_bt)
-
-    # 10. Cotas verticais automáticas
+    # 10. Cotas verticais automáticas (apenas para elementos e ambientes realmente visíveis)
     for e_min, e_max, z_ref, z_inf, z_sup, eh_porta, esq in sorted(esquadrias_em_vista, key=lambda x: x[0]):
         u_mid = 0.5 * (e_min + e_max)
         z_teto_ref = z_laje_sup
@@ -1955,23 +2210,39 @@ def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.F
             )
         )
 
-    por_camada = {}
+    por_camada_sol = {}
+    por_camada_dash = {}
     for seg in vista.get("segmentos", []):
         cam = seg["camada"]
-        por_camada.setdefault(cam, ([], []))
-        xs, ys = por_camada[cam]
+        alvo = por_camada_dash if seg.get("tracejado") else por_camada_sol
+        alvo.setdefault(cam, ([], []))
+        xs, ys = alvo[cam]
         for u, z in seg["pts"]:
             xs.append(u)
             ys.append(z)
         xs.append(None)
         ys.append(None)
 
-    for cam, (xs, ys) in por_camada.items():
+    for cam, (xs, ys) in por_camada_sol.items():
         cor = CORES_PLOTLY_CAMADA.get(cam, "#ffffff")
         if not fundo_escuro and cor == "#ffffff":
             cor = "#111111"
         esp = 2.6 if "corte" in cam else 1.5
         fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", line=dict(color=cor, width=esp), name=cam.upper()))
+
+    for cam, (xs, ys) in por_camada_dash.items():
+        cor = CORES_PLOTLY_CAMADA.get(cam, "#cbd5e1")
+        if not fundo_escuro and cor == "#ffffff":
+            cor = "#333333"
+        fig.add_trace(
+            go.Scatter(
+                x=xs,
+                y=ys,
+                mode="lines",
+                line=dict(color=cor, width=1.1, dash="dash"),
+                name=f"{cam.upper()} (OCULTO)",
+            )
+        )
 
     cotas_v = vista.get("cotas_verticais", [])
     if cotas_v:
@@ -2257,6 +2528,12 @@ def exportar_vistas_dxf(
 
     doc = ezdxf.new("R2010")
     _configurar_dimstyle_arquitetura(doc)
+    if "DASHED" not in doc.linetypes:
+        try:
+            doc.linetypes.add("DASHED", pattern=[0.20, 0.12, -0.08], description="Tracejado _ _ _")
+        except Exception:
+            pass
+    tem_dashed = "DASHED" in doc.linetypes
     msp = doc.modelspace()
 
     mapa_real = {}
@@ -2310,7 +2587,10 @@ def exportar_vistas_dxf(
             layer_dxf = mapa_real.get(seg["camada"], mapa_real["paredes_vista"])
             pts = [(ox + p[0], oy + p[1]) for p in seg["pts"]]
             if len(pts) >= 2:
-                msp.add_lwpolyline(pts, dxfattribs={"layer": layer_dxf})
+                attribs_seg = {"layer": layer_dxf}
+                if seg.get("tracejado") and tem_dashed:
+                    attribs_seg["linetype"] = "DASHED"
+                msp.add_lwpolyline(pts, dxfattribs=attribs_seg)
 
         if opc.get("incluir_cotas", True):
             layer_cota = mapa_real["cotas"]
