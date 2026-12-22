@@ -1039,10 +1039,10 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
                 z=[p["z"] for p in pts_ele],
                 mode="markers",
                 marker=dict(
-                    size=8,
+                    size=9,
                     color="#ff1744",
                     symbol="square",
-                    line=dict(color="#fde047", width=1.5),
+                    line=dict(color="#fde047", width=1.8),
                 ),
                 customdata=[f"ELE:{p['id']}" for p in pts_ele],
                 hovertext=[p["info"] for p in pts_ele],
