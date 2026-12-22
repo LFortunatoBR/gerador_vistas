@@ -7,6 +7,7 @@ import plotly.graph_objects as go
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
 import motor_esquadrias as mesq
+import motor_moveis as mmov
 from motor_dxf import (
     calcular_analise_telhado,
     consultar_cota_telhado_no_ponto,
@@ -1477,8 +1478,21 @@ def gerar_vista_ou_corte(
                 }
             )
 
-    # 6b. Móveis, bancadas e objetos (já preparado para o futuro motor paramétrico de móveis!)
-    for obj in list(dados.get("moveis", [])) + list(dados.get("objetos_vista", [])):
+    # 6b. Móveis paramétricos (motor_moveis.py) + objetos genéricos
+    if dados.get("moveis"):
+        itens_mov, segs_corte_mov = mmov.projetar_moveis_para_vista_2d(
+            dados.get("moveis", []),
+            proj_fn=proj,
+            L_plano=L_plano,
+            profundidade=profundidade,
+            eh_vista_interna=eh_vista_interna,
+            eh_fachada=eh_fachada,
+            amb_alvo=amb_alvo,
+        )
+        itens_vista.extend(itens_mov)
+        segmentos.extend(segs_corte_mov)
+
+    for obj in dados.get("objetos_vista", []):
         if eh_fachada and not bool(obj.get("visivel_fachada", False)):
             continue
         if eh_vista_interna and amb_alvo and obj.get("ambiente") and obj["ambiente"] != amb_alvo:
@@ -1498,7 +1512,7 @@ def gerar_vista_ou_corte(
         z0_o, z1_o = float(obj.get("z0", z_piso_base)), float(obj.get("z1", z_piso_base + 0.90))
         if (ub_o - ua_o) < 0.01 or (z1_o - z0_o) < 0.01:
             continue
-        cam_o = str(obj.get("camada", "moveis"))
+        cam_o = str(obj.get("camada", "objetos"))
         chave_oc = cam_o if cam_o in OPCOES_LAYERS_OCULTAS_TRACEJADAS else "objetos"
         itens_vista.append(
             {
@@ -1617,6 +1631,13 @@ def gerar_vista_ou_corte(
             cam_o = it["camada"] if it["camada"] in CORES_PLOTLY_CAMADA else "paredes_vista"
             _emitir_poligono_com_oclusao(
                 it["poly"], occ_ativo, cam_o, it["chave_oculta"], camadas_tracejadas, segmentos, ocultar_ocultas
+            )
+
+        for it in grupo:
+            if it["kind"] != "linha_movel":
+                continue
+            _emitir_segmentos_com_oclusao(
+                [it["seg"]], occ_ativo, it.get("chave_oculta", "moveis"), camadas_tracejadas, segmentos, ocultar_ocultas
             )
 
         for it in grupo:
@@ -1950,6 +1971,59 @@ def criar_figura_planta_2d_plotly(
             )
         )
 
+    movs_ativos = [
+        mmov.normalizar_movel_dict(dict(m), idx=i)
+        for i, m in enumerate(dados.get("moveis", []), start=1)
+        if m.get("ativo", True)
+    ]
+    if movs_ativos:
+        mx_p, my_p, fx_p, fy_p = [], [], [], []
+        lm_x, lm_y, lm_txt, lm_hov = [], [], [], []
+        for m in movs_ativos:
+            poly_m, (pf0, pf1) = mmov.poligono_planta_movel(m)
+            mx_p.extend([pt[0] for pt in poly_m] + [None])
+            my_p.extend([pt[1] for pt in poly_m] + [None])
+            fx_p.extend([pf0[0], pf1[0], None])
+            fy_p.extend([pf0[1], pf1[1], None])
+            lm_x.append(m["cx"])
+            lm_y.append(m["cy"])
+            lm_txt.append(m["id"])
+            lm_hov.append(f"{m['id']} - {m['nome']} ({m['largura']:.2f}x{m['profundidade']:.2f}x{m['altura']:.2f}m)")
+        fig.add_trace(
+            go.Scatter(
+                x=mx_p,
+                y=my_p,
+                mode="lines",
+                fill="toself",
+                fillcolor="rgba(16, 185, 129, 0.22)",
+                line=dict(color="#10b981", width=1.8),
+                name="Móveis / Marcenaria",
+                hoverinfo="skip",
+            )
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=fx_p,
+                y=fy_p,
+                mode="lines",
+                line=dict(color="#fde047", width=2.0),
+                showlegend=False,
+                hoverinfo="skip",
+            )
+        )
+        fig.add_trace(
+            go.Scatter(
+                x=lm_x,
+                y=lm_y,
+                mode="text",
+                text=lm_txt,
+                hovertext=lm_hov,
+                hoverinfo="text",
+                textfont=dict(color="#6ee7b7", size=9.5),
+                showlegend=False,
+            )
+        )
+    
     sx, sy, tx, ty, t_labels = [], [], [], [], []
     cnt = num_inicial
     for amb in dados.get("ambientes", []):
