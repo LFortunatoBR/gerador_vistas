@@ -1,11 +1,5 @@
 """
 Núcleo de Contrato de Dados, Multi-Pavimentos e Isolamento de Erros por Aba.
-
-Garante compatibilidade com projetos térreos já salvos no Neon DB ou .bim.json,
-ao mesmo tempo em que prepara o dicionário `dados` para:
-- Múltiplos pavimentos empilhados (Térreo, 2º Pavimento, Cobertura...)
-- Vazios de laje (escadas e pé-direito duplo)
-- Forros de gesso complexos, iluminação (LED/spots/plafons) e HVAC (ar-condicionado)
 """
 
 import copy
@@ -57,11 +51,6 @@ def _bloco_pavimento_vazio(
 
 
 def garantir_estrutura_projeto(dados: dict, cfg_global: dict) -> dict:
-    """
-    Garante que `dados` tenha todas as chaves futuras (gesso_complexo, iluminacao, hvac,
-    vazios_laje, moveis) e a lista `pavimentos` sincronizada com o pavimento ativo.
-    Projetos antigos (térreos) são promovidos automaticamente para `PAV_01` sem perda de dados.
-    """
     for ch in CHAVES_ELEMENTOS_PAVIMENTO:
         dados.setdefault(ch, [])
     dados.setdefault("bounds_gerais", [0.0, 0.0, 8.0, 6.0])
@@ -122,7 +111,6 @@ def obter_pavimento_ativo(dados: dict) -> dict:
 
 
 def sincronizar_pavimento_ativo(dados: dict, cfg_global: dict) -> None:
-    """Mantém o pavimento ativo em `dados['pavimentos']` espelhado com as listas de topo de `dados`."""
     pav = obter_pavimento_ativo(dados)
     if not pav:
         return
@@ -136,7 +124,6 @@ def sincronizar_pavimento_ativo(dados: dict, cfg_global: dict) -> None:
 
 
 def trocar_pavimento_ativo(dados: dict, cfg_global: dict, novo_pav_id: str) -> bool:
-    """Salva o estado do pavimento atual e carrega o pavimento escolhido no topo de `dados`."""
     garantir_estrutura_projeto(dados, cfg_global)
     if dados.get("pavimento_ativo_id") == novo_pav_id:
         return False
@@ -168,10 +155,6 @@ def adicionar_pavimento_superior(
     copiar_paredes_externas: bool = False,
     ativar_imediatamente: bool = True,
 ) -> dict:
-    """
-    Cria um novo pavimento empilhado exatamente acima da laje superior do pavimento mais alto.
-    Opcionalmente copia pilares (prumada estrutural) e/ou paredes como ponto de partida.
-    """
     garantir_estrutura_projeto(dados, cfg_global)
     sincronizar_pavimento_ativo(dados, cfg_global)
 
@@ -209,7 +192,6 @@ def adicionar_pavimento_superior(
 
 
 def remover_pavimento(dados: dict, cfg_global: dict, pav_id: str) -> tuple[bool, str]:
-    """Remove um pavimento mantendo sempre ao menos 1 pavimento no projeto."""
     garantir_estrutura_projeto(dados, cfg_global)
     pavs = dados["pavimentos"]
     if len(pavs) <= 1:
@@ -227,7 +209,6 @@ def remover_pavimento(dados: dict, cfg_global: dict, pav_id: str) -> tuple[bool,
 
 
 def recalcular_cotas_empilhadas(dados: dict, cfg_global: dict) -> None:
-    """Alinha automaticamente o piso de cada pavimento superior ao topo da laje do pavimento abaixo."""
     garantir_estrutura_projeto(dados, cfg_global)
     sincronizar_pavimento_ativo(dados, cfg_global)
     pavs = sorted(dados["pavimentos"], key=lambda p: int(p.get("ordem", 1)))
@@ -249,7 +230,6 @@ def recalcular_cotas_empilhadas(dados: dict, cfg_global: dict) -> None:
 
 
 def listar_resumo_pavimentos(dados: dict) -> list[dict]:
-    """Resumo estruturado dos pavimentos para exibição em seletores e tabelas."""
     out = []
     for p in sorted(dados.get("pavimentos", []), key=lambda x: int(x.get("ordem", 1))):
         z0 = float(p.get("z_piso_base", 0.0))
@@ -273,10 +253,6 @@ def listar_resumo_pavimentos(dados: dict) -> list[dict]:
 
 
 def executar_aba_segura(st_mod, titulo_aba: str, fn: Callable, *args, **kwargs):
-    """
-    Executa a renderização de uma aba isolando exceções:
-    se uma alteração experimental falhar em uma aba, as demais continuam operando normalmente.
-    """
     try:
         return fn(*args, **kwargs)
     except Exception as exc:
