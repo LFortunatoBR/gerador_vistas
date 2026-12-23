@@ -15,12 +15,17 @@ import motor_3d_ifc as m3d
 import motor_db_neon as db
 import motor_dxf as mdxf
 import motor_esquadrias as mesq
-import motor_moveis as mmov
 import motor_modal_3d as mm3d
+import motor_moveis as mmov
 import motor_planta_moveis_2d as mp2d
 import motor_vistas_cortes as mvc
+
 from core import projeto_schema as pschema
+from motores import motor_planta_infra_2d as mpi2d
 from abas import aba_3d as ui_3d
+from abas import aba_esquadrias as ui_esq
+from abas import aba_gesso_luz as ui_gesso
+from abas import aba_hvac_analises as ui_hvac
 from abas import aba_moveis as ui_moveis
 from abas import aba_pavimentos as ui_pav
 
@@ -53,6 +58,12 @@ if "versao_editor_ele" not in st.session_state:
     st.session_state.versao_editor_ele = 0
 if "versao_editor_mov" not in st.session_state:
     st.session_state.versao_editor_mov = 0
+if "versao_editor_gesso" not in st.session_state:
+    st.session_state.versao_editor_gesso = 0
+if "versao_editor_ilum" not in st.session_state:
+    st.session_state.versao_editor_ilum = 0
+if "versao_editor_hvac" not in st.session_state:
+    st.session_state.versao_editor_hvac = 0
 if "versao_widgets_dxf" not in st.session_state:
     st.session_state.versao_widgets_dxf = 0
 if "historico_ambientes" not in st.session_state:
@@ -125,6 +136,7 @@ OPCOES_FUNCAO_ELE_4X4 = OPCOES_FUNCAO_ELE_4X2 + [
     "Rede + Antena TV",
 ]
 
+
 def _garantir_estrutura_cfg():
     cfg_atual = st.session_state.cfg_global
     cfg_atual.setdefault("nivel_piso_base", 0.00)
@@ -179,6 +191,7 @@ def _garantir_estrutura_cfg():
     cfg_atual.setdefault("opcoes_dxf", dict(mvc.OPCOES_DXF_PADRAO))
     for k_op, v_op in mvc.OPCOES_DXF_PADRAO.items():
         cfg_atual["opcoes_dxf"].setdefault(k_op, v_op)
+    cfg_atual["opcoes_dxf"].setdefault("layers_ocultas_tracejadas", [])
     for k_ly, (v_ly, _) in mvc.LAYERS_PADRAO_SAIDA.items():
         cfg_atual["layers_saida"].setdefault(k_ly, v_ly)
 
@@ -491,9 +504,10 @@ def _renomear_ambiente_em_todo_projeto(dados_atual: dict, nome_antigo: str, nome
     for el in dados_atual.get("eletrica", []):
         if el.get("ambiente") == nome_antigo:
             el["ambiente"] = novo
-    for mov in dados_atual.get("moveis", []):
-        if mov.get("ambiente") == nome_antigo:
-            mov["ambiente"] = novo
+    for ch_extra in ("moveis", "gesso_complexo", "iluminacao", "hvac"):
+        for it in dados_atual.get(ch_extra, []):
+            if it.get("ambiente") == nome_antigo:
+                it["ambiente"] = novo
     return novo
 
 
@@ -636,50 +650,50 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         st.toast(f"{elid} atualizado ({caixa_n} • {funcao_n} • h={altura_n:.2f}m • {amb_final or 'Sem ambiente'})!", icon="⚡")
         return True
 
-        if acao == "EDIT_MOV":
-            mid = str(cmd.get("id", ""))
-            mov_alvo = next((m for m in dados_atual.get("moveis", []) if m["id"] == mid), None)
-            if not mov_alvo:
-                return False
-    
-            amb_sel = str(cmd.get("ambiente_sel", "")).strip()
-            novo_nome_amb = str(cmd.get("novo_nome_amb", "")).strip()
-            amb_final = amb_sel
-            if amb_sel and novo_nome_amb and novo_nome_amb != amb_sel:
-                amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
-    
-            mov_alvo["nome"] = str(cmd.get("nome", mov_alvo["nome"])).strip() or mov_alvo["id"]
-            mov_alvo["categoria"] = str(cmd.get("categoria", mov_alvo["categoria"]))
-            mov_alvo["tipo_frente"] = str(cmd.get("tipo_frente", mov_alvo["tipo_frente"]))
-            mov_alvo["portas_abertas"] = bool(cmd.get("portas_abertas", mov_alvo.get("portas_abertas", False)))
-            mov_alvo["material_caixa"] = str(cmd.get("material_caixa", mov_alvo["material_caixa"]))
-            mov_alvo["material_tampo"] = str(cmd.get("material_tampo", mov_alvo["material_tampo"]))
-            mov_alvo["ambiente"] = amb_final
-            mov_alvo["largura"] = float(cmd.get("largura", mov_alvo["largura"]))
-            mov_alvo["profundidade"] = float(cmd.get("profundidade", mov_alvo["profundidade"]))
-            mov_alvo["altura"] = float(cmd.get("altura", mov_alvo["altura"]))
-            mov_alvo["z_base"] = float(cmd.get("z_base", mov_alvo["z_base"]))
-            mov_alvo["cx"] = float(cmd.get("cx", mov_alvo["cx"]))
-            mov_alvo["cy"] = float(cmd.get("cy", mov_alvo["cy"]))
-            mov_alvo["rotacao_graus"] = float(cmd.get("rotacao_graus", mov_alvo["rotacao_graus"]))
-            mov_alvo["qtd_modulos"] = int(cmd.get("qtd_modulos", mov_alvo.get("qtd_modulos", 2)))
-            mov_alvo["qtd_prateleiras"] = int(cmd.get("qtd_prateleiras", mov_alvo.get("qtd_prateleiras", 1)))
-            mov_alvo["qtd_gavetas"] = int(cmd.get("qtd_gavetas", mov_alvo.get("qtd_gavetas", 0)))
-            mov_alvo["tem_cabideiro"] = bool(cmd.get("tem_cabideiro", mov_alvo.get("tem_cabideiro", False)))
-            mov_alvo["tem_maleiro"] = bool(cmd.get("tem_maleiro", mov_alvo.get("tem_maleiro", False)))
-            mov_alvo["ativo"] = bool(cmd.get("ativo", True))
-            mmov.normalizar_movel_dict(mov_alvo)
-    
-            st.session_state.versao_editor_mov += 1
-            st.session_state.versao_editor_amb += 1
-            _limpar_cache_lotes()
-            st.toast(
-                f"{mid} ({mov_alvo['nome']}) atualizado ({mov_alvo['largura']:.2f}x{mov_alvo['profundidade']:.2f}x{mov_alvo['altura']:.2f}m)!",
-                icon="🪑",
-            )
-            return True
-    
-        return False
+    if acao == "EDIT_MOV":
+        mid = str(cmd.get("id", ""))
+        mov_alvo = next((m for m in dados_atual.get("moveis", []) if m["id"] == mid), None)
+        if not mov_alvo:
+            return False
+
+        amb_sel = str(cmd.get("ambiente_sel", "")).strip()
+        novo_nome_amb = str(cmd.get("novo_nome_amb", "")).strip()
+        amb_final = amb_sel
+        if amb_sel and novo_nome_amb and novo_nome_amb != amb_sel:
+            amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
+
+        mov_alvo["nome"] = str(cmd.get("nome", mov_alvo["nome"])).strip() or mov_alvo["id"]
+        mov_alvo["categoria"] = str(cmd.get("categoria", mov_alvo["categoria"]))
+        mov_alvo["tipo_frente"] = str(cmd.get("tipo_frente", mov_alvo["tipo_frente"]))
+        mov_alvo["portas_abertas"] = bool(cmd.get("portas_abertas", mov_alvo.get("portas_abertas", False)))
+        mov_alvo["material_caixa"] = str(cmd.get("material_caixa", mov_alvo["material_caixa"]))
+        mov_alvo["material_tampo"] = str(cmd.get("material_tampo", mov_alvo["material_tampo"]))
+        mov_alvo["ambiente"] = amb_final
+        mov_alvo["largura"] = float(cmd.get("largura", mov_alvo["largura"]))
+        mov_alvo["profundidade"] = float(cmd.get("profundidade", mov_alvo["profundidade"]))
+        mov_alvo["altura"] = float(cmd.get("altura", mov_alvo["altura"]))
+        mov_alvo["z_base"] = float(cmd.get("z_base", mov_alvo["z_base"]))
+        mov_alvo["cx"] = float(cmd.get("cx", mov_alvo["cx"]))
+        mov_alvo["cy"] = float(cmd.get("cy", mov_alvo["cy"]))
+        mov_alvo["rotacao_graus"] = float(cmd.get("rotacao_graus", mov_alvo["rotacao_graus"]))
+        mov_alvo["qtd_modulos"] = int(cmd.get("qtd_modulos", mov_alvo.get("qtd_modulos", 2)))
+        mov_alvo["qtd_prateleiras"] = int(cmd.get("qtd_prateleiras", mov_alvo.get("qtd_prateleiras", 1)))
+        mov_alvo["qtd_gavetas"] = int(cmd.get("qtd_gavetas", mov_alvo.get("qtd_gavetas", 0)))
+        mov_alvo["tem_cabideiro"] = bool(cmd.get("tem_cabideiro", mov_alvo.get("tem_cabideiro", False)))
+        mov_alvo["tem_maleiro"] = bool(cmd.get("tem_maleiro", mov_alvo.get("tem_maleiro", False)))
+        mov_alvo["ativo"] = bool(cmd.get("ativo", True))
+        mmov.normalizar_movel_dict(mov_alvo)
+
+        st.session_state.versao_editor_mov += 1
+        st.session_state.versao_editor_amb += 1
+        _limpar_cache_lotes()
+        st.toast(
+            f"{mid} ({mov_alvo['nome']}) atualizado ({mov_alvo['largura']:.2f}x{mov_alvo['profundidade']:.2f}x{mov_alvo['altura']:.2f}m)!",
+            icon="🪑",
+        )
+        return True
+
+    return False
 
 
 def _carregar_bytes_dxf(conteudo: bytes):
@@ -717,6 +731,7 @@ with st.sidebar:
             nome_proj = st.text_input("Nome do Projeto no Neon", value="Residencial_Executivo")
             c_s1, c_s2 = st.columns(2)
             if c_s1.button("Salvar no Neon", use_container_width=True, disabled=st.session_state.dados_planta is None):
+                pschema.sincronizar_pavimento_ativo(st.session_state.dados_planta, st.session_state.cfg_global)
                 payload = {
                     "dados_planta": st.session_state.dados_planta,
                     "cfg_global": st.session_state.cfg_global,
@@ -743,6 +758,11 @@ with st.sidebar:
                         st.session_state.versao_editor_esq += 1
                         st.session_state.versao_editor_amb += 1
                         st.session_state.versao_editor_tel += 1
+                        st.session_state.versao_editor_ele += 1
+                        st.session_state.versao_editor_mov += 1
+                        st.session_state.versao_editor_gesso += 1
+                        st.session_state.versao_editor_ilum += 1
+                        st.session_state.versao_editor_hvac += 1
                         st.session_state.versao_widgets_dxf += 1
                         _limpar_cache_lotes()
                         st.rerun()
@@ -750,6 +770,7 @@ with st.sidebar:
             st.info("Configure `DATABASE_URL` nos Secrets para ativar o Neon PostgreSQL.")
 
         if st.session_state.dados_planta:
+            pschema.sincronizar_pavimento_ativo(st.session_state.dados_planta, st.session_state.cfg_global)
             json_bytes = json.dumps(
                 {
                     "dados_planta": st.session_state.dados_planta,
@@ -780,6 +801,11 @@ with st.sidebar:
             st.session_state.versao_editor_esq += 1
             st.session_state.versao_editor_amb += 1
             st.session_state.versao_editor_tel += 1
+            st.session_state.versao_editor_ele += 1
+            st.session_state.versao_editor_mov += 1
+            st.session_state.versao_editor_gesso += 1
+            st.session_state.versao_editor_ilum += 1
+            st.session_state.versao_editor_hvac += 1
             st.session_state.versao_widgets_dxf += 1
             _limpar_cache_lotes()
             st.rerun()
@@ -1027,6 +1053,7 @@ cfg = st.session_state.cfg_global
 for e_chk in dados.get("esquadrias", []):
     e_chk.setdefault("ativa", True)
     e_chk.setdefault("largura_dxf", e_chk.get("largura", 0.80))
+    mesq.normalizar_esquadria_campos(e_chk)
 for el_chk in dados.get("eletrica", []):
     el_chk.setdefault("ativa", True)
 for a_chk in dados.get("ambientes", []):
@@ -1038,10 +1065,11 @@ dados.setdefault("moveis", [])
 for i_mv, mv_chk in enumerate(dados["moveis"], start=1):
     mmov.normalizar_movel_dict(mv_chk, idx=i_mv)
 pschema.garantir_estrutura_projeto(dados, cfg)
-ui_pav.renderizar_painel_pavimentos(dados, cfg, limpar_cache_fn=_limpar_cache_lotes)
-# Aplica imediatamente qualquer edição enviada pelo clique no gráfico 3D
+
+# Aplica imediatamente qualquer edição enviada pelo clique 3D ou plantas 2D interativas
 if _processar_comando_edicao_3d(dados):
     st.rerun()
+
 ok_mov_2d, msg_mov_2d = mp2d.processar_comando_planta_moveis_2d(
     dados,
     reassociar_fn=mdxf.reassociar_elementos_aos_ambientes,
@@ -1050,6 +1078,15 @@ if ok_mov_2d:
     _limpar_cache_lotes()
     st.toast(msg_mov_2d, icon="📐")
     st.rerun()
+
+ok_inf_2d, msg_inf_2d = mpi2d.processar_comando_planta_infra_2d(dados)
+if ok_inf_2d:
+    _limpar_cache_lotes()
+    st.toast(msg_inf_2d, icon="💡")
+    st.rerun()
+
+# Seletor e gerenciador de múltiplos pavimentos (Térreo, 2º Pavimento+)
+ui_pav.renderizar_painel_pavimentos(dados, cfg, limpar_cache_fn=_limpar_cache_lotes)
 
 if st.session_state.resumo_sync_dxf:
     st.info(f"🔄 **{st.session_state.resumo_sync_dxf}** — salve no Neon ou em `.bim.json` para persistir a nova versão.")
@@ -1066,11 +1103,13 @@ m5.metric("Pilares / Vigas", f"{len(dados['pilares'])} / {len(dados['vigas'])}")
 m6.metric("Pontos Elétricos", sum(1 for el in dados.get("eletrica", []) if el.get("ativa", True)))
 m7.metric("Móveis Ativos", len(mov_ativos))
 
-aba_3d, aba_esq, aba_moveis, aba_param, aba_cortes, aba_export = st.tabs(
+aba_3d, aba_esq, aba_moveis, aba_gesso, aba_hvac, aba_param, aba_cortes, aba_export = st.tabs(
     [
         "🧊 Maquete 3D (Raio-X BIM)",
-        "🚪🪟 Portas & Janelas (Uma por Uma)",
+        "🚪🪟 Portas & Janelas",
         "🪑 Móveis & Marcenaria",
+        "💡 Gesso Complexo & Iluminação",
+        "❄️ AC & Análises (Lux / BTU)",
         "⚙️ Ambientes, Telhados, Elétrica & Estrutura",
         "✂️ Cortes, Vistas Internas & Fachadas",
         "📦 Exportar Lote DXF & Maquete 3D / IFC",
@@ -1078,298 +1117,20 @@ aba_3d, aba_esq, aba_moveis, aba_param, aba_cortes, aba_export = st.tabs(
 )
 
 # ==============================================================================
-# ABA 2: EDIÇÃO INDIVIDUAL DE PORTAS E JANELAS + QUADROS EXECUTIVOS EM DXF
+# ABAS MODULARES ISOLADAS (PORTAS/JANELAS, MÓVEIS, GESSO/LUZ, AC/ANÁLISES)
 # ==============================================================================
 with aba_esq:
-    st.subheader("🚪🪟 Ajuste Individual de Portas, Janelas, Peitoris e Vergas")
-    st.caption("Você pode editar diretamente clicando nas linhas laranjas (Portas) e azuis (Janelas) no gráfico 3D ou usar a tabela completa abaixo.")
-
-    pe = cfg["padrao_esquadrias"]
-    with st.expander("📐 Padrões Globais (Aplicar em Lote se desejar)", expanded=False):
-        cp1, cp2, cp3, cp4, cp5, cp6 = st.columns(6)
-        pe["soleira_porta"] = cp1.number_input("Soleira Porta (m)", 0.0, 0.50, float(pe["soleira_porta"]), 0.01)
-        pe["altura_porta"] = cp2.number_input("Altura Porta (m)", 1.50, 3.50, float(pe["altura_porta"]), 0.05)
-        pe["peitoril_janela"] = cp3.number_input("Peitoril Janela (m)", 0.0, 2.50, float(pe["peitoril_janela"]), 0.05)
-        pe["altura_janela"] = cp4.number_input("Altura Janela (m)", 0.30, 3.00, float(pe["altura_janela"]), 0.05)
-        pe["altura_verga"] = cp5.number_input("Alt. Verga/Contrav. (m)", 0.0, 0.40, float(pe["altura_verga"]), 0.02)
-        pe["extensao_verga"] = cp6.number_input("Avanço Verga (m)", 0.0, 0.60, float(pe["extensao_verga"]), 0.05)
-
-        if st.button("Aplicar Padrões Globais a Todas as Portas e Janelas", use_container_width=True):
-            for esq in dados["esquadrias"]:
-                esq["alt_verga"] = float(pe["altura_verga"])
-                esq["ext_verga"] = float(pe["extensao_verga"])
-                if esq["tipo"] == "Porta":
-                    esq["peitoril"] = 0.0
-                    esq["soleira"] = float(pe["soleira_porta"])
-                    esq["altura"] = float(pe["altura_porta"])
-                else:
-                    esq["soleira"] = 0.0
-                    esq["peitoril"] = float(pe["peitoril_janela"])
-                    esq["altura"] = float(pe["altura_janela"])
-            st.session_state.versao_editor_esq += 1
-            _limpar_cache_lotes()
-            st.success("Padrões globais aplicados!")
-            st.rerun()
-
-    if dados["esquadrias"]:
-        for e_n in dados["esquadrias"]:
-            mesq.normalizar_esquadria_campos(e_n)
-
-        df_esq = pd.DataFrame(
-            [
-                {
-                    "ativa": bool(e.get("ativa", True)),
-                    "id": e["id"],
-                    "tipo": e["tipo"],
-                    "ambiente": e.get("ambiente", ""),
-                    "tipologia": e["tipologia"],
-                    "material": e["material"],
-                    "sentido_abertura": e["sentido_abertura"],
-                    "bandeira_fixa": bool(e.get("bandeira_fixa", False)),
-                    "altura_bandeira": float(e.get("altura_bandeira", 0.0)),
-                    "largura": float(e["largura"]),
-                    "peitoril": float(e.get("peitoril", 0.0)),
-                    "altura": float(e.get("altura", 2.10)),
-                    "soleira": float(e.get("soleira", 0.0)),
-                    "alt_verga": float(e.get("alt_verga", 0.10)),
-                    "ext_verga": float(e.get("ext_verga", 0.30)),
-                    "obs_manual": str(e.get("obs_manual", "")),
-                    "layer": e.get("layer", ""),
-                    "cx": float(e["cx"]),
-                    "cy": float(e["cy"]),
-                }
-                for e in dados["esquadrias"]
-            ]
-        )
-
-        ed_esq = st.data_editor(
-            df_esq,
-            use_container_width=True,
-            hide_index=True,
-            key=f"editor_esquadrias_v{st.session_state.versao_editor_esq}",
-            column_config={
-                "ativa": st.column_config.CheckboxColumn("Ativa"),
-                "id": st.column_config.TextColumn("ID", disabled=True),
-                "tipo": st.column_config.SelectboxColumn("Tipo", options=["Porta", "Janela"]),
-                "ambiente": st.column_config.TextColumn("Ambiente"),
-                "tipologia": st.column_config.SelectboxColumn("Tipologia / Abertura", options=mesq.OPCOES_TIPOLOGIA_TODAS),
-                "material": st.column_config.SelectboxColumn("Material / Preench.", options=mesq.OPCOES_MATERIAL_TODAS),
-                "sentido_abertura": st.column_config.SelectboxColumn("Sentido", options=mesq.OPCOES_SENTIDO_ABERTURA),
-                "bandeira_fixa": st.column_config.CheckboxColumn("Bandeira Fixa"),
-                "altura_bandeira": st.column_config.NumberColumn("Alt. Band. (m)", min_value=0.0, max_value=1.20, step=0.05, format="%.2f"),
-                "largura": st.column_config.NumberColumn("Largura (m)", min_value=0.35, max_value=5.0, step=0.05, format="%.2f"),
-                "peitoril": st.column_config.NumberColumn("Peitoril Janela (m)", min_value=0.0, max_value=3.0, step=0.05, format="%.2f"),
-                "altura": st.column_config.NumberColumn("Altura do Vão (m)", min_value=0.30, max_value=4.0, step=0.05, format="%.2f"),
-                "soleira": st.column_config.NumberColumn("Soleira Porta (m)", min_value=0.0, max_value=0.50, step=0.005, format="%.3f"),
-                "alt_verga": st.column_config.NumberColumn("Alt. Verga (m)", min_value=0.0, max_value=0.40, step=0.02, format="%.2f"),
-                "ext_verga": st.column_config.NumberColumn("Avanço Verga (m)", min_value=0.0, max_value=0.60, step=0.05, format="%.2f"),
-                "obs_manual": st.column_config.TextColumn("Obs. Extra"),
-                "layer": st.column_config.TextColumn("Layer CAD", disabled=True),
-                "cx": st.column_config.NumberColumn("X (m)", disabled=True, format="%.2f"),
-                "cy": st.column_config.NumberColumn("Y (m)", disabled=True, format="%.2f"),
-            },
-        )
-
-        for i, row in ed_esq.iterrows():
-            esq_i = dados["esquadrias"][i]
-            esq_i["ativa"] = bool(row["ativa"])
-            esq_i["tipo"] = row["tipo"]
-            esq_i["ambiente"] = row["ambiente"]
-            esq_i["tipologia"] = str(row["tipologia"])
-            esq_i["material"] = str(row["material"])
-            esq_i["sentido_abertura"] = str(row["sentido_abertura"])
-            esq_i["bandeira_fixa"] = bool(row["bandeira_fixa"])
-            esq_i["altura_bandeira"] = float(row["altura_bandeira"])
-            esq_i["largura"] = float(row["largura"])
-            esq_i["peitoril"] = float(row["peitoril"])
-            esq_i["altura"] = float(row["altura"])
-            esq_i["soleira"] = float(row["soleira"])
-            esq_i["alt_verga"] = float(row["alt_verga"])
-            esq_i["ext_verga"] = float(row["ext_verga"])
-            esq_i["obs_manual"] = str(row["obs_manual"] or "").strip()
-            mesq.normalizar_esquadria_campos(esq_i)
-    else:
-        st.warning("Nenhuma porta ou janela foi detectada nas layers selecionadas.")
-
-    st.divider()
-    st.subheader("🖼️ Galeria de Detalhes das Esquadrias (Prévia SVG -> Vetor 1:1 no DXF)")
-    st.caption(
-        "As elevações abaixo refletem exatamente o que será desenhado nas **Vistas Internas, Cortes, Fachadas** "
-        "e na prancha vetorial cotada que acompanha as **Tabelas de Portas e Janelas em DXF**."
+    pschema.executar_aba_segura(
+        st,
+        "Portas & Janelas",
+        ui_esq.renderizar_aba_esquadrias,
+        dados,
+        cfg,
+        mesq,
+        mvc,
+        _limpar_cache_lotes,
     )
 
-    cg1, cg2, cg3 = st.columns([1.1, 1.0, 1.0])
-    filtro_galeria = cg1.radio("Exibir na galeria:", ["Todas", "Portas", "Janelas"], horizontal=True, key="rad_filtro_gal_esq")
-    agrupar_galeria = cg2.checkbox("Agrupar tipologias/medidas iguais", value=True, key="chk_agrupar_gal_esq")
-    tema_escuro_svg = cg3.toggle("Fundo Escuro nas Prévias", value=True, key="tog_tema_svg_esq")
-
-    esqs_gal = [
-        e for e in dados.get("esquadrias", [])
-        if e.get("ativa", True)
-        and (
-            filtro_galeria == "Todas"
-            or (filtro_galeria == "Portas" and e.get("tipo") == "Porta")
-            or (filtro_galeria == "Janelas" and e.get("tipo") == "Janela")
-        )
-    ]
-
-    if esqs_gal:
-        itens_svg = []
-        if agrupar_galeria:
-            grupos_svg = {}
-            for e in esqs_gal:
-                en = mesq.normalizar_esquadria_campos(dict(e))
-                ch = (
-                    en["tipo"],
-                    round(float(en.get("largura", 0.0)), 2),
-                    round(float(en.get("altura", 0.0)), 2),
-                    0.0 if en["tipo"] == "Porta" else round(float(en.get("peitoril", 0.0)), 2),
-                    en["tipologia"],
-                    en["material"],
-                    en["bandeira_fixa"],
-                    round(float(en["altura_bandeira"]), 2),
-                )
-                grupos_svg.setdefault(ch, []).append(en)
-            for lst in sorted(grupos_svg.values(), key=lambda g: mesq._chave_ordenacao_id(g[0].get("id", ""))):
-                cod_lbl = ", ".join(str(x.get("id", "")) for x in lst)
-                itens_svg.append((cod_lbl, len(lst), lst[0]))
-        else:
-            for en in sorted([mesq.normalizar_esquadria_campos(dict(e)) for e in esqs_gal], key=lambda x: mesq._chave_ordenacao_id(x.get("id", ""))):
-                itens_svg.append((str(en.get("id", "")), 1, en))
-
-        cards_html = "".join(
-            mesq.gerar_svg_esquadria(
-                esq_item,
-                cod_label=cod_lbl,
-                qtd=qtd_item,
-                largura_px=290,
-                altura_px=255,
-                tema_escuro=tema_escuro_svg,
-            )
-            for cod_lbl, qtd_item, esq_item in itens_svg
-        )
-        linhas_est = (len(itens_svg) + 3) // 4
-        alt_gal = max(290, min(620, linhas_est * 272 + 24))
-        html_gal = (
-            "<div style='display:grid; grid-template-columns:repeat(auto-fill, minmax(285px, 1fr)); "
-            "gap:10px; padding:4px; align-items:start;'>"
-            + cards_html
-            + "</div>"
-        )
-        components.html(html_gal, height=alt_gal, scrolling=True)
-    else:
-        st.caption("Nenhuma esquadria ativa para o filtro selecionado.")
-
-    st.divider()
-    st.subheader("📋 Quadros de Esquadrias em DXF (Padrão Projeto Executivo)")
-    st.caption(
-        "Exporta somente as esquadrias ativas. **Portas:** Código, Ambiente, Largura e Altura (sem soleira, peitoril, vergas, Layer CAD ou X/Y). "
-        "**Janelas:** Código, Ambiente, Largura, Altura e Peitoril (sem soleira, vergas, Layer CAD ou X/Y). "
-        "A coluna **MATERIAL / OBS.** é preenchida automaticamente com a tipologia, material e bandeira escolhidos."
-    )
-
-    cq1, cq2, cq3, cq4 = st.columns([1.3, 1.3, 1.1, 1.0])
-    agrupar_quadro = cq1.checkbox("Agrupar medidas iguais (com Qtd.)", value=False, key="chk_agrupar_quadro_esq")
-    incluir_obs_quadro = cq2.checkbox("Incluir coluna 'Material / Obs.'", value=True, key="chk_obs_quadro_esq")
-    incluir_fundo_quadro = cq3.checkbox("Fundo cinza no cabeçalho", value=True, key="chk_fundo_quadro_esq")
-    escala_quadro = cq4.number_input("Escala da Tabela", 0.25, 5.0, 1.0, 0.25, key="num_escala_quadro_esq")
-
-    cd1, cd2, cd3 = st.columns([1.8, 1.0, 1.0])
-    incluir_detalhes_dxf = cd1.checkbox(
-        "Incluir Elevações Cotadas das Esquadrias ao lado da Tabela (DXF 1:1)",
-        value=True,
-        key="chk_detalhes_dxf_esq",
-    )
-    colunas_det_dxf = cd2.number_input("Colunas na Prancha de Detalhes", 1, 6, 3, 1, key="num_cols_det_esq")
-    escala_det_dxf = cd3.number_input("Escala dos Detalhes", 0.25, 5.0, 1.0, 0.25, key="num_esc_det_esq")
-
-    cols_p, rows_p, tot_p = mvc.montar_dados_quadro_esquadrias(
-        dados["esquadrias"], "Porta", agrupar_iguais=agrupar_quadro, incluir_obs=incluir_obs_quadro
-    )
-    cols_j, rows_j, tot_j = mvc.montar_dados_quadro_esquadrias(
-        dados["esquadrias"], "Janela", agrupar_iguais=agrupar_quadro, incluir_obs=incluir_obs_quadro
-    )
-
-    cp_prev, cj_prev = st.columns(2)
-    with cp_prev:
-        st.markdown(f"**🚪 Prévia — Quadro de Portas ({tot_p} un.)**")
-        st.dataframe(pd.DataFrame(rows_p, columns=cols_p), use_container_width=True, hide_index=True)
-    with cj_prev:
-        st.markdown(f"**🪟 Prévia — Quadro de Janelas ({tot_j} un.)**")
-        st.dataframe(pd.DataFrame(rows_j, columns=cols_j), use_container_width=True, hide_index=True)
-
-    b_dl1, b_dl2, b_dl3 = st.columns(3)
-    if tot_p > 0:
-        dxf_q_portas = mvc.exportar_quadro_esquadrias_dxf(
-            dados["esquadrias"],
-            tipo_quadro="Porta",
-            agrupar_iguais=agrupar_quadro,
-            incluir_obs=incluir_obs_quadro,
-            escala_tabela=escala_quadro,
-            incluir_fundo=incluir_fundo_quadro,
-            incluir_detalhes=incluir_detalhes_dxf,
-            colunas_detalhes=int(colunas_det_dxf),
-            escala_detalhes=escala_det_dxf,
-        )
-        b_dl1.download_button(
-            "⬇️ Baixar Tabela de Portas (.DXF)",
-            data=dxf_q_portas,
-            file_name="QUADRO_DE_PORTAS.dxf",
-            mime="application/dxf",
-            type="primary",
-            use_container_width=True,
-        )
-    else:
-        b_dl1.button("⬇️ Baixar Tabela de Portas (.DXF)", disabled=True, use_container_width=True)
-
-    if tot_j > 0:
-        dxf_q_janelas = mvc.exportar_quadro_esquadrias_dxf(
-            dados["esquadrias"],
-            tipo_quadro="Janela",
-            agrupar_iguais=agrupar_quadro,
-            incluir_obs=incluir_obs_quadro,
-            escala_tabela=escala_quadro,
-            incluir_fundo=incluir_fundo_quadro,
-            incluir_detalhes=incluir_detalhes_dxf,
-            colunas_detalhes=int(colunas_det_dxf),
-            escala_detalhes=escala_det_dxf,
-        )
-        b_dl2.download_button(
-            "⬇️ Baixar Tabela de Janelas (.DXF)",
-            data=dxf_q_janelas,
-            file_name="QUADRO_DE_JANELAS.dxf",
-            mime="application/dxf",
-            type="primary",
-            use_container_width=True,
-        )
-    else:
-        b_dl2.button("⬇️ Baixar Tabela de Janelas (.DXF)", disabled=True, use_container_width=True)
-
-    if (tot_p + tot_j) > 0:
-        dxf_q_ambos = mvc.exportar_quadro_esquadrias_dxf(
-            dados["esquadrias"],
-            tipo_quadro="ambos",
-            agrupar_iguais=agrupar_quadro,
-            incluir_obs=incluir_obs_quadro,
-            escala_tabela=escala_quadro,
-            incluir_fundo=incluir_fundo_quadro,
-            incluir_detalhes=incluir_detalhes_dxf,
-            colunas_detalhes=int(colunas_det_dxf),
-            escala_detalhes=escala_det_dxf,
-        )
-        b_dl3.download_button(
-            "⬇️ Baixar Portas + Janelas (1 DXF)",
-            data=dxf_q_ambos,
-            file_name="QUADRO_DE_ESQUADRIAS_COMPLETO.dxf",
-            mime="application/dxf",
-            use_container_width=True,
-        )
-    else:
-        b_dl3.button("⬇️ Baixar Portas + Janelas (1 DXF)", disabled=True, use_container_width=True)
-
-# ==============================================================================
-# ABA MÓVEIS & MARCENARIA PARAMÉTRICA (3D + OCLUSÃO 2D + TRACEJADO INTERNO + DXF)
-# ==============================================================================
 with aba_moveis:
     pschema.executar_aba_segura(
         st,
@@ -1379,6 +1140,26 @@ with aba_moveis:
         cfg,
         mmov,
         mp2d,
+        _limpar_cache_lotes,
+    )
+
+with aba_gesso:
+    pschema.executar_aba_segura(
+        st,
+        "Gesso & Iluminação",
+        ui_gesso.renderizar_aba_gesso_luz,
+        dados,
+        cfg,
+        _limpar_cache_lotes,
+    )
+
+with aba_hvac:
+    pschema.executar_aba_segura(
+        st,
+        "AC & Análises",
+        ui_hvac.renderizar_aba_hvac_analises,
+        dados,
+        cfg,
         _limpar_cache_lotes,
     )
 
@@ -2089,8 +1870,6 @@ with aba_param:
                     "altura_m": st.column_config.NumberColumn("Altura do Piso (m)", min_value=0.05, max_value=4.00, step=0.05, format="%.2f"),
                 },
             )
-
-
             for i, row in ed_el.iterrows():
                 dados["eletrica"][i]["ativa"] = bool(row["ativa"])
                 dados["eletrica"][i]["ambiente"] = row["ambiente"]
@@ -2123,11 +1902,16 @@ with aba_param:
         else:
             st.caption("Nenhuma viga detectada.")
 
+pschema.sincronizar_pavimento_ativo(dados, cfg)
+
 dados_ativos = {
     **dados,
     "esquadrias": [e for e in dados.get("esquadrias", []) if e.get("ativa", True)],
     "eletrica": [el for el in dados.get("eletrica", []) if el.get("ativa", True)],
     "moveis": [m for m in dados.get("moveis", []) if m.get("ativo", True)],
+    "gesso_complexo": [g for g in dados.get("gesso_complexo", []) if g.get("ativo", True)],
+    "iluminacao": [il for il in dados.get("iluminacao", []) if il.get("ativo", True)],
+    "hvac": [eq for eq in dados.get("hvac", []) if eq.get("ativo", True)],
     "telhados": [t for t in dados.get("telhados", []) if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"],
 }
 
@@ -2237,15 +2021,17 @@ with aba_cortes:
     opc["ocultar_linhas_ocultas"] = c_t2.toggle("Ocultar Linhas Atrás", value=bool(opc.get("ocultar_linhas_ocultas", True)))
     opc["incluir_hachuras"] = c_t3.toggle("Hachuras em Corte", value=bool(opc["incluir_hachuras"]))
     opc["incluir_cotas"] = c_t4.toggle("Cotas Verticais", value=bool(opc["incluir_cotas"]))
-    op_ocultas_map = mvc.OPCOES_LAYERS_OCULTAS_TRACEJADAS
-    opc_sel_atual = [k for k in opc.get("layers_ocultas_tracejadas", []) if k in op_ocultas_map]
-    opc["layers_ocultas_tracejadas"] = st.multiselect(
-        "Exibir atrás em linhas tracejadas (opcional — ex.: modulação interna de móveis):",
-        options=list(op_ocultas_map.keys()),
-        default=opc_sel_atual,
-        format_func=lambda k: op_ocultas_map[k],
-        key="ms_layers_ocultas_tracejadas_cortes",
-    )
+
+    op_ocultas_map = getattr(mvc, "OPCOES_LAYERS_OCULTAS_TRACEJADAS", {})
+    if op_ocultas_map:
+        opc_sel_atual = [k for k in opc.get("layers_ocultas_tracejadas", []) if k in op_ocultas_map]
+        opc["layers_ocultas_tracejadas"] = st.multiselect(
+            "Exibir atrás em linhas tracejadas (opcional — ex.: modulação interna de móveis):",
+            options=list(op_ocultas_map.keys()),
+            default=opc_sel_atual,
+            format_func=lambda k: op_ocultas_map[k],
+            key="ms_layers_ocultas_tracejadas_cortes",
+        )
 
     vista_atual = mvc.gerar_vista_ou_corte(dados_ativos, cfg, telhado_info, plano_ativo, opcoes_dxf=opc)
     dxf_indiv = mvc.exportar_vistas_dxf(
@@ -2393,7 +2179,7 @@ with aba_cortes:
     st.plotly_chart(mvc.criar_figura_vista_2d_plotly(vista_atual, fundo_escuro=fundo_esc), use_container_width=True)
 
 # ==============================================================================
-# ABA 1: MAQUETE 3D RAIO-X BIM COM EDIÇÃO DIRETA POR CLIQUE (MODAL FLUTUANTE)
+# ABA 1: MAQUETE 3D RAIO-X BIM (ISOLADA EM abas/aba_3d.py + motor_modal_3d.py)
 # ==============================================================================
 with aba_3d:
     pschema.executar_aba_segura(
@@ -2567,9 +2353,14 @@ with aba_export:
             """
         )
 
+        modelo_3d_export = (
+            ui_3d.construir_modelo_3d_empilhado(dados, cfg, m3d, modelo_3d)
+            if len(dados.get("pavimentos", [])) > 1
+            else modelo_3d
+        )
         st.download_button(
             "⬇️ Baixar Maquete 3D (.DXF)",
-            data=m3d.exportar_maquete_3d_dxf(modelo_3d),
+            data=m3d.exportar_maquete_3d_dxf(modelo_3d_export),
             file_name="maquete_3d_vertices_minimos.dxf",
             mime="application/dxf",
             use_container_width=True,
