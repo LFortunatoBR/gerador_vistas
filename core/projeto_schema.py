@@ -20,6 +20,7 @@ CHAVES_ELEMENTOS_PAVIMENTO = (
     "hvac",
     "lajes_piso",
     "lajes_sup",
+    "quadros_eletricos",
     "vazios_laje",
 )
 
