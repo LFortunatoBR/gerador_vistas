@@ -17,6 +17,7 @@ import motor_dxf as mdxf
 import motor_esquadrias as mesq
 import motor_moveis as mmov
 import motor_modal_3d as mm3d
+import motor_planta_moveis_2d as mp2d
 import motor_vistas_cortes as mvc
 
 st.set_page_config(
@@ -1035,6 +1036,14 @@ for i_mv, mv_chk in enumerate(dados["moveis"], start=1):
 # Aplica imediatamente qualquer edição enviada pelo clique no gráfico 3D
 if _processar_comando_edicao_3d(dados):
     st.rerun()
+ok_mov_2d, msg_mov_2d = mp2d.processar_comando_planta_moveis_2d(
+    dados,
+    reassociar_fn=mdxf.reassociar_elementos_aos_ambientes,
+)
+if ok_mov_2d:
+    _limpar_cache_lotes()
+    st.toast(msg_mov_2d, icon="📐")
+    st.rerun()
 
 if st.session_state.resumo_sync_dxf:
     st.info(f"🔄 **{st.session_state.resumo_sync_dxf}** — salve no Neon ou em `.bim.json` para persistir a nova versão.")
@@ -1460,6 +1469,9 @@ with aba_moveis:
             _limpar_cache_lotes()
             st.toast(f"Móvel {novo_mv['id']} ({novo_mv['nome']}) adicionado!", icon="🪑")
             st.rerun()
+
+    st.markdown("#### 📐 Planta 2D Interativa (Arrastar, Girar e Encostar Móveis nas Paredes)")
+    mp2d.renderizar_editor_planta_moveis_2d(dados, altura_canvas=470)
 
     if dados["moveis"]:
         df_mov = pd.DataFrame(
