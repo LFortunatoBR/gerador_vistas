@@ -21,6 +21,7 @@ import motor_planta_moveis_2d as mp2d
 import motor_vistas_cortes as mvc
 
 from core import projeto_schema as pschema
+from motores import motor_lajes as mlaj
 from motores import motor_planta_infra_2d as mpi2d
 from abas import aba_3d as ui_3d
 from abas import aba_esquadrias as ui_esq
@@ -140,9 +141,12 @@ OPCOES_FUNCAO_ELE_4X4 = OPCOES_FUNCAO_ELE_4X2 + [
 def _garantir_estrutura_cfg():
     cfg_atual = st.session_state.cfg_global
     cfg_atual.setdefault("nivel_piso_base", 0.00)
+    cfg_atual.setdefault("tem_laje_piso", True)
     cfg_atual.setdefault("espessura_laje_piso", 0.12)
     cfg_atual.setdefault("nivel_laje_sup", 2.90)
+    cfg_atual.setdefault("tem_laje_sup", True)
     cfg_atual.setdefault("espessura_laje_sup", 0.12)
+    cfg_atual.setdefault("restringir_lajes_a_layers", False)
     cfg_atual.setdefault(
         "entrada_dxf",
         {
@@ -713,6 +717,10 @@ def _defaults_layer_com_memoria(chave: str, layers_disp: list[str], sugestoes: d
         if "telhado" in mapa_salvo:
             return [ly for ly in mapa_salvo.get("telhado", []) if ly in layers_disp]
         return _sugerir_layers_telhado(layers_disp, sugestoes)
+    if chave == "laje_piso":
+        return mlaj.sugerir_layers_laje(layers_disp, tipo="piso")
+    if chave == "laje_sup":
+        return mlaj.sugerir_layers_laje(layers_disp, tipo="sup")
     sug_cat = sugestoes.get(chave, [])
     if chave == "paredes" and not sug_cat:
         return layers_disp[:1]
@@ -896,6 +904,18 @@ with st.sidebar:
             default=_defaults_layer_com_memoria("telhados", layers_disp, sug, mapa_salvo),
             key=f"ms_tel_{vw}",
         )
+        l_laje_piso = st.multiselect(
+            "Laje de Piso (Polilinhas Fechadas - Opcional)",
+            layers_disp,
+            default=_defaults_layer_com_memoria("laje_piso", layers_disp, sug, mapa_salvo),
+            key=f"ms_lpiso_{vw}",
+        )
+        l_laje_sup = st.multiselect(
+            "Laje Superior (Polilinhas Fechadas - Opcional)",
+            layers_disp,
+            default=_defaults_layer_com_memoria("laje_sup", layers_disp, sug, mapa_salvo),
+            key=f"ms_lsup_{vw}",
+        )
         l_pilares = st.multiselect(
             "Pilares (Opcional)",
             layers_disp,
@@ -928,6 +948,8 @@ with st.sidebar:
             "soleiras": l_soleiras,
             "telhados": l_telhados,
             "telhado": l_telhados,
+            "laje_piso": l_laje_piso,
+            "laje_sup": l_laje_sup,
             "pilares": l_pilares,
             "vigas": l_vigas,
             "eletrica": l_eletrica,
@@ -964,6 +986,9 @@ with st.sidebar:
                     operacoes_ambientes=st.session_state.operacoes_ambientes,
                     reaplicar_ops=reaplicar_ops,
                 )
+                lp_ext, ls_ext = mlaj.extrair_lajes_do_dxf(st.session_state.dxf_bytes, l_laje_piso, l_laje_sup, escala=escala)
+                dados_sync["lajes_piso"] = lp_ext
+                dados_sync["lajes_sup"] = ls_ext
                 ui_pav.aplicar_dxf_no_pavimento_ativo(st.session_state.dados_planta, dados_sync, st.session_state.cfg_global, preservar_moveis=True)
                 st.session_state.historico_ambientes = []
                 st.session_state.versao_editor_esq += 1
@@ -995,6 +1020,9 @@ with st.sidebar:
                     alt_verga_padrao=pe["altura_verga"],
                     ext_verga_padrao=pe["extensao_verga"],
                 )
+                lp_ext, ls_ext = mlaj.extrair_lajes_do_dxf(st.session_state.dxf_bytes, l_laje_piso, l_laje_sup, escala=escala)
+                dados_zero["lajes_piso"] = lp_ext
+                dados_zero["lajes_sup"] = ls_ext
                 ui_pav.aplicar_dxf_no_pavimento_ativo(st.session_state.dados_planta, dados_zero, st.session_state.cfg_global, preservar_moveis=False)
                 st.session_state.operacoes_ambientes = []
                 st.session_state.historico_ambientes = []
@@ -1022,6 +1050,9 @@ with st.sidebar:
                     alt_verga_padrao=pe["altura_verga"],
                     ext_verga_padrao=pe["extensao_verga"],
                 )
+                lp_ext, ls_ext = mlaj.extrair_lajes_do_dxf(st.session_state.dxf_bytes, l_laje_piso, l_laje_sup, escala=escala)
+                st.session_state.dados_planta["lajes_piso"] = lp_ext
+                st.session_state.dados_planta["lajes_sup"] = ls_ext
                 st.session_state.operacoes_ambientes = []
                 st.session_state.historico_ambientes = []
                 st.session_state.resumo_sync_dxf = ""
@@ -1168,13 +1199,86 @@ with aba_hvac:
 # ==============================================================================
 with aba_param:
     st.subheader("1. Lajes e Níveis Estruturais")
+    cl_opt1, cl_opt2, cl_opt3 = st.columns([1.0, 1.15, 1.45])
+    cfg["tem_laje_piso"] = cl_opt1.checkbox(
+        "Possui Laje de Piso (Inferior)",
+        value=bool(cfg.get("tem_laje_piso", True)),
+        key="chk_tem_laje_piso",
+    )
+    cfg["tem_laje_sup"] = cl_opt2.checkbox(
+        "Possui Laje Superior (desmarque p/ térrea sem laje)",
+        value=bool(cfg.get("tem_laje_sup", True)),
+        key="chk_tem_laje_sup",
+    )
+    cfg["restringir_lajes_a_layers"] = cl_opt3.checkbox(
+        "Restringir lajes somente às layers mapeadas (sem retângulo genérico)",
+        value=bool(cfg.get("restringir_lajes_a_layers", False)),
+        key="chk_restringir_lajes_layers",
+    )
+
     c1, c2, c3, c4 = st.columns(4)
     cfg["nivel_piso_base"] = c1.number_input("Nível Piso Base (m)", -5.0, 20.0, float(cfg["nivel_piso_base"]), 0.05)
-    cfg["espessura_laje_piso"] = c2.number_input("Espessura Laje Piso (m)", 0.05, 0.50, float(cfg["espessura_laje_piso"]), 0.01)
-    cfg["nivel_laje_sup"] = c3.number_input("Nível Fundo Laje Superior (m)", 2.0, 10.0, float(cfg["nivel_laje_sup"]), 0.05)
-    cfg["espessura_laje_sup"] = c4.number_input("Espessura Laje Superior (m)", 0.05, 0.50, float(cfg["espessura_laje_sup"]), 0.01)
+    cfg["espessura_laje_piso"] = c2.number_input(
+        "Espessura Laje Piso (m)",
+        0.05, 0.50, float(cfg["espessura_laje_piso"]), 0.01,
+        disabled=not bool(cfg["tem_laje_piso"]),
+    )
+    lbl_topo_par = "Nível Fundo Laje Superior (m)" if cfg["tem_laje_sup"] else "Altura Máx. Paredes / Respaldo (m)"
+    cfg["nivel_laje_sup"] = c3.number_input(lbl_topo_par, 2.0, 10.0, float(cfg["nivel_laje_sup"]), 0.05)
+    cfg["espessura_laje_sup"] = c4.number_input(
+        "Espessura Laje Superior (m)",
+        0.05, 0.50, float(cfg["espessura_laje_sup"]), 0.01,
+        disabled=not bool(cfg["tem_laje_sup"]),
+    )
 
-    z_topo_laje_atual = float(cfg["nivel_laje_sup"]) + float(cfg["espessura_laje_sup"])
+    lps_reais = [lj for lj in dados.get("lajes_piso", []) if lj.get("ativo", True)]
+    lss_reais = [lj for lj in dados.get("lajes_sup", []) if lj.get("ativo", True)]
+    mapa_ly_atual = (cfg.get("entrada_dxf") or {}).get("mapa_layers") or {}
+    txt_lp = (
+        "Excluída"
+        if not cfg["tem_laje_piso"]
+        else (
+            f"{len(lps_reais)} polígono(s) real(is) • {sum(float(x.get('area', 0)) for x in lps_reais):.2f} m²"
+            if lps_reais
+            else (
+                "Layer mapeada sem polígonos fechados"
+                if (mapa_ly_atual.get("laje_piso") or cfg["restringir_lajes_a_layers"])
+                else "Perímetro geral (mapeie a layer na barra lateral p/ dimensão real)"
+            )
+        )
+    )
+    txt_ls = (
+        "Excluída (casa sem laje superior)"
+        if not cfg["tem_laje_sup"]
+        else (
+            f"{len(lss_reais)} polígono(s) real(is) • {sum(float(x.get('area', 0)) for x in lss_reais):.2f} m²"
+            if lss_reais
+            else (
+                "Layer mapeada sem polígonos fechados"
+                if (mapa_ly_atual.get("laje_sup") or cfg["restringir_lajes_a_layers"])
+                else "Perímetro geral (mapeie a layer na barra lateral p/ dimensão real)"
+            )
+        )
+    )
+    cs_l1, cs_l2 = st.columns([2.2, 1.0])
+    cs_l1.caption(f"📐 **Laje de Piso:** {txt_lp}  \n📐 **Laje Superior:** {txt_ls}")
+    if st.session_state.dxf_bytes and st.session_state.inspecao:
+        if cs_l2.button("🔄 Re-extrair Lajes das Layers DXF", use_container_width=True, key="btn_reextrair_lajes_dxf"):
+            unid_s = str((cfg.get("entrada_dxf") or {}).get("unidade", "Metros (1.0)"))
+            esc_s = 1.0 if "Metros" in unid_s else (0.01 if "Centímetros" in unid_s else 0.001)
+            lp_r, ls_r = mlaj.extrair_lajes_do_dxf(
+                st.session_state.dxf_bytes,
+                list(mapa_ly_atual.get("laje_piso") or []),
+                list(mapa_ly_atual.get("laje_sup") or []),
+                escala=esc_s,
+            )
+            dados["lajes_piso"] = lp_r
+            dados["lajes_sup"] = ls_r
+            _limpar_cache_lotes()
+            st.toast(f"Lajes atualizadas: {len(lp_r)} de piso e {len(ls_r)} superior(es)!", icon="📐")
+            st.rerun()
+
+    z_topo_laje_atual = float(cfg["nivel_laje_sup"]) + (float(cfg["espessura_laje_sup"]) if cfg["tem_laje_sup"] else 0.0)
 
     st.divider()
     st.subheader("2. Ambientes Reconhecidos (Nível do Piso e Forro de Gesso 1,5 cm)")
