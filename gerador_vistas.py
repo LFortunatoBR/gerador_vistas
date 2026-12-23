@@ -3523,7 +3523,12 @@ with aba_3d:
                     }
                     if (raw === undefined || raw === null) continue;
                     const cd = Array.isArray(raw) ? String(raw[0]) : String(raw);
-                    if (cd.startsWith('ESQ:') || cd.startsWith('AMB:') || cd.startsWith('ELE:')) {
+                    if (
+                        cd.startsWith('ESQ:') ||
+                        cd.startsWith('AMB:') ||
+                        cd.startsWith('ELE:') ||
+                        cd.startsWith('MOV:')
+                    ) {
                         return cd;
                     }
                 }
