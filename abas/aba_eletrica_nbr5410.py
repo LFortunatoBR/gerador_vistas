@@ -1,0 +1,511 @@
+import re
+import pandas as pd
+import streamlit as st
+import streamlit.components.v1 as components
+
+from catalogos import catalogo_eletrica as cele
+from motores import motor_eletrica_nbr5410 as mel
+
+
+def _prox_num_qds(quadros: list[dict]) -> int:
+    nums = []
+    for q in quadros or []:
+        m = re.match(r"^QDS[_-]?(\d+)$", str(q.get("id", "")), flags=re.I)
+        if m:
+            nums.append(int(m.group(1)))
+    return max(nums + [0]) + 1
+
+
+def renderizar_aba_eletrica_nbr5410(
+    dados: dict,
+    cfg: dict,
+    limpar_cache_fn=None,
+) -> None:
+    """Aba completa de Circuitos, Dimensionamento Elétrico, Quadros de Luz e Checagem ABNT NBR 5410."""
+    ce = mel._obter_cfg_eletrica(cfg)
+    mel.normalizar_pontos_eletricos_projeto(dados, cfg)
+
+    st.subheader("⚡ Análise, Circuitos e Dimensionamento Elétrico (ABNT NBR 5410)")
+    st.caption(
+        "Gerencie a **Entrada da Concessionária**, o **Quadro Geral (QDG)** e os **Quadros Secundários (QDS 01, QDS 02...)**, "
+        "conecte tomadas, interruptores, iluminação e ar-condicionado aos circuitos, estime distâncias seguras, "
+        "visualize os **esquemas dos quadros (com DPS, IDR, Neutro/Terra separados e 25% de reserva)** e valide todas as normas."
+    )
+
+    analise_prev = mel.analisar_sistema_eletrico_nbr5410(dados, cfg)
+    chks = analise_prev["checagem_normas"]
+    n_ok = sum(1 for c in chks if "APROVADO" in c["status"])
+    n_al = sum(1 for c in chks if "ALERTA" in c["status"])
+    n_rep = sum(1 for c in chks if "REPROVADO" in c["status"])
+
+    km1, km2, km3, km4, km5 = st.columns(5)
+    km1.metric("Potência Instalada", f"{analise_prev['potencia_instalada_w'] / 1000.0:.2f} kW")
+    km2.metric("Demanda Estimada", f"{analise_prev['potencia_demandada_w'] / 1000.0:.2f} kW")
+    km3.metric("Corrente Dem. / Entrada", f"{analise_prev['corrente_demandada_a']:.1f} A / {analise_prev['disjuntor_entrada_a']} A")
+    km4.metric("Quadros / Circuitos", f"{len(analise_prev['quadros_detalhados'])} / {len(analise_prev['tabela_circuitos'])}")
+    km5.metric("Checagem NBR 5410", f"{n_ok}/{len(chks)} OK", delta=f"-{n_rep} repr. / {n_al} al." if (n_rep or n_al) else "100% Conforme", delta_color="inverse" if n_rep else "normal")
+
+    sub_quadros, sub_pontos, sub_tabelas, sub_esq_norm = st.tabs(
+        [
+            "🏗️ 1. Entrada, Quadros de Luz & Parâmetros",
+            "🔌 2. Pontos, Equipamentos & Circuitos",
+            "📋 3. Tabelas (Circuitos + Quadros & 25% Reserva)",
+            "📐 4. Esquemáticos dos Quadros & Checagem NBR 5410",
+        ]
+    )
+
+    # ==========================================================================
+    # SUB-ABA 1: PADRÃO DE ENTRADA, QUADROS DE LUZ E TOPOLOGIA
+    # ==========================================================================
+    with sub_quadros:
+        st.markdown("#### ⚙️ Configuração da Concessionária e Critérios de Cálculo")
+        cs1, cs2, cs3, cs4 = st.columns([1.6, 0.9, 0.9, 0.9])
+        idx_sys = cele.OPCOES_SISTEMA_FORNECIMENTO.index(ce["sistema_fornecimento"]) if ce["sistema_fornecimento"] in cele.OPCOES_SISTEMA_FORNECIMENTO else 2
+        ce["sistema_fornecimento"] = cs1.selectbox(
+            "Sistema de Fornecimento",
+            cele.OPCOES_SISTEMA_FORNECIMENTO,
+            index=idx_sys,
+            key="sel_sys_forn_nbr5410",
+        )
+        idx_de = cele.DISJUNTORES_ENTRADA_A.index(int(ce["disjuntor_entrada_a"])) if int(ce["disjuntor_entrada_a"]) in cele.DISJUNTORES_ENTRADA_A else 3
+        ce["disjuntor_entrada_a"] = cs2.selectbox(
+            "Disjuntor Entrada (A)",
+            cele.DISJUNTORES_ENTRADA_A,
+            index=idx_de,
+            key="sel_disj_ent_nbr5410",
+        )
+        ce["fator_seguranca_dist"] = cs3.number_input(
+            "Fator Distância Seg.",
+            1.00, 2.00, float(ce["fator_seguranca_dist"]), 0.05,
+            help="Ex.: 1.20 adiciona 20% de folga sobre o trajeto ortogonal + subidas/descidas.",
+            key="num_fseg_dist_nbr",
+        )
+        ce["fator_demanda_geral"] = cs4.number_input(
+            "Fator de Demanda",
+            0.35, 1.00, float(ce["fator_demanda_geral"]), 0.05,
+            key="num_fdem_nbr",
+        )
+
+        cp1, cp2, cp3, cp4 = st.columns(4)
+        ce["fator_agrupamento"] = cp1.number_input("Fator Agrup. (Fc)", 0.45, 1.00, float(ce["fator_agrupamento"]), 0.05, key="num_fc_nbr")
+        ce["altura_eletroduto_teto_m"] = cp2.number_input("Altura Eletroduto Teto (m)", 2.10, 5.00, float(ce["altura_eletroduto_teto_m"]), 0.05, key="num_hteto_ele_nbr")
+        ce["reserva_pct"] = cp3.number_input("Espaço Livre Mínimo (%)", 10.0, 60.0, float(ce["reserva_pct"]), 5.0, key="num_res_pct_nbr")
+        ce["incluir_dps"] = cp4.checkbox("Exigir DPS nos Quadros", value=bool(ce["incluir_dps"]), key="chk_dps_glob_nbr")
+        ce["incluir_idr"] = cp4.checkbox("Exigir IDR 30mA nos Quadros", value=bool(ce["incluir_idr"]), key="chk_idr_glob_nbr")
+
+        st.divider()
+        st.markdown("#### 🔌 Quadros de Luz (Entrada Concessionária → QDG → QDS 01, QDS 02, QDS 03...)")
+
+        ba1, ba2, ba3 = st.columns([1.2, 1.3, 1.3])
+        if ba1.button("➕ Adicionar Quadro Secundário (QDS)", type="primary", use_container_width=True, key="btn_add_qds_novo"):
+            n_qds = _prox_num_qds(dados["quadros_eletricos"])
+            b = dados.get("bounds_gerais") or [0.0, 0.0, 10.0, 8.0]
+            novo_q = mel.criar_quadro_padrao(
+                "QDS",
+                idx=n_qds,
+                cx=round(float(b[2]) - 1.0, 3),
+                cy=round(0.5 * (float(b[1]) + float(b[3])), 3),
+                z_inst=1.50,
+                pai_id="QDG",
+            )
+            dados["quadros_eletricos"].append(novo_q)
+            st.session_state["versao_editor_quadros"] = st.session_state.get("versao_editor_quadros", 0) + 1
+            if callable(limpar_cache_fn):
+                limpar_cache_fn()
+            st.toast(f"{novo_q['id']} ({novo_q['nome']}) criado e ligado ao QDG!", icon="⚡")
+            st.rerun()
+
+        if ba2.button("⚡ Sugerir Circuitos Automaticamente (NBR 5410)", use_container_width=True, key="btn_auto_circ_nbr"):
+            msg_s = mel.sugerir_circuitos_automaticos_nbr5410(dados, cfg)
+            st.session_state["versao_editor_ele"] = st.session_state.get("versao_editor_ele", 0) + 1
+            st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
+            st.session_state["versao_editor_hvac"] = st.session_state.get("versao_editor_hvac", 0) + 1
+            if callable(limpar_cache_fn):
+                limpar_cache_fn()
+            st.toast(msg_s, icon="⚡")
+            st.rerun()
+
+        mapa_ly_q = (cfg.get("entrada_dxf") or {}).get("mapa_layers") or {}
+        layers_q_sel = list(mapa_ly_q.get("quadros_eletricos") or [])
+        if st.session_state.get("dxf_bytes") and layers_q_sel:
+            if ba3.button("🔄 Re-extrair Quadros da Layer DXF", use_container_width=True, key="btn_reext_quadros_dxf"):
+                unid_s = str((cfg.get("entrada_dxf") or {}).get("unidade", "Metros (1.0)"))
+                esc_s = 1.0 if "Metros" in unid_s else (0.01 if "Centímetros" in unid_s else 0.001)
+                extraidos = mel.extrair_quadros_dxf(st.session_state.dxf_bytes, layers_q_sel, escala=esc_s, ambientes=dados.get("ambientes", []))
+                if extraidos:
+                    dados["quadros_eletricos"] = extraidos
+                    mel.garantir_quadros_padrao(dados)
+                    st.session_state["versao_editor_quadros"] = st.session_state.get("versao_editor_quadros", 0) + 1
+                    st.toast(f"{len(extraidos)} quadro(s) detectado(s) na layer DXF!", icon="✅")
+                    st.rerun()
+                else:
+                    st.warning("Nenhum símbolo/texto de quadro encontrado nas layers selecionadas.")
+        else:
+            ba3.caption("Dica: mapeie a layer **Quadros Elétricos (QDG/QDS/Entrada)** na barra lateral para detectar posições automaticamente no DXF.")
+
+        qs_atual = dados["quadros_eletricos"]
+        ids_pais = [""] + [q["id"] for q in qs_atual]
+        df_q = pd.DataFrame(
+            [
+                {
+                    "ativo": bool(q["ativo"]),
+                    "id": q["id"],
+                    "tipo": q["tipo"],
+                    "nome": q["nome"],
+                    "pai_id": q.get("pai_id", ""),
+                    "ambiente": q.get("ambiente", ""),
+                    "cx": float(q["cx"]),
+                    "cy": float(q["cy"]),
+                    "z_inst": float(q["z_inst"]),
+                    "distancia_pai_manual_m": float(q.get("distancia_pai_manual_m", 0.0)),
+                    "tem_dps": bool(q.get("tem_dps", True)),
+                    "tem_idr": bool(q.get("tem_idr", True)),
+                    "reserva_pct": float(q.get("reserva_pct", 25.0)),
+                }
+                for q in qs_atual
+            ]
+        )
+        ed_q = st.data_editor(
+            df_q,
+            use_container_width=True,
+            hide_index=True,
+            key=f"ed_quadros_ele_v{st.session_state.get('versao_editor_quadros', 0)}",
+            column_config={
+                "ativo": st.column_config.CheckboxColumn("Ativo"),
+                "id": st.column_config.TextColumn("ID", disabled=True),
+                "tipo": st.column_config.SelectboxColumn("Tipo", options=["ENTRADA", "QDG", "QDS"]),
+                "nome": st.column_config.TextColumn("Nome do Quadro"),
+                "pai_id": st.column_config.SelectboxColumn("Alimentado por", options=ids_pais),
+                "ambiente": st.column_config.TextColumn("Ambiente"),
+                "cx": st.column_config.NumberColumn("X (m)", step=0.05, format="%.3f"),
+                "cy": st.column_config.NumberColumn("Y (m)", step=0.05, format="%.3f"),
+                "z_inst": st.column_config.NumberColumn("Alt. Z (m)", min_value=0.2, max_value=3.5, step=0.05, format="%.2f"),
+                "distancia_pai_manual_m": st.column_config.NumberColumn("Dist. Manual Pai (m) [0=Auto]", min_value=0.0, max_value=300.0, step=0.5, format="%.1f"),
+                "tem_dps": st.column_config.CheckboxColumn("DPS"),
+                "tem_idr": st.column_config.CheckboxColumn("IDR 30mA"),
+                "reserva_pct": st.column_config.NumberColumn("Reserva (%)", min_value=0.0, max_value=100.0, step=5.0, format="%.0f"),
+            },
+        )
+        for i, row in ed_q.iterrows():
+            qi = dados["quadros_eletricos"][i]
+            for col in ("ativo", "tipo", "nome", "pai_id", "ambiente", "cx", "cy", "z_inst", "distancia_pai_manual_m", "tem_dps", "tem_idr", "reserva_pct"):
+                qi[col] = row[col]
+            mel.normalizar_quadro_dict(qi, idx=i + 1)
+
+        qds_removiveis = [q for q in dados["quadros_eletricos"] if q["tipo"] == "QDS"]
+        if qds_removiveis:
+            cr1, cr2 = st.columns([1.6, 0.8])
+            qds_del_id = cr1.selectbox("Remover Quadro Secundário:", [q["id"] for q in qds_removiveis], key="sel_rem_qds_ele")
+            if cr2.button("🗑️ Remover QDS", use_container_width=True, key="btn_rem_qds_ele"):
+                dados["quadros_eletricos"] = [q for q in dados["quadros_eletricos"] if q["id"] != qds_del_id]
+                mel.normalizar_pontos_eletricos_projeto(dados, cfg)
+                st.session_state["versao_editor_quadros"] = st.session_state.get("versao_editor_quadros", 0) + 1
+                st.rerun()
+
+    # ==========================================================================
+    # SUB-ABA 2: LIGAÇÃO DE PONTOS, EQUIPAMENTOS E CIRCUITOS
+    # ==========================================================================
+    with sub_pontos:
+        st.caption(
+            "Vincule cada tomada, interruptor, luminária e ar-condicionado a um **Quadro de Luz** e a um **Circuito**. "
+            "Você também pode fazer isso diretamente clicando na caixa elétrica no **gráfico 3D**! "
+            "Ao trocar o **Equipamento**, a potência (W) e a tensão padrão são sugeridas automaticamente."
+        )
+
+        ids_q_disp = [q["id"] for q in dados["quadros_eletricos"] if q.get("ativo", True) and q["tipo"] != "ENTRADA"]
+        sys_info = cele.INFO_SISTEMA_FORNECIMENTO[ce["sistema_fornecimento"]]
+        tensoes_disp = sys_info["tensoes_disp"]
+
+        tp_tom, tp_luz, tp_ac, tp_cat = st.tabs(
+            [
+                f"🔌 Tomadas & Interruptores ({len(dados.get('eletrica', []))})",
+                f"💡 Pontos de Iluminação ({len(dados.get('iluminacao', []))})",
+                f"❄️ Ares-Condicionados ({sum(1 for x in dados.get('hvac', []) if x.get('tipo') != 'condensadora')})",
+                f"📚 Catálogo de Equipamentos ({len(cele.OPCOES_EQUIPAMENTOS_ELETRICOS)} itens)",
+            ]
+        )
+
+        with tp_tom:
+            if dados.get("eletrica"):
+                df_pe = pd.DataFrame(
+                    [
+                        {
+                            "ativa": bool(el.get("ativa", True)),
+                            "id": el["id"],
+                            "ambiente": el.get("ambiente", ""),
+                            "funcao": el.get("funcao", "Tomada Simples"),
+                            "quadro_id": el.get("quadro_id", ids_q_disp[0]),
+                            "circuito": el.get("circuito", "C01"),
+                            "equipamento": el.get("equipamento", cele.OPCOES_EQUIPAMENTOS_ELETRICOS[0]),
+                            "potencia_w": float(el.get("potencia_w", 100.0)),
+                            "tensao_v": int(el.get("tensao_v", tensoes_disp[0])),
+                            "altura_m": float(el.get("altura_m", 0.30)),
+                        }
+                        for el in dados["eletrica"]
+                    ]
+                )
+                ed_pe = st.data_editor(
+                    df_pe,
+                    use_container_width=True,
+                    hide_index=True,
+                    key=f"ed_ele_cargas_v{st.session_state.get('versao_editor_ele', 0)}_{st.session_state.get('versao_editor_quadros', 0)}",
+                    column_config={
+                        "ativa": st.column_config.CheckboxColumn("Ativa"),
+                        "id": st.column_config.TextColumn("ID", disabled=True),
+                        "ambiente": st.column_config.TextColumn("Ambiente", disabled=True),
+                        "funcao": st.column_config.TextColumn("Função", disabled=True),
+                        "quadro_id": st.column_config.SelectboxColumn("Quadro", options=ids_q_disp),
+                        "circuito": st.column_config.TextColumn("Circuito"),
+                        "equipamento": st.column_config.SelectboxColumn("Equipamento Conectado", options=cele.OPCOES_EQUIPAMENTOS_ELETRICOS),
+                        "potencia_w": st.column_config.NumberColumn("Carga Máx. (W)", min_value=0.0, max_value=20000.0, step=10.0, format="%.0f"),
+                        "tensao_v": st.column_config.SelectboxColumn("Tensão (V)", options=tensoes_disp),
+                        "altura_m": st.column_config.NumberColumn("H (m)", disabled=True, format="%.2f"),
+                    },
+                )
+                houve_troca_eq = False
+                for i, row in ed_pe.iterrows():
+                    el_i = dados["eletrica"][i]
+                    eq_ant = el_i.get("equipamento", "")
+                    pw_ant = float(el_i.get("potencia_w", 0.0))
+                    eq_nv = str(row["equipamento"])
+                    pw_nv = float(row["potencia_w"])
+
+                    el_i["ativa"] = bool(row["ativa"])
+                    el_i["quadro_id"] = str(row["quadro_id"])
+                    el_i["circuito"] = str(row["circuito"] or "C01").strip().upper()
+                    el_i["equipamento"] = eq_nv
+
+                    # Se trocou de equipamento sem mexer na potência manualmente, preenche a potência/tensão do catálogo!
+                    if eq_nv != eq_ant and abs(pw_nv - pw_ant) < 0.5 and eq_nv in cele.CATALOGO_EQUIPAMENTOS_ELETRICOS:
+                        spec_nv = cele.CATALOGO_EQUIPAMENTOS_ELETRICOS[eq_nv]
+                        el_i["potencia_w"] = float(spec_nv["potencia_w"])
+                        el_i["fp"] = float(spec_nv["fp"])
+                        v_pref = int(spec_nv["tensao_pref"])
+                        el_i["tensao_v"] = v_pref if v_pref in tensoes_disp else tensoes_disp[0]
+                        houve_troca_eq = True
+                    else:
+                        el_i["potencia_w"] = round(pw_nv, 1)
+                        el_i["tensao_v"] = int(row["tensao_v"])
+
+                if houve_troca_eq:
+                    st.session_state["versao_editor_ele"] = st.session_state.get("versao_editor_ele", 0) + 1
+                    st.rerun()
+            else:
+                st.info("Nenhum ponto elétrico (4x2/4x4) encontrado na planta atual.")
+
+        with tp_luz:
+            if dados.get("iluminacao"):
+                df_il_c = pd.DataFrame(
+                    [
+                        {
+                            "ativo": bool(il.get("ativo", True)),
+                            "id": il["id"],
+                            "ambiente": il.get("ambiente", ""),
+                            "modelo": il.get("modelo", ""),
+                            "quadro_id": il.get("quadro_id", ids_q_disp[0]),
+                            "circuito": il.get("circuito", "IL01"),
+                            "potencia_w": round(float(il.get("potencia_w", 10.0)) * (float(il.get("comprimento_m", 1.0)) if il.get("linear") else float(il.get("qtd_no_ponto", 1))), 1),
+                        }
+                        for il in dados["iluminacao"]
+                    ]
+                )
+                ed_il_c = st.data_editor(
+                    df_il_c,
+                    use_container_width=True,
+                    hide_index=True,
+                    key=f"ed_ilum_quadro_v{st.session_state.get('versao_editor_ilum', 0)}_{st.session_state.get('versao_editor_quadros', 0)}",
+                    column_config={
+                        "ativo": st.column_config.CheckboxColumn("Ativo"),
+                        "id": st.column_config.TextColumn("ID", disabled=True),
+                        "ambiente": st.column_config.TextColumn("Ambiente", disabled=True),
+                        "modelo": st.column_config.TextColumn("Luminária / Perfil LED", disabled=True),
+                        "quadro_id": st.column_config.SelectboxColumn("Quadro", options=ids_q_disp),
+                        "circuito": st.column_config.TextColumn("Circuito"),
+                        "potencia_w": st.column_config.NumberColumn("Pot. Total (W)", disabled=True, format="%.1f"),
+                    },
+                )
+                for i, row in ed_il_c.iterrows():
+                    dados["iluminacao"][i]["ativo"] = bool(row["ativo"])
+                    dados["iluminacao"][i]["quadro_id"] = str(row["quadro_id"])
+                    dados["iluminacao"][i]["circuito"] = str(row["circuito"] or "IL01").strip().upper()
+            else:
+                st.info("Nenhum ponto de iluminação cadastrado na aba **💡 Gesso Complexo & Iluminação** ainda.")
+
+        with tp_ac:
+            evaps_idx = [i for i, x in enumerate(dados.get("hvac", [])) if x.get("tipo") != "condensadora"]
+            if evaps_idx:
+                df_ac_c = pd.DataFrame(
+                    [
+                        {
+                            "ativo": bool(dados["hvac"][idx].get("ativo", True)),
+                            "id": dados["hvac"][idx]["id"],
+                            "ambiente": dados["hvac"][idx].get("ambiente", ""),
+                            "modelo": dados["hvac"][idx].get("modelo", ""),
+                            "quadro_id": dados["hvac"][idx].get("quadro_id", ids_q_disp[0]),
+                            "circuito": dados["hvac"][idx].get("circuito", f"AC_{dados['hvac'][idx]['id']}"),
+                            "potencia_w": float(dados["hvac"][idx].get("potencia_w", 1200)),
+                            "tensao_v": int(dados["hvac"][idx].get("tensao_v", tensoes_disp[-1])),
+                        }
+                        for idx in evaps_idx
+                    ]
+                )
+                ed_ac_c = st.data_editor(
+                    df_ac_c,
+                    use_container_width=True,
+                    hide_index=True,
+                    key=f"ed_hvac_quadro_v{st.session_state.get('versao_editor_hvac', 0)}_{st.session_state.get('versao_editor_quadros', 0)}",
+                    column_config={
+                        "ativo": st.column_config.CheckboxColumn("Ativo"),
+                        "id": st.column_config.TextColumn("ID", disabled=True),
+                        "ambiente": st.column_config.TextColumn("Ambiente", disabled=True),
+                        "modelo": st.column_config.TextColumn("Aparelho", disabled=True),
+                        "quadro_id": st.column_config.SelectboxColumn("Quadro", options=ids_q_disp),
+                        "circuito": st.column_config.TextColumn("Circuito"),
+                        "potencia_w": st.column_config.NumberColumn("Pot. (W)", min_value=100.0, max_value=15000.0, step=50.0, format="%.0f"),
+                        "tensao_v": st.column_config.SelectboxColumn("Tensão (V)", options=tensoes_disp),
+                    },
+                )
+                for row_i, orig_idx in enumerate(evaps_idx):
+                    row = ed_ac_c.iloc[row_i]
+                    dados["hvac"][orig_idx]["ativo"] = bool(row["ativo"])
+                    dados["hvac"][orig_idx]["quadro_id"] = str(row["quadro_id"])
+                    dados["hvac"][orig_idx]["circuito"] = str(row["circuito"] or f"AC{orig_idx + 1:02d}").strip().upper()
+                    dados["hvac"][orig_idx]["potencia_w"] = int(row["potencia_w"])
+                    dados["hvac"][orig_idx]["tensao_v"] = int(row["tensao_v"])
+            else:
+                st.info("Nenhum ar-condicionado cadastrado na aba **❄️ AC & Análises** ainda.")
+
+        with tp_cat:
+            st.caption("Base de referência editável em `catalogos/catalogo_eletrica.py`:")
+            df_cat_ref = pd.DataFrame(
+                [
+                    {
+                        "Categoria": v["categoria"],
+                        "Equipamento": k,
+                        "Potência (W)": v["potencia_w"],
+                        "FP": v["fp"],
+                        "Tensão Ref. (V)": v["tensao_pref"],
+                        "Tipo": v["tipo_circuito"],
+                        "Circuito Exclusivo?": "Sim" if v["dedicado"] else "Não",
+                    }
+                    for k, v in cele.CATALOGO_EQUIPAMENTOS_ELETRICOS.items()
+                ]
+            )
+            st.dataframe(df_cat_ref, use_container_width=True, hide_index=True)
+
+    # Recalcula com as edições recém-aplicadas nas sub-abas 1 e 2
+    analise = mel.analisar_sistema_eletrico_nbr5410(dados, cfg)
+
+    # ==========================================================================
+    # SUB-ABA 3: TABELA 1 (CIRCUITOS) E TABELA 2 (QUADROS + 25% RESERVA)
+    # ==========================================================================
+    with sub_tabelas:
+        st.markdown("#### 📋 Tabela 1 — Ordenamento dos Circuitos, Cabeamento e Conduítes (NBR 5410)")
+        if analise["tabela_circuitos"]:
+            df_t1 = pd.DataFrame(analise["tabela_circuitos"])
+            cols_t1 = [
+                "quadro_id", "circuito", "tipo", "ambientes", "pontos", "equipamentos",
+                "potencia_w", "tensao_v", "fase", "distancia_m", "corrente_ib_a",
+                "disjuntor", "cabo_mm2", "dv_pct", "conduite_mm", "ocupacao_conduite_pct", "status",
+            ]
+            st.dataframe(
+                df_t1[cols_t1],
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "quadro_id": "Quadro",
+                    "circuito": "Circuito",
+                    "tipo": "Tipo",
+                    "ambientes": "Ambientes",
+                    "pontos": "Pontos Atendidos",
+                    "equipamentos": "Equipamentos / Cargas",
+                    "potencia_w": st.column_config.NumberColumn("Pot. (W)", format="%.0f"),
+                    "tensao_v": st.column_config.NumberColumn("V", format="%d"),
+                    "fase": "Fase",
+                    "distancia_m": st.column_config.NumberColumn("Dist. Seg. (m)", format="%.1f"),
+                    "corrente_ib_a": st.column_config.NumberColumn("Ib (A)", format="%.1f"),
+                    "disjuntor": "Disjuntor DIN",
+                    "cabo_mm2": "Cabo (mm²)",
+                    "dv_pct": st.column_config.NumberColumn("ΔV (%)", format="%.2f"),
+                    "conduite_mm": "Conduíte",
+                    "ocupacao_conduite_pct": st.column_config.NumberColumn("Ocup. (%)", format="%.1f"),
+                    "status": "Norma",
+                },
+            )
+            st.download_button(
+                "⬇️ Exportar Tabela 1 — Circuitos (.CSV)",
+                data=df_t1[cols_t1].to_csv(index=False, sep=";").encode("utf-8-sig"),
+                file_name="TABELA_1_ORDENAMENTO_CIRCUITOS_NBR5410.csv",
+                mime="text/csv",
+            )
+        else:
+            st.info("Nenhum circuito calculado ainda.")
+
+        st.divider()
+        st.markdown("#### 🗄️ Tabela 2 — Quadros de Luz, Proteções (DPS/IDR), Barramentos N/PE e Reserva 25%")
+        if analise["tabela_quadros"]:
+            df_t2 = pd.DataFrame(analise["tabela_quadros"])
+            st.dataframe(
+                df_t2,
+                use_container_width=True,
+                hide_index=True,
+                column_config={
+                    "quadro": "Quadro",
+                    "nome": "Descrição",
+                    "alimentado_por": "Origem",
+                    "potencia_inst_w": st.column_config.NumberColumn("P. Inst. (W)", format="%.0f"),
+                    "potencia_dem_w": st.column_config.NumberColumn("P. Dem. (W)", format="%.0f"),
+                    "disjuntor_geral": "Disj. Geral",
+                    "dps": "Proteção Surtos (DPS)",
+                    "idr": "Proteção Choques (IDR)",
+                    "barramentos": "Barramentos",
+                    "disjuntores_individuais": "Disjuntores Individuais",
+                    "modulos_usados": "Mód. Usados",
+                    "modulos_min_25pct": "Mín. (+25%)",
+                    "quadro_recomendado": "Quadro de Luz Recomendado",
+                },
+            )
+            st.download_button(
+                "⬇️ Exportar Tabela 2 — Quadros de Luz (.CSV)",
+                data=df_t2.to_csv(index=False, sep=";").encode("utf-8-sig"),
+                file_name="TABELA_2_QUADROS_DE_LUZ_NBR5410.csv",
+                mime="text/csv",
+            )
+
+    # ==========================================================================
+    # SUB-ABA 4: ESQUEMÁTICOS DOS QUADROS (SVG + DXF 1:1) & CHECAGEM NBR 5410
+    # ==========================================================================
+    with sub_esq_norm:
+        st.markdown("#### 📐 Desenho Esquemático dos Quadros de Luz (Com DPS, IDR, Neutro/Terra Separados e Reserva ≥ 25%)")
+        c_sv1, c_sv2 = st.columns([1.2, 1.2])
+        tema_esc_q = c_sv1.toggle("Fundo Escuro nos Esquemáticos", value=True, key="tog_tema_svg_quadros")
+        dxf_q_bytes = mel.exportar_eletrica_nbr5410_dxf(analise)
+        c_sv2.download_button(
+            "⬇️ Baixar Esquemáticos dos Quadros (.DXF 1:1)",
+            data=dxf_q_bytes,
+            file_name="ESQUEMATICOS_QUADROS_DE_LUZ_NBR5410.dxf",
+            mime="application/dxf",
+            type="primary",
+            use_container_width=True,
+        )
+
+        for qd in analise["quadros_detalhados"]:
+            svg_q = mel.gerar_svg_quadro_eletrico(qd, tema_escuro=tema_esc_q)
+            m_h = re.search(r'height="(\d+)"', svg_q)
+            alt_svg = int(m_h.group(1)) + 24 if m_h else 380
+            components.html(f"<div style='overflow-x:auto; padding:4px;'>{svg_q}</div>", height=min(620, alt_svg), scrolling=True)
+
+        st.divider()
+        st.markdown("#### ✅ Checagem de Conformidade com as Normas Técnicas (ABNT NBR 5410)")
+        df_chk = pd.DataFrame(analise["checagem_normas"])
+        st.dataframe(
+            df_chk,
+            use_container_width=True,
+            hide_index=True,
+            column_config={
+                "verificacao": "Item Verificado",
+                "norma": "Referência Normativa",
+                "status": "Resultado",
+                "detalhe": "Diagnóstico Técnico",
+            },
+        )
