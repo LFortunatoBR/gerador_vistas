@@ -3,122 +3,14 @@ import html
 import math
 import re
 
-# ==============================================================================
-# CATÁLOGO PARAMÉTRICO DE MÓVEIS & MARCENARIA (BIM 3D + VISTAS 2D + DXF)
-# ==============================================================================
-
-OPCOES_CATEGORIA_MOVEL = [
-    "Armário Baixo / Balcão",
-    "Armário Aéreo",
-    "Guarda-Roupa / Closet",
-    "Torre Quente / Cristaleira",
-    "Gabinete de Banheiro",
-    "Bancada / Ilha / Mesa",
-    "Rack / Home TV",
-    "Estante / Nicho Aberto",
-    "Cama / Cabeceira",
-    "Sofá / Poltrona",
-]
-
-OPCOES_TIPO_FRENTE = [
-    "Portas de Abrir",
-    "Portas de Correr",
-    "Gavetas",
-    "Misto (Portas + Gavetas)",
-    "Basculante",
-    "Aberto (Sem Portas)",
-]
-
-OPCOES_MATERIAL_CAIXA = [
-    "MDF Tapuã",
-    "MDF Branco TX",
-    "MDF Freijó",
-    "MDF Grafite",
-    "MDF Cinza",
-    "Madeira Maciça",
-    "Metalon Preto Fosco",
-    "Alvenaria / Drywall",
-]
-
-OPCOES_MATERIAL_TAMPO = [
-    "Sem Tampo",
-    "Granito Preto São Gabriel",
-    "Quartzo Branco",
-    "Mármore Travertino",
-    "Porcelanato",
-    "MDF Tapuã",
-    "Vidro Temperado",
-]
-
-OPCOES_ORIENTACAO_MOVEL = {
-    0.0: "Sul (-Y) [0°]",
-    90.0: "Leste (+X) [90°]",
-    180.0: "Norte (+Y) [180°]",
-    270.0: "Oeste (-X) [270°]",
-}
-
-PRESETS_CATEGORIA = {
-    "Armário Baixo / Balcão": {
-        "largura": 1.80, "profundidade": 0.60, "altura": 0.88, "z_base": 0.00,
-        "tipo_frente": "Misto (Portas + Gavetas)", "material_caixa": "MDF Tapuã",
-        "material_tampo": "Granito Preto São Gabriel", "esp_tampo": 0.04, "alt_rodape": 0.10,
-        "qtd_modulos": 3, "qtd_prateleiras": 1, "qtd_gavetas": 3, "tem_cabideiro": False, "tem_maleiro": False,
-    },
-    "Armário Aéreo": {
-        "largura": 1.80, "profundidade": 0.35, "altura": 0.70, "z_base": 1.50,
-        "tipo_frente": "Portas de Abrir", "material_caixa": "MDF Branco TX",
-        "material_tampo": "Sem Tampo", "esp_tampo": 0.00, "alt_rodape": 0.00,
-        "qtd_modulos": 3, "qtd_prateleiras": 1, "qtd_gavetas": 0, "tem_cabideiro": False, "tem_maleiro": False,
-    },
-    "Guarda-Roupa / Closet": {
-        "largura": 2.40, "profundidade": 0.60, "altura": 2.50, "z_base": 0.00,
-        "tipo_frente": "Portas de Correr", "material_caixa": "MDF Tapuã",
-        "material_tampo": "Sem Tampo", "esp_tampo": 0.00, "alt_rodape": 0.08,
-        "qtd_modulos": 3, "qtd_prateleiras": 4, "qtd_gavetas": 4, "tem_cabideiro": True, "tem_maleiro": True,
-    },
-    "Torre Quente / Cristaleira": {
-        "largura": 0.75, "profundidade": 0.60, "altura": 2.30, "z_base": 0.00,
-        "tipo_frente": "Misto (Portas + Gavetas)", "material_caixa": "MDF Grafite",
-        "material_tampo": "Sem Tampo", "esp_tampo": 0.00, "alt_rodape": 0.10,
-        "qtd_modulos": 1, "qtd_prateleiras": 4, "qtd_gavetas": 2, "tem_cabideiro": False, "tem_maleiro": False,
-    },
-    "Gabinete de Banheiro": {
-        "largura": 1.00, "profundidade": 0.48, "altura": 0.62, "z_base": 0.25,
-        "tipo_frente": "Gavetas", "material_caixa": "MDF Tapuã",
-        "material_tampo": "Quartzo Branco", "esp_tampo": 0.04, "alt_rodape": 0.00,
-        "qtd_modulos": 2, "qtd_prateleiras": 1, "qtd_gavetas": 2, "tem_cabideiro": False, "tem_maleiro": False,
-    },
-    "Bancada / Ilha / Mesa": {
-        "largura": 1.80, "profundidade": 0.85, "altura": 0.76, "z_base": 0.00,
-        "tipo_frente": "Aberto (Sem Portas)", "material_caixa": "Metalon Preto Fosco",
-        "material_tampo": "Granito Preto São Gabriel", "esp_tampo": 0.04, "alt_rodape": 0.00,
-        "qtd_modulos": 1, "qtd_prateleiras": 0, "qtd_gavetas": 0, "tem_cabideiro": False, "tem_maleiro": False,
-    },
-    "Rack / Home TV": {
-        "largura": 2.20, "profundidade": 0.45, "altura": 0.55, "z_base": 0.00,
-        "tipo_frente": "Gavetas", "material_caixa": "MDF Tapuã",
-        "material_tampo": "MDF Tapuã", "esp_tampo": 0.03, "alt_rodape": 0.06,
-        "qtd_modulos": 3, "qtd_prateleiras": 1, "qtd_gavetas": 3, "tem_cabideiro": False, "tem_maleiro": False,
-    },
-    "Estante / Nicho Aberto": {
-        "largura": 1.40, "profundidade": 0.35, "altura": 2.10, "z_base": 0.00,
-        "tipo_frente": "Aberto (Sem Portas)", "material_caixa": "MDF Tapuã",
-        "material_tampo": "Sem Tampo", "esp_tampo": 0.00, "alt_rodape": 0.06,
-        "qtd_modulos": 2, "qtd_prateleiras": 5, "qtd_gavetas": 0, "tem_cabideiro": False, "tem_maleiro": False,
-    },
-    "Cama / Cabeceira": {
-        "largura": 1.68, "profundidade": 2.08, "altura": 1.15, "z_base": 0.00,
-        "tipo_frente": "Aberto (Sem Portas)", "material_caixa": "MDF Tapuã",
-        "material_tampo": "Sem Tampo", "esp_tampo": 0.00, "alt_rodape": 0.00,
-        "qtd_modulos": 1, "qtd_prateleiras": 0, "qtd_gavetas": 0, "tem_cabideiro": False, "tem_maleiro": False,
-    },
-    "Sofá / Poltrona": {
-        "largura": 2.20, "profundidade": 0.95, "altura": 0.85, "z_base": 0.00,
-        "tipo_frente": "Aberto (Sem Portas)", "material_caixa": "MDF Cinza",
-        "material_tampo": "Sem Tampo", "esp_tampo": 0.00, "alt_rodape": 0.00,
-        "qtd_modulos": 3, "qtd_prateleiras": 0, "qtd_gavetas": 0, "tem_cabideiro": False, "tem_maleiro": False,
-    },
-}
+from catalogos.catalogo_moveis import (
+    OPCOES_CATEGORIA_MOVEL,
+    OPCOES_MATERIAL_CAIXA,
+    OPCOES_MATERIAL_TAMPO,
+    OPCOES_ORIENTACAO_MOVEL,
+    OPCOES_TIPO_FRENTE,
+    PRESETS_CATEGORIA,
+)
 
 
 def _chave_ordenacao_id(codigo: str) -> tuple[str, int, str]:
@@ -187,7 +79,7 @@ def normalizar_movel_dict(mov: dict, idx: int = 1) -> dict:
     mov["z_base"] = round(float(mov.get("z_base", p["z_base"])), 4)
     mov["rotacao_graus"] = round(float(mov.get("rotacao_graus", 0.0)) % 360.0, 1)
     mov["largura"] = round(max(0.25, min(12.0, float(mov.get("largura", p["largura"])))), 4)
-    mov["profundidade"] = round(max(0.15, min(4.0, float(mov.get("profundidade", p["profundidade"])))), 4)
+    mov["profundidade"] = round(max(0.04, min(4.0, float(mov.get("profundidade", p["profundidade"])))), 4)
     mov["altura"] = round(max(0.20, min(4.5, float(mov.get("altura", p["altura"])))), 4)
 
     tf = str(mov.get("tipo_frente") or p["tipo_frente"])
@@ -270,7 +162,7 @@ def poligono_planta_movel(mov: dict) -> tuple[list[tuple[float, float]], tuple[t
     cantos_loc = [(-hw, -hd), (hw, -hd), (hw, hd), (-hw, hd), (-hw, -hd)]
     poly = [_local_para_mundo(m, u, d, 0.0)[:2] for u, d in cantos_loc]
     pf_mid = _local_para_mundo(m, 0.0, -hd, 0.0)[:2]
-    pf_out = _local_para_mundo(m, 0.0, -hd - min(0.28, m["profundidade"] * 0.45), 0.0)[:2]
+    pf_out = _local_para_mundo(m, 0.0, -hd - min(0.28, max(0.08, m["profundidade"] * 0.45)), 0.0)[:2]
     return poly, (pf_mid, pf_out)
 
 
@@ -311,6 +203,7 @@ def gerar_pecas_locais_movel(mov: dict) -> dict:
     n_mod = m["qtd_modulos"]
     n_prat = m["qtd_prateleiras"]
     n_gav = m["qtd_gavetas"]
+    modelo_g = str(PRESETS_CATEGORIA.get(cat, {}).get("modelo_geom", "armario"))
 
     pecas: list[dict] = []
     linhas_frente: list[dict] = []
@@ -320,8 +213,8 @@ def gerar_pecas_locais_movel(mov: dict) -> dict:
         if b:
             pecas.append(b)
 
-    # Casos especiais: Bancada/Mesa aberta, Cama, Sofá
-    if cat == "Bancada / Ilha / Mesa":
+    # Casos especiais guiados por `modelo_geom` no catálogo: Bancada/Mesa/Escrivaninha, Cama, Sofá
+    if modelo_g == "bancada" or cat == "Bancada / Ilha / Mesa":
         z_tampo_bot = max(0.20, H - max(0.03, esp_tampo))
         add_p(-hw, hw, -hd, hd, z_tampo_bot, H, "bancadas", True, "tampo")
         add_p(-hw, -hw + max(0.04, t * 2), -hd + 0.03, hd - 0.03, 0.0, z_tampo_bot, "moveis", True, "lateral")
@@ -330,7 +223,7 @@ def gerar_pecas_locais_movel(mov: dict) -> dict:
             add_p(-hw + 0.04, hw - 0.04, -hd + 0.06, hd - 0.06, 0.22, 0.22 + t, "moveis_internos", False, "prateleira")
         return {"mov": m, "pecas": pecas, "linhas_frente": linhas_frente}
 
-    if cat == "Cama / Cabeceira":
+    if modelo_g == "cama" or cat == "Cama / Cabeceira":
         h_box = min(0.32, H * 0.35)
         h_colchao = min(0.26, H * 0.28)
         esp_cab = 0.08
@@ -339,7 +232,7 @@ def gerar_pecas_locais_movel(mov: dict) -> dict:
         add_p(-hw + 0.05, hw - 0.05, -hd + 0.02, hd - esp_cab - 0.01, 0.06 + h_box, 0.06 + h_box + h_colchao, "moveis", True, "colchao")
         return {"mov": m, "pecas": pecas, "linhas_frente": linhas_frente}
 
-    if cat == "Sofá / Poltrona":
+    if modelo_g == "sofa" or cat == "Sofá / Poltrona":
         h_ass = min(0.44, H * 0.52)
         larg_br = min(0.18, W * 0.12)
         esp_enc = min(0.22, P * 0.26)
@@ -357,8 +250,8 @@ def gerar_pecas_locais_movel(mov: dict) -> dict:
     # MARCENARIA DE ARMÁRIOS / BALCÕES / GABINETES / CLOSETS / ESTANTES / RACKS
     # ==========================================================================
     z_top_caixa = max(rodape + 0.15, H - esp_tampo)
-    d_frente_caixa = -hd + (t if not aberto else 0.0)
-    d_fundo_int = hd - 0.010
+    d_frente_caixa = -hd + (t if (not aberto and P > 0.10) else 0.0)
+    d_fundo_int = hd - min(0.010, P * 0.25)
 
     # 1. Tampo / Bancada superior
     if esp_tampo > 0.005:
@@ -367,7 +260,7 @@ def gerar_pecas_locais_movel(mov: dict) -> dict:
 
     # 2. Rodapé recuado
     if rodape > 0.005:
-        add_p(-hw + 0.01, hw - 0.01, -hd + 0.05, hd - 0.01, 0.0, rodape, "moveis", True, "rodape")
+        add_p(-hw + 0.01, hw - 0.01, -hd + min(0.05, P * 0.25), hd - 0.01, 0.0, rodape, "moveis", True, "rodape")
 
     # 3. Caixaria estrutural (laterais, base, chapéu e fundo)
     add_p(-hw, -hw + t, d_frente_caixa, hd, rodape, z_top_caixa, "moveis", True, "lateral")
@@ -381,8 +274,8 @@ def gerar_pecas_locais_movel(mov: dict) -> dict:
     z_i0, z_i1 = rodape + t, z_top_caixa - t
     w_int = max(0.10, u_i1 - u_i0)
     h_int = max(0.10, z_i1 - z_i0)
-    d_int0 = d_frente_caixa + 0.025
-    d_int1 = d_fundo_int - 0.005
+    d_int0 = min(d_fundo_int - 0.008, d_frente_caixa + min(0.025, max(0.006, P * 0.20)))
+    d_int1 = max(d_int0 + 0.006, d_fundo_int - 0.005)
 
     # 4. MODULAÇÃO INTERNA (`camada="moveis_internos"`, `opaco=False`)
     w_mod = w_int / float(n_mod)
