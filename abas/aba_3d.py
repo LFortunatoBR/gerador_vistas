@@ -1,6 +1,41 @@
+import inspect
 import streamlit as st
 
 from core import projeto_schema as pschema
+
+
+_CHAVES_VIS_3D = {
+    "vis3d_telhado": True,
+    "vis3d_paredes": True,
+    "vis3d_gesso": False,
+    "vis3d_laje_sup": False,
+    "vis3d_laje_piso": True,
+    "vis3d_estrutura": True,
+    "vis3d_moveis": True,
+    "vis3d_infra": True,
+}
+
+
+def _garantir_estado_vis_3d() -> None:
+    for k, val_pad in _CHAVES_VIS_3D.items():
+        if k not in st.session_state:
+            st.session_state[k] = val_pad
+
+
+def _aplicar_preset_edicao() -> None:
+    st.session_state["vis3d_telhado"] = False
+    st.session_state["vis3d_paredes"] = False
+    st.session_state["vis3d_gesso"] = False
+    st.session_state["vis3d_laje_sup"] = False
+    st.session_state["vis3d_laje_piso"] = False
+    st.session_state["vis3d_estrutura"] = True
+    st.session_state["vis3d_moveis"] = True
+    st.session_state["vis3d_infra"] = True
+
+
+def _aplicar_preset_completo() -> None:
+    for k in _CHAVES_VIS_3D:
+        st.session_state[k] = True
 
 
 def _filtrar_ativos_pavimento(pav: dict) -> dict:
@@ -9,6 +44,9 @@ def _filtrar_ativos_pavimento(pav: dict) -> dict:
         "esquadrias": [e for e in pav.get("esquadrias", []) if e.get("ativa", True)],
         "eletrica": [el for el in pav.get("eletrica", []) if el.get("ativa", True)],
         "moveis": [m for m in pav.get("moveis", []) if m.get("ativo", True)],
+        "gesso_complexo": [g for g in pav.get("gesso_complexo", []) if g.get("ativo", True)],
+        "iluminacao": [il for il in pav.get("iluminacao", []) if il.get("ativo", True)],
+        "hvac": [eq for eq in pav.get("hvac", []) if eq.get("ativo", True)],
         "telhados": [
             t for t in pav.get("telhados", [])
             if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"
@@ -30,6 +68,8 @@ def construir_modelo_3d_empilhado(dados: dict, cfg: dict, m3d_mod, modelo_ativo:
     rotulos_tot = []
     eletrica_tot = []
     moveis_tot = []
+    ilum_tot = []
+    hvac_tot = []
     tel_lista, tel_faces, tel_oitoes = [], [], []
     z_base_tels, z_cum_tels, h_cum_tels = [], [], []
 
@@ -66,6 +106,8 @@ def construir_modelo_3d_empilhado(dados: dict, cfg: dict, m3d_mod, modelo_ativo:
             rotulos_tot.extend(mod_p.get("rotulos_ambientes", []))
             eletrica_tot.extend(mod_p.get("pontos_eletrica", []))
             moveis_tot.extend(mod_p.get("pontos_moveis", []))
+            ilum_tot.extend(mod_p.get("pontos_iluminacao", []))
+            hvac_tot.extend(mod_p.get("pontos_hvac", []))
         else:
             pref_lbl = f"[{pav.get('nome', pav.get('id', 'Pav'))}]"
             for q in mod_p.get("quadros_portas", []):
@@ -100,6 +142,8 @@ def construir_modelo_3d_empilhado(dados: dict, cfg: dict, m3d_mod, modelo_ativo:
         "rotulos_ambientes": rotulos_tot,
         "pontos_eletrica": eletrica_tot,
         "pontos_moveis": moveis_tot,
+        "pontos_iluminacao": ilum_tot,
+        "pontos_hvac": hvac_tot,
     }
 
 
@@ -113,22 +157,79 @@ def renderizar_aba_3d(
     opcoes_ele_4x2: list[str],
     opcoes_ele_4x4: list[str],
 ) -> None:
+    _garantir_estado_vis_3d()
+
     st.caption(
         "Arraste para orbitar • Scroll para zoom • **Clique em qualquer linha azul (Janela), laranja (Porta), caixa vermelha (Elétrica), marcador verde (Móvel) ou marcador do Ambiente** para editar diretamente na tela."
     )
 
-    pavs = dados.get("pavimentos", [])
-    modelo_exib = modelo_3d_ativo
-    if len(pavs) > 1:
-        empilhar_3d = st.toggle(
-            f"🏢 Exibir todos os {len(pavs)} pavimentos empilhados no 3D (edição direta no pavimento ativo)",
-            value=True,
-            key="tog_empilhar_pavimentos_3d",
+    with st.expander("👁️ Controle Rápido de Camadas 3D (Ocultar Telhados, Paredes, Gesso e Lajes para Editar)", expanded=True):
+        b1, b2, b3 = st.columns([1.4, 1.1, 1.5])
+        b1.button(
+            "🎯 Modo Edição Livre (Ocultar Telhados, Paredes, Gesso e Lajes)",
+            on_click=_aplicar_preset_edicao,
+            use_container_width=True,
+            key="btn_preset_edicao_3d",
         )
-        if empilhar_3d:
-            modelo_exib = construir_modelo_3d_empilhado(dados, cfg, m3d_mod, modelo_3d_ativo)
+        b2.button(
+            "👁️ Mostrar Todas as Camadas",
+            on_click=_aplicar_preset_completo,
+            use_container_width=True,
+            key="btn_preset_completo_3d",
+        )
+        pavs = dados.get("pavimentos", [])
+        empilhar_3d = False
+        if len(pavs) > 1:
+            empilhar_3d = b3.toggle(
+                f"🏢 Empilhar todos os {len(pavs)} pavimentos no 3D",
+                value=True,
+                key="tog_empilhar_pavimentos_3d",
+            )
+        else:
+            b3.caption("Dica: você também pode clicar na legenda à direita do 3D para ocultar cada camada ou telhado individualmente.")
 
-    fig_3d = m3d_mod.criar_figura_3d_plotly(modelo_exib, plano_corte=plano_ativo)
+        c1, c2, c3, c4, c5, c6, c7, c8 = st.columns(8)
+        ver_tel = c1.checkbox("Telhados", key="vis3d_telhado")
+        ver_par = c2.checkbox("Paredes 3D", key="vis3d_paredes")
+        ver_ges = c3.checkbox("Gesso/Sancas", key="vis3d_gesso")
+        ver_lsup = c4.checkbox("Laje Superior", key="vis3d_laje_sup")
+        ver_lpis = c5.checkbox("Laje Piso", key="vis3d_laje_piso")
+        ver_est = c6.checkbox("Pilares/Vigas", key="vis3d_estrutura")
+        ver_mov = c7.checkbox("Móveis", key="vis3d_moveis")
+        ver_inf = c8.checkbox("Elét./Luz/AC", key="vis3d_infra")
+
+    camadas_ocultas: set[str] = set()
+    if not ver_tel:
+        camadas_ocultas.add("telhado")
+    if not ver_par:
+        camadas_ocultas.update({"paredes", "vergas"})
+    if not ver_ges:
+        camadas_ocultas.update({"gesso", "gesso_complexo"})
+    if not ver_lsup:
+        camadas_ocultas.add("laje_sup")
+    if not ver_lpis:
+        camadas_ocultas.add("laje_piso")
+    if not ver_est:
+        camadas_ocultas.update({"pilares", "vigas"})
+    if not ver_mov:
+        camadas_ocultas.update({"moveis", "bancadas", "moveis_internos"})
+    if not ver_inf:
+        camadas_ocultas.update({"eletrica", "iluminacao", "led_indireto", "hvac"})
+
+    modelo_exib = modelo_3d_ativo
+    if len(pavs) > 1 and empilhar_3d:
+        modelo_exib = construir_modelo_3d_empilhado(dados, cfg, m3d_mod, modelo_3d_ativo)
+
+    sig_fig = inspect.signature(m3d_mod.criar_figura_3d_plotly)
+    if "camadas_ocultas" in sig_fig.parameters:
+        fig_3d = m3d_mod.criar_figura_3d_plotly(
+            modelo_exib,
+            plano_corte=plano_ativo,
+            camadas_ocultas=camadas_ocultas,
+        )
+    else:
+        fig_3d = m3d_mod.criar_figura_3d_plotly(modelo_exib, plano_corte=plano_ativo)
+
     st.plotly_chart(fig_3d, use_container_width=True, key="grafico_3d_vistas_bim")
     mm3d_mod.renderizar_ponte_edicao_3d(
         dados,
