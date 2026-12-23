@@ -726,51 +726,59 @@ def _combinar_para_plotly_mesh(lista_prismas: list):
     return xs, ys, zs, ii, jj, kk, edge_x, edge_y, edge_z
 
 
-def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> go.Figure:
+def criar_figura_3d_plotly(
+    modelo_3d: dict,
+    plano_corte: dict | None = None,
+    camadas_ocultas: set[str] | list[str] | None = None,
+) -> go.Figure:
     fig = go.Figure()
     malhas = modelo_3d.get("malhas", {})
+    ocultas = set(camadas_ocultas or ())
 
-    # 1. Paredes 3D (translúcidas + arestas em wireframe)
-    px, py, pz, pi, pj, pk, pex, pey, pez = _combinar_para_plotly_mesh(malhas.get("paredes", []))
-    if px:
-        fig.add_trace(
-            go.Mesh3d(
-                x=px, y=py, z=pz, i=pi, j=pj, k=pk,
-                color="#94a3b8", opacity=0.22,
-                name="Paredes 3D (Wireframe)", legendgroup="paredes",
-                flatshading=True, hoverinfo="skip",
+    # 1. Paredes 3D (translúcidas + arestas em wireframe) — showlegend=True obrigatório em Mesh3d!
+    if "paredes" not in ocultas:
+        px, py, pz, pi, pj, pk, pex, pey, pez = _combinar_para_plotly_mesh(malhas.get("paredes", []))
+        if px:
+            fig.add_trace(
+                go.Mesh3d(
+                    x=px, y=py, z=pz, i=pi, j=pj, k=pk,
+                    color="#94a3b8", opacity=0.22,
+                    name="Paredes 3D (Wireframe)", legendgroup="paredes",
+                    showlegend=True,
+                    flatshading=True, hoverinfo="skip",
+                )
             )
-        )
-        fig.add_trace(
-            go.Scatter3d(
-                x=pex, y=pey, z=pez, mode="lines",
-                line=dict(color="#475569", width=1.4),
-                legendgroup="paredes", showlegend=False, hoverinfo="skip",
+            fig.add_trace(
+                go.Scatter3d(
+                    x=pex, y=pey, z=pez, mode="lines",
+                    line=dict(color="#475569", width=1.4),
+                    legendgroup="paredes", showlegend=False, hoverinfo="skip",
+                )
             )
-        )
 
-    # 2. Contorno da base das paredes
-    cb = modelo_3d.get("contornos_base", [])
-    if cb:
-        bx, by, bz = [], [], []
-        for pa, pb, zb in cb:
-            bx.extend([pa[0], pb[0], None])
-            by.extend([pa[1], pb[1], None])
-            bz.extend([zb, zb, None])
-        fig.add_trace(
-            go.Scatter3d(
-                x=bx, y=by, z=bz, mode="lines",
-                line=dict(color="#1e293b", width=2.2),
-                name="Contorno das Paredes (Base)", hoverinfo="skip",
+    # 2. Contorno da base das paredes (fica visível mesmo ocultando paredes 3D p/ referência espacial)
+    if "contorno_base" not in ocultas:
+        cb = modelo_3d.get("contornos_base", [])
+        if cb:
+            bx, by, bz = [], [], []
+            for pa, pb, zb in cb:
+                bx.extend([pa[0], pb[0], None])
+                by.extend([pa[1], pb[1], None])
+                bz.extend([zb, zb, None])
+            fig.add_trace(
+                go.Scatter3d(
+                    x=bx, y=by, z=bz, mode="lines",
+                    line=dict(color="#1e293b", width=2.2),
+                    name="Contorno das Paredes (Base)", hoverinfo="skip",
+                )
             )
-        )
 
     # 3. Portas (Laranja) e Janelas (Azul) clicáveis -> customdata ESQ:ID
     for lista_q, cor_q, nome_q, grp_q in [
         (modelo_3d.get("quadros_portas", []), "#d97706", "Vãos de Porta (3D)", "portas"),
         (modelo_3d.get("quadros_janelas", []), "#0284c7", "Vãos de Janela (3D)", "janelas"),
     ]:
-        if not lista_q:
+        if grp_q in ocultas or not lista_q:
             continue
         qx, qy, qz, qcd, qhov = [], [], [], [], []
         for q in lista_q:
@@ -796,34 +804,35 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
         )
 
     # 4. Marcadores clicáveis de Ambientes -> customdata AMB:ID
-    rots_amb = modelo_3d.get("rotulos_ambientes", [])
-    if rots_amb:
-        fig.add_trace(
-            go.Scatter3d(
-                x=[r["x"] for r in rots_amb],
-                y=[r["y"] for r in rots_amb],
-                z=[r["z"] for r in rots_amb],
-                mode="markers+text",
-                text=[r["nome"] for r in rots_amb],
-                textposition="top center",
-                textfont=dict(size=10, color="#1e293b"),
-                marker=dict(size=6, color="#0284c7", symbol="diamond"),
-                customdata=[f"AMB:{r['id']}" for r in rots_amb],
-                hovertext=[r["info"] for r in rots_amb],
-                hoverinfo="text",
-                name="Ambientes (Clique p/ Editar)",
+    if "ambientes" not in ocultas:
+        rots_amb = modelo_3d.get("rotulos_ambientes", [])
+        if rots_amb:
+            fig.add_trace(
+                go.Scatter3d(
+                    x=[r["x"] for r in rots_amb],
+                    y=[r["y"] for r in rots_amb],
+                    z=[r["z"] for r in rots_amb],
+                    mode="markers+text",
+                    text=[r["nome"] for r in rots_amb],
+                    textposition="top center",
+                    textfont=dict(size=10, color="#1e293b"),
+                    marker=dict(size=6, color="#0284c7", symbol="diamond"),
+                    customdata=[f"AMB:{r['id']}" for r in rots_amb],
+                    hovertext=[r["info"] for r in rots_amb],
+                    hoverinfo="text",
+                    name="Ambientes (Clique p/ Editar)",
+                )
             )
-        )
 
-    # 5. Camadas extras 3D (Estrutura, Lajes, Gesso, Elétrica, Móveis, Gesso Complexo, LED, Iluminação, HVAC)
+    # 5. Camadas extras 3D (todas com showlegend=True para aparecerem e ocultarem na legenda)
     camadas_extras = [
         ("vergas", "Vergas / Contravergas", "#64748b", 0.45, "#334155", 1.2, "legendonly"),
         ("soleiras", "Soleiras de Portas", "#6d4c41", 0.75, "#4e342e", 1.2, True),
         ("pilares", "Pilares Estruturais", "#334155", 0.70, "#1e293b", 2.0, True),
         ("vigas", "Vigas Estruturais", "#8d6e63", 0.55, "#4e342e", 1.8, True),
-        ("gesso", "Forro de Gesso (1,5 cm)", "#e0f7fa", 0.22, "#00acc1", 1.0, "legendonly"),
-        ("laje_piso", "Laje de Piso", "#cbd5e1", 0.30, "#64748b", 1.0, True),
-        ("laje_sup", "Laje Superior", "#b0bec5", 0.18, "#607d8b", 1.0, "legendonly"),
+        ("gesso", "Forro de Gesso (1,5 cm)", "#e0f7fa", 0.25, "#00acc1", 1.0, True),
+        ("laje_piso", "Laje de Piso (Inferior)", "#cbd5e1", 0.30, "#64748b", 1.0, True),
+        ("laje_sup", "Laje Superior", "#b0bec5", 0.22, "#607d8b", 1.0, True),
         ("eletrica", "Caixas Elétricas (4x2 / 4x4)", "#e53935", 0.85, "#b71c1c", 2.0, True),
         ("moveis", "Móveis / Marcenaria (Portas e Caixaria)", "#a1887f", 0.72, "#5d4037", 1.6, True),
         ("bancadas", "Bancadas / Tampos", "#607d8b", 0.82, "#263238", 1.8, True),
@@ -835,6 +844,8 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
     ]
 
     for chave, nome_leg, cor, opac, cor_borda, larg_borda, vis in camadas_extras:
+        if chave in ocultas:
+            continue
         cxs, cys, czs, cii, cjj, ckk, cex, cey, cez = _combinar_para_plotly_mesh(malhas.get(chave, []))
         if not cxs:
             continue
@@ -843,6 +854,7 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
                 x=cxs, y=cys, z=czs, i=cii, j=cjj, k=ckk,
                 color=cor, opacity=opac,
                 name=nome_leg, legendgroup=chave, visible=vis,
+                showlegend=True,
                 flatshading=True, hoverinfo="skip",
             )
         )
@@ -855,118 +867,125 @@ def criar_figura_3d_plotly(modelo_3d: dict, plano_corte: dict | None = None) -> 
         )
 
     # 6. Marcadores clicáveis de Elétrica (ELE:)
-    pts_ele = modelo_3d.get("pontos_eletrica", [])
-    if pts_ele:
-        fig.add_trace(
-            go.Scatter3d(
-                x=[p["x"] for p in pts_ele],
-                y=[p["y"] for p in pts_ele],
-                z=[p["z"] for p in pts_ele],
-                mode="markers",
-                marker=dict(size=8, color="#ff1744", symbol="square", line=dict(color="#fde047", width=1.6)),
-                customdata=[f"ELE:{p['id']}" for p in pts_ele],
-                hovertext=[p["info"] for p in pts_ele],
-                hoverinfo="text",
-                legendgroup="eletrica", showlegend=False,
-                name="Caixas Elétricas (Clique p/ Editar)",
-            )
-        )
-
-    # 7. Marcadores clicáveis de Móveis (MOV:)
-    pts_mov = modelo_3d.get("pontos_moveis", [])
-    if pts_mov:
-        fig.add_trace(
-            go.Scatter3d(
-                x=[p["x"] for p in pts_mov],
-                y=[p["y"] for p in pts_mov],
-                z=[p["z"] for p in pts_mov],
-                mode="markers",
-                marker=dict(size=8, color="#10b981", symbol="diamond", line=dict(color="#fef08a", width=1.6)),
-                customdata=[f"MOV:{p['id']}" for p in pts_mov],
-                hovertext=[p["info"] for p in pts_mov],
-                hoverinfo="text",
-                legendgroup="moveis", showlegend=False,
-                name="Móveis (Clique p/ Editar)",
-            )
-        )
-
-    # 8. Marcadores informativos de Iluminação e HVAC
-    pts_ilum = modelo_3d.get("pontos_iluminacao", [])
-    if pts_ilum:
-        fig.add_trace(
-            go.Scatter3d(
-                x=[p["x"] for p in pts_ilum],
-                y=[p["y"] for p in pts_ilum],
-                z=[p["z"] for p in pts_ilum],
-                mode="markers",
-                marker=dict(size=5, color="#facc15", symbol="circle", line=dict(color="#a16207", width=1.2)),
-                hovertext=[p["info"] for p in pts_ilum],
-                hoverinfo="text",
-                legendgroup="iluminacao", showlegend=False,
-            )
-        )
-
-    pts_hvac = modelo_3d.get("pontos_hvac", [])
-    if pts_hvac:
-        fig.add_trace(
-            go.Scatter3d(
-                x=[p["x"] for p in pts_hvac],
-                y=[p["y"] for p in pts_hvac],
-                z=[p["z"] for p in pts_hvac],
-                mode="markers",
-                marker=dict(size=7, color="#06b6d4", symbol="square", line=dict(color="#ecfeff", width=1.4)),
-                hovertext=[p["info"] for p in pts_hvac],
-                hoverinfo="text",
-                legendgroup="hvac", showlegend=False,
-            )
-        )
-
-    # 9. Múltiplos Telhados (legendgroup individual por telhado)
-    for t_res in modelo_3d.get("telhado_info", {}).get("lista", []):
-        tipo_telha = t_res.get("tipo_telha", "Telha Colonial")
-        cor_telha = "#bf5b37" if "Colonial" in tipo_telha else ("#607d8b" if "Trapezoidal" in tipo_telha else "#90a4ae")
-        cor_borda = "#5d2906" if "Colonial" in tipo_telha else "#263238"
-        grp_tel = f"tel_{t_res['id']}"
-
-        tx, ty, tz, ti, tj, tk = [], [], [], [], [], []
-        ex, ey, ez = [], [], []
-        off = 0
-        for f in list(t_res.get("faces", [])) + list(t_res.get("oitoes", [])):
-            if len(f) < 3:
-                continue
-            for p in f:
-                tx.append(p[0]); ty.append(p[1]); tz.append(p[2])
-            ti.append(off); tj.append(off + 1); tk.append(off + 2)
-            if len(f) == 4:
-                ti.append(off); tj.append(off + 2); tk.append(off + 3)
-            for k_e in range(len(f)):
-                a_e, b_e = f[k_e], f[(k_e + 1) % len(f)]
-                ex.extend([a_e[0], b_e[0], None])
-                ey.extend([a_e[1], b_e[1], None])
-                ez.extend([a_e[2], b_e[2], None])
-            off += len(f)
-
-        if tx:
-            aguas_res = t_res.get("aguas", [])
-            inc_str = " | ".join(f"{a['codigo']}:{a['inclinacao_pct']:.1f}%" for a in aguas_res[:2]) if aguas_res else f"{t_res.get('inclinacao_pct', 0):.1f}%"
-            fig.add_trace(
-                go.Mesh3d(
-                    x=tx, y=ty, z=tz, i=ti, j=tj, k=tk,
-                    color=cor_telha, opacity=0.55,
-                    name=f"Telhado: {t_res['nome']} ({t_res['num_aguas']} • {inc_str})",
-                    legendgroup=grp_tel, flatshading=True, hoverinfo="skip",
-                )
-            )
+    if "eletrica" not in ocultas:
+        pts_ele = modelo_3d.get("pontos_eletrica", [])
+        if pts_ele:
             fig.add_trace(
                 go.Scatter3d(
-                    x=ex, y=ey, z=ez, mode="lines",
-                    line=dict(color=cor_borda, width=1.6),
-                    legendgroup=grp_tel, showlegend=False, hoverinfo="skip",
+                    x=[p["x"] for p in pts_ele],
+                    y=[p["y"] for p in pts_ele],
+                    z=[p["z"] for p in pts_ele],
+                    mode="markers",
+                    marker=dict(size=8, color="#ff1744", symbol="square", line=dict(color="#fde047", width=1.6)),
+                    customdata=[f"ELE:{p['id']}" for p in pts_ele],
+                    hovertext=[p["info"] for p in pts_ele],
+                    hoverinfo="text",
+                    legendgroup="eletrica", showlegend=False,
+                    name="Caixas Elétricas (Clique p/ Editar)",
                 )
             )
 
+    # 7. Marcadores clicáveis de Móveis (MOV:)
+    if "moveis" not in ocultas:
+        pts_mov = modelo_3d.get("pontos_moveis", [])
+        if pts_mov:
+            fig.add_trace(
+                go.Scatter3d(
+                    x=[p["x"] for p in pts_mov],
+                    y=[p["y"] for p in pts_mov],
+                    z=[p["z"] for p in pts_mov],
+                    mode="markers",
+                    marker=dict(size=8, color="#10b981", symbol="diamond", line=dict(color="#fef08a", width=1.6)),
+                    customdata=[f"MOV:{p['id']}" for p in pts_mov],
+                    hovertext=[p["info"] for p in pts_mov],
+                    hoverinfo="text",
+                    legendgroup="moveis", showlegend=False,
+                    name="Móveis (Clique p/ Editar)",
+                )
+            )
+
+    # 8. Marcadores informativos de Iluminação e HVAC
+    if "iluminacao" not in ocultas:
+        pts_ilum = modelo_3d.get("pontos_iluminacao", [])
+        if pts_ilum:
+            fig.add_trace(
+                go.Scatter3d(
+                    x=[p["x"] for p in pts_ilum],
+                    y=[p["y"] for p in pts_ilum],
+                    z=[p["z"] for p in pts_ilum],
+                    mode="markers",
+                    marker=dict(size=5, color="#facc15", symbol="circle", line=dict(color="#a16207", width=1.2)),
+                    hovertext=[p["info"] for p in pts_ilum],
+                    hoverinfo="text",
+                    legendgroup="iluminacao", showlegend=False,
+                )
+            )
+
+    if "hvac" not in ocultas:
+        pts_hvac = modelo_3d.get("pontos_hvac", [])
+        if pts_hvac:
+            fig.add_trace(
+                go.Scatter3d(
+                    x=[p["x"] for p in pts_hvac],
+                    y=[p["y"] for p in pts_hvac],
+                    z=[p["z"] for p in pts_hvac],
+                    mode="markers",
+                    marker=dict(size=7, color="#06b6d4", symbol="square", line=dict(color="#ecfeff", width=1.4)),
+                    hovertext=[p["info"] for p in pts_hvac],
+                    hoverinfo="text",
+                    legendgroup="hvac", showlegend=False,
+                )
+            )
+
+    # 9. Múltiplos Telhados (legendgroup individual por telhado + showlegend=True!)
+    if "telhado" not in ocultas:
+        for t_res in modelo_3d.get("telhado_info", {}).get("lista", []):
+            if t_res["id"] in ocultas:
+                continue
+            tipo_telha = t_res.get("tipo_telha", "Telha Colonial")
+            cor_telha = "#bf5b37" if "Colonial" in tipo_telha else ("#607d8b" if "Trapezoidal" in tipo_telha else "#90a4ae")
+            cor_borda = "#5d2906" if "Colonial" in tipo_telha else "#263238"
+            grp_tel = f"tel_{t_res['id']}"
+
+            tx, ty, tz, ti, tj, tk = [], [], [], [], [], []
+            ex, ey, ez = [], [], []
+            off = 0
+            for f in list(t_res.get("faces", [])) + list(t_res.get("oitoes", [])):
+                if len(f) < 3:
+                    continue
+                for p in f:
+                    tx.append(p[0]); ty.append(p[1]); tz.append(p[2])
+                ti.append(off); tj.append(off + 1); tk.append(off + 2)
+                if len(f) == 4:
+                    ti.append(off); tj.append(off + 2); tk.append(off + 3)
+                for k_e in range(len(f)):
+                    a_e, b_e = f[k_e], f[(k_e + 1) % len(f)]
+                    ex.extend([a_e[0], b_e[0], None])
+                    ey.extend([a_e[1], b_e[1], None])
+                    ez.extend([a_e[2], b_e[2], None])
+                off += len(f)
+
+            if tx:
+                aguas_res = t_res.get("aguas", [])
+                inc_str = " | ".join(f"{a['codigo']}:{a['inclinacao_pct']:.1f}%" for a in aguas_res[:2]) if aguas_res else f"{t_res.get('inclinacao_pct', 0):.1f}%"
+                fig.add_trace(
+                    go.Mesh3d(
+                        x=tx, y=ty, z=tz, i=ti, j=tj, k=tk,
+                        color=cor_telha, opacity=0.55,
+                        name=f"Telhado: {t_res['nome']} ({t_res['num_aguas']} • {inc_str})",
+                        legendgroup=grp_tel, showlegend=True, flatshading=True, hoverinfo="skip",
+                    )
+                )
+                fig.add_trace(
+                    go.Scatter3d(
+                        x=ex, y=ey, z=ez, mode="lines",
+                        line=dict(color=cor_borda, width=1.6),
+                        legendgroup=grp_tel, showlegend=False, hoverinfo="skip",
+                    )
+                )
+
     # 10. Plano de corte/vista ativo (se houver)
-    if plano_corte:
+    if plano_corte and "plano_corte" not in ocultas:
         x1, y1, x2, y2 = plano_corte["x1"], plano_corte["y1"], plano_corte["x2"], plano_corte["y2"]
         nx, ny = plano_corte["nx"], plano_corte["ny"]
         xm, ym = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
