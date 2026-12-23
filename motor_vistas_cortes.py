@@ -36,6 +36,11 @@ try:
 except Exception:
     mhvac = None
 
+try:
+    from motores import motor_lajes as mlaj
+except Exception:
+    mlaj = None
+
 
 # ==============================================================================
 # CONFIGURAÇÕES DE LAYERS, CORES E OPÇÕES DE SAÍDA (2D PLOTLY & DXF)
@@ -683,10 +688,12 @@ def gerar_vista_ou_corte(
         return rx * tx + ry * ty, rx * nx + ry * ny
 
     z_piso_base = float(cfg_global.get("nivel_piso_base", 0.0))
+    tem_laje_piso = bool(cfg_global.get("tem_laje_piso", True))
     esp_piso = float(cfg_global.get("espessura_laje_piso", 0.12))
     z_laje_sup = float(cfg_global.get("nivel_laje_sup", 2.90))
+    tem_laje_sup = bool(cfg_global.get("tem_laje_sup", True))
     esp_laje_sup = float(cfg_global.get("espessura_laje_sup", 0.12))
-    z_topo_laje = z_laje_sup + esp_laje_sup
+    z_topo_laje = z_laje_sup + (esp_laje_sup if tem_laje_sup else 0.0)
     amb_por_nome = {a["nome"]: a for a in dados.get("ambientes", [])}
     superficies_tel = preparar_superficies_telhados(dados, cfg_global, z_topo_laje=z_topo_laje)
 
@@ -1335,21 +1342,47 @@ def gerar_vista_ou_corte(
     if telhados_em_corte_segs:
         segmentos.extend(telhados_em_corte_segs)
 
-    # 8. Lajes inferior e superior
+    # 8. Lajes inferior e superior (opcionais e recortadas pelas dimensões reais das layers)
     if eh_fachada and u_vis_lista:
         u_edif_min, u_edif_max = min(u_vis_lista), max(u_vis_lista)
     else:
         u_edif_min, u_edif_max = 0.0, L_plano
 
-    segmentos.extend(_retangulo_linhas(u_edif_min, z_piso_base - esp_piso, u_edif_max, z_piso_base, "lajes_corte"))
-    segmentos.extend(_retangulo_linhas(u_edif_min, z_laje_sup, u_edif_max, z_topo_laje, "lajes_corte"))
-    if not eh_fachada:
-        add_hachura(u_edif_min, z_piso_base - esp_piso, u_edif_max, z_piso_base, "concreto")
-        add_hachura(u_edif_min, z_laje_sup, u_edif_max, z_topo_laje, "concreto")
+    if mlaj is not None:
+        lajes_piso_at = mlaj.obter_poligonos_laje_ativos(dados, cfg_global, tipo="piso")
+        lajes_sup_at = mlaj.obter_poligonos_laje_ativos(dados, cfg_global, tipo="sup")
+        trechos_lp = mlaj.calcular_trechos_laje_no_plano(
+            lajes_piso_at, x1, y1, tx, ty, nx, ny, L_plano, profundidade,
+            eh_fachada=eh_fachada, eh_vista_interna=eh_vista_interna,
+            u_edif_min=u_edif_min, u_edif_max=u_edif_max,
+        )
+        trechos_ls = mlaj.calcular_trechos_laje_no_plano(
+            lajes_sup_at, x1, y1, tx, ty, nx, ny, L_plano, profundidade,
+            eh_fachada=eh_fachada, eh_vista_interna=eh_vista_interna,
+            u_edif_min=u_edif_min, u_edif_max=u_edif_max,
+        )
     else:
+        trechos_lp = [(u_edif_min, u_edif_max)] if tem_laje_piso else []
+        trechos_ls = [(u_edif_min, u_edif_max)] if tem_laje_sup else []
+
+    desenhou_lp = False
+    for ua_l, ub_l in trechos_lp:
+        segmentos.extend(_retangulo_linhas(ua_l, z_piso_base - esp_piso, ub_l, z_piso_base, "lajes_corte"))
+        if not eh_fachada:
+            add_hachura(ua_l, z_piso_base - esp_piso, ub_l, z_piso_base, "concreto")
+        desenhou_lp = True
+
+    desenhou_ls = False
+    for ua_l, ub_l in trechos_ls:
+        segmentos.extend(_retangulo_linhas(ua_l, z_laje_sup, ub_l, z_laje_sup + esp_laje_sup, "lajes_corte"))
+        if not eh_fachada:
+            add_hachura(ua_l, z_laje_sup, ub_l, z_laje_sup + esp_laje_sup, "concreto")
+        desenhou_ls = True
+
+    if eh_fachada:
         segmentos.append({"camada": "simbolos", "pts": [(u_edif_min - 0.50, z_piso_base), (u_edif_max + 0.50, z_piso_base)]})
 
-    # 9. Cotas verticais automáticas (apenas para elementos e ambientes realmente visíveis)
+    # 9. Cotas verticais automáticas (apenas para elementos, lajes e ambientes realmente existentes)
     for e_min, e_max, z_ref, z_inf, z_sup, eh_porta, esq in sorted(esquadrias_em_vista, key=lambda x: x[0]):
         u_mid = 0.5 * (e_min + e_max)
         z_teto_ref = z_laje_sup
@@ -1382,21 +1415,21 @@ def gerar_vista_ou_corte(
 
     if trechos_ambientes:
         _, _, z_p_ref, z_teto_ref, z_g1_ref, tem_g_ref, _ = trechos_ambientes[0]
-        if not eh_fachada:
+        if (not eh_fachada) and desenhou_lp:
             add_cota_v(u_cad1, u_edif_max, z_piso_base - esp_piso, z_piso_base, "")
         add_cota_v(u_cad1, u_edif_max, z_p_ref, z_teto_ref, "PD")
-        if tem_g_ref and (z_laje_sup - z_g1_ref) >= 0.04:
+        if tem_g_ref and desenhou_ls and (z_laje_sup - z_g1_ref) >= 0.04:
             add_cota_v(u_cad1, u_edif_max, z_g1_ref, z_laje_sup, "")
-        if not eh_fachada:
-            add_cota_v(u_cad1, u_edif_max, z_laje_sup, z_topo_laje, "")
-        if tem_g_ref:
+        if (not eh_fachada) and desenhou_ls:
+            add_cota_v(u_cad1, u_edif_max, z_laje_sup, z_laje_sup + esp_laje_sup, "")
+        if tem_g_ref and desenhou_ls:
             add_cota_v(u_cad2, u_edif_max, z_piso_base, z_laje_sup, "P-LAJE")
     else:
-        if not eh_fachada:
+        if (not eh_fachada) and desenhou_lp:
             add_cota_v(u_cad1, u_edif_max, z_piso_base - esp_piso, z_piso_base, "")
         add_cota_v(u_cad1, u_edif_max, z_piso_base, z_laje_sup, "PD")
-        if not eh_fachada:
-            add_cota_v(u_cad1, u_edif_max, z_laje_sup, z_topo_laje, "")
+        if (not eh_fachada) and desenhou_ls:
+            add_cota_v(u_cad1, u_edif_max, z_laje_sup, z_laje_sup + esp_laje_sup, "")
 
     if not eh_vista_interna and (z_cumeeira_max - z_base_tel_min) >= 0.05:
         add_cota_v(u_cad1, u_edif_max, z_base_tel_min, z_cumeeira_max, "CUM")
@@ -1409,8 +1442,11 @@ def gerar_vista_ou_corte(
                 add_cota_v(u_pd_int, u_pd_int, z_p, z_teto_a, "PD")
                 pos_cotas_usadas.append(u_pd_int)
 
-    # 10. Cotas de nível à esquerda
-    for z_val, rot in [(z_piso_base, f"N.P. {z_piso_base:+.2f}"), (z_laje_sup, f"LAJE {z_laje_sup:+.2f}")]:
+    # 10. Cotas de nível à esquerda (só mostra LAJE superior se ela existir!)
+    niveis_esq = [(z_piso_base, f"N.P. {z_piso_base:+.2f}")]
+    if desenhou_ls:
+        niveis_esq.append((z_laje_sup, f"LAJE {z_laje_sup:+.2f}"))
+    for z_val, rot in niveis_esq:
         segmentos.append({"camada": "simbolos", "pts": [(u_edif_min - 0.45, z_val), (u_edif_min - 0.05, z_val)]})
         textos.append({"camada": "textos", "u": u_edif_min - 0.50, "z": z_val + 0.04, "texto": rot, "h": 0.08})
 
@@ -1536,6 +1572,24 @@ def criar_figura_planta_2d_plotly(
         if ex:
             fig.add_trace(go.Scatter(x=ex, y=ey, mode="lines", line=dict(color=cor_e, width=3.5), name=nome_e))
             fig.add_trace(go.Scatter(x=etx, y=ety, mode="text", text=elbl, textfont=dict(color=cor_e, size=9), showlegend=False))
+
+    for ch_lj, cor_lj, nome_lj in [
+        ("lajes_piso", "#94a3b8", "Laje de Piso (Layer)"),
+        ("lajes_sup", "#38bdf8", "Laje Superior (Layer)"),
+    ]:
+        ljs_p = [lj for lj in dados.get(ch_lj, []) if lj.get("ativo", True) and len(lj.get("poligono", [])) >= 4]
+        if ljs_p:
+            lx_p, ly_p = [], []
+            for lj in ljs_p:
+                lx_p.extend([pt[0] for pt in lj["poligono"]] + [None])
+                ly_p.extend([pt[1] for pt in lj["poligono"]] + [None])
+            fig.add_trace(
+                go.Scatter(
+                    x=lx_p, y=ly_p, mode="lines",
+                    line=dict(color=cor_lj, width=1.6, dash="dot"),
+                    name=nome_lj, hoverinfo="skip",
+                )
+            )
 
     pils = dados.get("pilares", [])
     if pils:

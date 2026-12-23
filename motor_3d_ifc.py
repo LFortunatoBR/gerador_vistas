@@ -30,6 +30,11 @@ try:
 except Exception:
     mhvac = None
 
+try:
+    from motores import motor_lajes as mlaj
+except Exception:
+    mlaj = None
+
 
 # ==============================================================================
 # UTILITÁRIOS GEOMÉTRICOS 3D (VÉRTICES MÍNIMOS / PRISMAS QUADRILÁTEROS)
@@ -413,10 +418,12 @@ def gerar_geometria_telhados(dados: dict, cfg_global: dict, z_base_padrao: float
 
 def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
     z_piso_base = float(cfg_global.get("nivel_piso_base", 0.0))
+    tem_laje_piso = bool(cfg_global.get("tem_laje_piso", True))
     esp_laje_piso = float(cfg_global.get("espessura_laje_piso", 0.12))
     z_laje_sup = float(cfg_global.get("nivel_laje_sup", 2.90))
+    tem_laje_sup = bool(cfg_global.get("tem_laje_sup", True))
     esp_laje_sup = float(cfg_global.get("espessura_laje_sup", 0.12))
-    z_topo_laje = z_laje_sup + esp_laje_sup
+    z_topo_laje = z_laje_sup + (esp_laje_sup if tem_laje_sup else 0.0)
 
     amb_por_nome = {a["nome"]: a for a in dados.get("ambientes", [])}
 
@@ -568,14 +575,24 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         if v_v:
             malhas["vigas"].append((v_v, q_v))
 
-    # 5. Lajes de Piso e Superior
-    bminx, bminy, bmaxx, bmaxy = dados.get("bounds_gerais", [0.0, 0.0, 8.0, 6.0])
-    v_lp, q_lp = _prisma_eixo_alinhado(bminx - 0.15, bminy - 0.15, bmaxx + 0.15, bmaxy + 0.15, z_piso_base - esp_laje_piso, z_piso_base)
-    if v_lp:
-        malhas["laje_piso"].append((v_lp, q_lp))
-    v_ls, q_ls = _prisma_eixo_alinhado(bminx - 0.15, bminy - 0.15, bmaxx + 0.15, bmaxy + 0.15, z_laje_sup, z_topo_laje)
-    if v_ls:
-        malhas["laje_sup"].append((v_ls, q_ls))
+    # 5. Lajes de Piso e Superior (opcionais e restritas às layers reais quando mapeadas)
+    if mlaj is not None:
+        lajes_piso_at = mlaj.obter_poligonos_laje_ativos(dados, cfg_global, tipo="piso")
+        lajes_sup_at = mlaj.obter_poligonos_laje_ativos(dados, cfg_global, tipo="sup")
+        if lajes_piso_at:
+            malhas["laje_piso"].extend(mlaj.gerar_malhas_3d_laje(lajes_piso_at, z_piso_base - esp_laje_piso, z_piso_base))
+        if lajes_sup_at:
+            malhas["laje_sup"].extend(mlaj.gerar_malhas_3d_laje(lajes_sup_at, z_laje_sup, z_laje_sup + esp_laje_sup))
+    else:
+        bminx, bminy, bmaxx, bmaxy = dados.get("bounds_gerais", [0.0, 0.0, 8.0, 6.0])
+        if tem_laje_piso:
+            v_lp, q_lp = _prisma_eixo_alinhado(bminx - 0.15, bminy - 0.15, bmaxx + 0.15, bmaxy + 0.15, z_piso_base - esp_laje_piso, z_piso_base)
+            if v_lp:
+                malhas["laje_piso"].append((v_lp, q_lp))
+        if tem_laje_sup:
+            v_ls, q_ls = _prisma_eixo_alinhado(bminx - 0.15, bminy - 0.15, bmaxx + 0.15, bmaxy + 0.15, z_laje_sup, z_laje_sup + esp_laje_sup)
+            if v_ls:
+                malhas["laje_sup"].append((v_ls, q_ls))
 
     # 6. Ambientes (forros de gesso 1,5cm + rótulos clicáveis)
     rotulos_ambientes = []
@@ -1230,20 +1247,24 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
         if pl_v and pds_v:
             elementos.append(add(f"IFCBEAM('{_ifc_guid()}',#{owner},'{normalizar_texto(vg['id'])}',$,$,#{pl_v},#{pds_v},$,.BEAM.)"))
 
-    # Lajes e Forros de Gesso
-    bminx, bminy, bmaxx, bmaxy = dados.get("bounds_gerais", [0, 0, 8, 6])
-    cx_b, cy_b = 0.5 * (bminx + bmaxx), 0.5 * (bminy + bmaxy)
-    lx_b, ly_b = (bmaxx - bminx) + 0.3, (bmaxy - bminy) + 0.3
-    esp_p = float(cfg_global.get("espessura_laje_piso", 0.12))
-    esp_s = float(cfg_global.get("espessura_laje_sup", 0.12))
+    # Lajes (respeitando ativação/exclusão e geometria real extraída das layers)
+    tem_lp_ifc = bool(cfg_global.get("tem_laje_piso", True))
+    tem_ls_ifc = bool(cfg_global.get("tem_laje_sup", True))
+    if tem_lp_ifc and malhas.get("laje_piso"):
+        faces_lp = []
+        for vm, qm in malhas.get("laje_piso", []):
+            faces_lp.extend(_malha_para_faces_3d(vm, qm))
+        pl_lp, pds_lp = criar_superficie_faces(faces_lp)
+        if pl_lp and pds_lp:
+            elementos.append(add(f"IFCSLAB('{_ifc_guid()}',#{owner},'Laje_Piso',$,$,#{pl_lp},#{pds_lp},$,.FLOOR.)"))
 
-    pl_lp, pds_lp = criar_extrusao_retangular(cx_b, cy_b, z_piso - esp_p, lx_b, ly_b, esp_p, 0.0)
-    if pl_lp:
-        elementos.append(add(f"IFCSLAB('{_ifc_guid()}',#{owner},'Laje_Piso',$,$,#{pl_lp},#{pds_lp},$,.FLOOR.)"))
-
-    pl_ls, pds_ls = criar_extrusao_retangular(cx_b, cy_b, z_laje, lx_b, ly_b, esp_s, 0.0)
-    if pl_ls:
-        elementos.append(add(f"IFCSLAB('{_ifc_guid()}',#{owner},'Laje_Superior',$,$,#{pl_ls},#{pds_ls},$,.ROOF.)"))
+    if tem_ls_ifc and malhas.get("laje_sup"):
+        faces_ls = []
+        for vm, qm in malhas.get("laje_sup", []):
+            faces_ls.extend(_malha_para_faces_3d(vm, qm))
+        pl_ls, pds_ls = criar_superficie_faces(faces_ls)
+        if pl_ls and pds_ls:
+            elementos.append(add(f"IFCSLAB('{_ifc_guid()}',#{owner},'Laje_Superior',$,$,#{pl_ls},#{pds_ls},$,.ROOF.)"))
 
     for amb in dados.get("ambientes", []):
         if not amb.get("tem_gesso", True):
