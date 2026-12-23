@@ -21,9 +21,11 @@ import motor_planta_moveis_2d as mp2d
 import motor_vistas_cortes as mvc
 
 from core import projeto_schema as pschema
+from motores import motor_eletrica_nbr5410 as mel
 from motores import motor_lajes as mlaj
 from motores import motor_planta_infra_2d as mpi2d
 from abas import aba_3d as ui_3d
+from abas import aba_eletrica_nbr5410 as ui_ele_nbr
 from abas import aba_esquadrias as ui_esq
 from abas import aba_gesso_luz as ui_gesso
 from abas import aba_hvac_analises as ui_hvac
@@ -65,6 +67,8 @@ if "versao_editor_ilum" not in st.session_state:
     st.session_state.versao_editor_ilum = 0
 if "versao_editor_hvac" not in st.session_state:
     st.session_state.versao_editor_hvac = 0
+if "versao_editor_quadros" not in st.session_state:
+    st.session_state.versao_editor_quadros = 0
 if "versao_widgets_dxf" not in st.session_state:
     st.session_state.versao_widgets_dxf = 0
 if "historico_ambientes" not in st.session_state:
@@ -508,7 +512,7 @@ def _renomear_ambiente_em_todo_projeto(dados_atual: dict, nome_antigo: str, nome
     for el in dados_atual.get("eletrica", []):
         if el.get("ambiente") == nome_antigo:
             el["ambiente"] = novo
-    for ch_extra in ("moveis", "gesso_complexo", "iluminacao", "hvac"):
+    for ch_extra in ("moveis", "gesso_complexo", "iluminacao", "hvac", "quadros_eletricos"):
         for it in dados_atual.get(ch_extra, []):
             if it.get("ambiente") == nome_antigo:
                 it["ambiente"] = novo
@@ -637,8 +641,20 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         if amb_sel and novo_nome_amb and novo_nome_amb != amb_sel:
             amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
 
+        quadro_n = str(cmd.get("quadro_id", el_alvo.get("quadro_id", "QDG"))).strip() or "QDG"
+        circ_n = str(cmd.get("circuito", el_alvo.get("circuito", "C01"))).strip().upper() or "C01"
+        equip_n = str(cmd.get("equipamento", el_alvo.get("equipamento", ""))).strip()
+        pot_n = max(0.0, min(20000.0, float(cmd.get("potencia_w", el_alvo.get("potencia_w", 100.0)))))
+        tens_n = int(cmd.get("tensao_v", el_alvo.get("tensao_v", 127)))
+
         el_alvo["caixa"] = caixa_n
         el_alvo["funcao"] = funcao_n
+        el_alvo["quadro_id"] = quadro_n
+        el_alvo["circuito"] = circ_n
+        if equip_n:
+            el_alvo["equipamento"] = equip_n
+        el_alvo["potencia_w"] = round(pot_n, 1)
+        el_alvo["tensao_v"] = tens_n
         el_alvo["ambiente"] = amb_final
         el_alvo["altura_m"] = round(altura_n, 3)
         el_alvo["ativa"] = ativa_n
@@ -651,7 +667,7 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         st.session_state.versao_editor_ele += 1
         st.session_state.versao_editor_amb += 1
         _limpar_cache_lotes()
-        st.toast(f"{elid} atualizado ({caixa_n} • {funcao_n} • h={altura_n:.2f}m • {amb_final or 'Sem ambiente'})!", icon="⚡")
+        st.toast(f"{elid} atualizado ({quadro_n}/{circ_n} • {pot_n:.0f}W/{tens_n}V • h={altura_n:.2f}m)!", icon="⚡")
         return True
 
     if acao == "EDIT_MOV":
@@ -721,6 +737,8 @@ def _defaults_layer_com_memoria(chave: str, layers_disp: list[str], sugestoes: d
         return mlaj.sugerir_layers_laje(layers_disp, tipo="piso")
     if chave == "laje_sup":
         return mlaj.sugerir_layers_laje(layers_disp, tipo="sup")
+    if chave == "quadros_eletricos":
+        return mel.sugerir_layers_quadros_eletricos(layers_disp)
     sug_cat = sugestoes.get(chave, [])
     if chave == "paredes" and not sug_cat:
         return layers_disp[:1]
@@ -934,6 +952,12 @@ with st.sidebar:
             default=_defaults_layer_com_memoria("eletrica", layers_disp, sug, mapa_salvo),
             key=f"ms_ele_{vw}",
         )
+        l_quadros_ele = st.multiselect(
+            "Quadros de Luz / Disj. Entrada (QDG, QDS - Opcional)",
+            layers_disp,
+            default=_defaults_layer_com_memoria("quadros_eletricos", layers_disp, sug, mapa_salvo),
+            key=f"ms_qele_{vw}",
+        )
         l_textos = st.multiselect(
             "Textos de Ambientes",
             layers_disp,
@@ -953,6 +977,7 @@ with st.sidebar:
             "pilares": l_pilares,
             "vigas": l_vigas,
             "eletrica": l_eletrica,
+            "quadros_eletricos": l_quadros_ele,
             "textos": l_textos,
         }
 
@@ -989,6 +1014,9 @@ with st.sidebar:
                 lp_ext, ls_ext = mlaj.extrair_lajes_do_dxf(st.session_state.dxf_bytes, l_laje_piso, l_laje_sup, escala=escala)
                 dados_sync["lajes_piso"] = lp_ext
                 dados_sync["lajes_sup"] = ls_ext
+                qds_ext = mel.extrair_quadros_dxf(st.session_state.dxf_bytes, l_quadros_ele, escala=escala, ambientes=dados_sync.get("ambientes", []))
+                if qds_ext:
+                    dados_sync["quadros_eletricos"] = qds_ext
                 ui_pav.aplicar_dxf_no_pavimento_ativo(st.session_state.dados_planta, dados_sync, st.session_state.cfg_global, preservar_moveis=True)
                 st.session_state.historico_ambientes = []
                 st.session_state.versao_editor_esq += 1
@@ -1023,6 +1051,9 @@ with st.sidebar:
                 lp_ext, ls_ext = mlaj.extrair_lajes_do_dxf(st.session_state.dxf_bytes, l_laje_piso, l_laje_sup, escala=escala)
                 dados_zero["lajes_piso"] = lp_ext
                 dados_zero["lajes_sup"] = ls_ext
+                qds_ext = mel.extrair_quadros_dxf(st.session_state.dxf_bytes, l_quadros_ele, escala=escala, ambientes=dados_zero.get("ambientes", []))
+                if qds_ext:
+                    dados_zero["quadros_eletricos"] = qds_ext
                 ui_pav.aplicar_dxf_no_pavimento_ativo(st.session_state.dados_planta, dados_zero, st.session_state.cfg_global, preservar_moveis=False)
                 st.session_state.operacoes_ambientes = []
                 st.session_state.historico_ambientes = []
@@ -1053,6 +1084,9 @@ with st.sidebar:
                 lp_ext, ls_ext = mlaj.extrair_lajes_do_dxf(st.session_state.dxf_bytes, l_laje_piso, l_laje_sup, escala=escala)
                 st.session_state.dados_planta["lajes_piso"] = lp_ext
                 st.session_state.dados_planta["lajes_sup"] = ls_ext
+                qds_ext = mel.extrair_quadros_dxf(st.session_state.dxf_bytes, l_quadros_ele, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []))
+                if qds_ext:
+                    st.session_state.dados_planta["quadros_eletricos"] = qds_ext
                 st.session_state.operacoes_ambientes = []
                 st.session_state.historico_ambientes = []
                 st.session_state.resumo_sync_dxf = ""
@@ -1096,6 +1130,7 @@ dados.setdefault("moveis", [])
 for i_mv, mv_chk in enumerate(dados["moveis"], start=1):
     mmov.normalizar_movel_dict(mv_chk, idx=i_mv)
 pschema.garantir_estrutura_projeto(dados, cfg)
+mel.normalizar_pontos_eletricos_projeto(dados, cfg)
 
 # Aplica imediatamente qualquer edição enviada pelo clique 3D ou plantas 2D interativas
 if _processar_comando_edicao_3d(dados):
@@ -1134,13 +1169,14 @@ m5.metric("Pilares / Vigas", f"{len(dados['pilares'])} / {len(dados['vigas'])}")
 m6.metric("Pontos Elétricos", sum(1 for el in dados.get("eletrica", []) if el.get("ativa", True)))
 m7.metric("Móveis Ativos", len(mov_ativos))
 
-aba_3d, aba_esq, aba_moveis, aba_gesso, aba_hvac, aba_param, aba_cortes, aba_export = st.tabs(
+aba_3d, aba_esq, aba_moveis, aba_gesso, aba_hvac, aba_ele_nbr, aba_param, aba_cortes, aba_export = st.tabs(
     [
         "🧊 Maquete 3D (Raio-X BIM)",
         "🚪🪟 Portas & Janelas",
         "🪑 Móveis & Marcenaria",
         "💡 Gesso Complexo & Iluminação",
         "❄️ AC & Análises (Lux / BTU)",
+        "⚡ Elétrica & NBR 5410",
         "⚙️ Ambientes, Telhados, Elétrica & Estrutura",
         "✂️ Cortes, Vistas Internas & Fachadas",
         "📦 Exportar Lote DXF & Maquete 3D / IFC",
@@ -1189,6 +1225,16 @@ with aba_hvac:
         st,
         "AC & Análises",
         ui_hvac.renderizar_aba_hvac_analises,
+        dados,
+        cfg,
+        _limpar_cache_lotes,
+    )
+
+with aba_ele_nbr:
+    pschema.executar_aba_segura(
+        st,
+        "Elétrica & NBR 5410",
+        ui_ele_nbr.renderizar_aba_eletrica_nbr5410,
         dados,
         cfg,
         _limpar_cache_lotes,

@@ -12,6 +12,11 @@ try:
 except Exception:
     mmov = None
 
+try:
+    from catalogos import catalogo_eletrica as cele
+except Exception:
+    cele = None
+
 
 OPCOES_FUNCAO_ELE_4X2_PADRAO = [
     "Tomada Simples",
@@ -45,7 +50,7 @@ def _safe_json(obj) -> str:
     return json.dumps(obj, ensure_ascii=False).replace("</", "<\\/")
 
 
-def _montar_catalogos(opcoes_ele_4x2=None, opcoes_ele_4x4=None) -> tuple[dict, dict, dict]:
+def _montar_catalogos(dados: dict, opcoes_ele_4x2=None, opcoes_ele_4x4=None) -> tuple[dict, dict, dict]:
     cat_esq = {
         "tip_porta": list(getattr(mesq, "OPCOES_TIPOLOGIA_PORTA", ["Abrir (1 Folha)", "Correr (2 Folhas)"])),
         "tip_janela": list(getattr(mesq, "OPCOES_TIPOLOGIA_JANELA", ["Correr (2 Folhas)", "Basculante (1 Módulo)"])),
@@ -53,9 +58,33 @@ def _montar_catalogos(opcoes_ele_4x2=None, opcoes_ele_4x4=None) -> tuple[dict, d
         "mat_janela": list(getattr(mesq, "OPCOES_MATERIAL_JANELA", ["Alumínio + Vidro", "Vidro Temperado"])),
         "sentidos": list(getattr(mesq, "OPCOES_SENTIDO_ABERTURA", ["Direita", "Esquerda", "Simétrico / Central"])),
     }
+
+    quadros_disp = [
+        q["id"]
+        for q in dados.get("quadros_eletricos", [])
+        if q.get("ativo", True) and q.get("tipo") != "ENTRADA"
+    ] or ["QDG"]
+
+    equips_map = {}
+    if cele is not None:
+        for k_eq, v_eq in cele.CATALOGO_EQUIPAMENTOS_ELETRICOS.items():
+            equips_map[k_eq] = {
+                "potencia_w": float(v_eq["potencia_w"]),
+                "tensao_pref": int(v_eq["tensao_pref"]),
+            }
+    else:
+        equips_map = {
+            "Tomada de Uso Geral (TUG 100 VA)": {"potencia_w": 100.0, "tensao_pref": 127},
+            "Tomada Cozinha / Bancada (TUG 600 VA)": {"potencia_w": 600.0, "tensao_pref": 127},
+            "Chuveiro Elétrico 6.800W": {"potencia_w": 6800.0, "tensao_pref": 220},
+        }
+
     cat_ele = {
         "f_4x2": list(opcoes_ele_4x2 or OPCOES_FUNCAO_ELE_4X2_PADRAO),
         "f_4x4": list(opcoes_ele_4x4 or OPCOES_FUNCAO_ELE_4X4_PADRAO),
+        "quadros": quadros_disp,
+        "equipamentos": list(equips_map.keys()),
+        "equip_specs": equips_map,
     }
     cat_mov = {
         "categorias": list(getattr(mmov, "OPCOES_CATEGORIA_MOVEL", ["Armário Baixo / Balcão", "Guarda-Roupa / Closet"])),
@@ -108,6 +137,11 @@ def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
             "caixa": el.get("caixa", "4x2"),
             "funcao": el.get("funcao", "Tomada Simples"),
             "altura_m": round(float(el.get("altura_m", 0.30)), 3),
+            "quadro_id": str(el.get("quadro_id") or "QDG"),
+            "circuito": str(el.get("circuito") or "C01"),
+            "equipamento": str(el.get("equipamento") or "Tomada de Uso Geral (TUG 100 VA)"),
+            "potencia_w": round(float(el.get("potencia_w", 100.0)), 1),
+            "tensao_v": int(el.get("tensao_v", 127)),
             "ativa": bool(el.get("ativa", True)),
         }
         for el in dados.get("eletrica", [])
@@ -250,7 +284,7 @@ _TEMPLATE_HTML_MODAL_3D = """
             if (!m) {
                 m = parentDoc.createElement('div');
                 m.id = 'gv-modal-edit-3d';
-                m.style.cssText = 'display:none; position:fixed; top:50%; left:50%; transform:translate(-50%, -50%); width:450px; max-width:94vw; max-height:90vh; overflow-y:auto; background:#0f172a; color:#f8fafc; border:2px solid #38bdf8; border-radius:12px; padding:18px 20px; z-index:999999; box-shadow:0 22px 55px rgba(0,0,0,0.78); font-family:sans-serif; font-size:13px;';
+                m.style.cssText = 'display:none; position:fixed; top:50%; left:50%; transform:translate(-50%, -50%); width:465px; max-width:94vw; max-height:92vh; overflow-y:auto; background:#0f172a; color:#f8fafc; border:2px solid #38bdf8; border-radius:12px; padding:18px 20px; z-index:999999; box-shadow:0 22px 55px rgba(0,0,0,0.78); font-family:sans-serif; font-size:13px;';
                 parentDoc.body.appendChild(m);
             }
             return m;
@@ -285,7 +319,7 @@ _TEMPLATE_HTML_MODAL_3D = """
             return isNaN(v) ? padrao : v;
         }
 
-        // ---- Helpers globais chamados pelos botões do modal ----
+        // ---- Helpers globais dos modais ----
         parentWin.__gvFecharModal = function() {
             const m = parentDoc.getElementById('gv-modal-edit-3d');
             if (m) m.style.display = 'none';
@@ -363,6 +397,19 @@ _TEMPLATE_HTML_MODAL_3D = """
             }
         };
 
+        parentWin.__gvSyncEleEquip = function() {
+            const selEq = parentDoc.getElementById('gv-ele-equip');
+            const inpPot = parentDoc.getElementById('gv-ele-pot');
+            const selTens = parentDoc.getElementById('gv-ele-tensao');
+            const catE = parentWin.__gvCatEle || {};
+            const specs = catE.equip_specs || {};
+            if (selEq && specs[selEq.value]) {
+                const sp = specs[selEq.value];
+                if (inpPot) inpPot.value = Number(sp.potencia_w).toFixed(0);
+                if (selTens) selTens.value = String(sp.tensao_pref);
+            }
+        };
+
         parentWin.__gvSyncMovAmbInput = function() {
             const sel = parentDoc.getElementById('gv-mov-amb-sel');
             const inp = parentDoc.getElementById('gv-mov-amb-rename');
@@ -419,6 +466,11 @@ _TEMPLATE_HTML_MODAL_3D = """
                 id: elid,
                 caixa: parentDoc.getElementById('gv-ele-caixa').value,
                 funcao: parentDoc.getElementById('gv-ele-funcao').value,
+                quadro_id: parentDoc.getElementById('gv-ele-quadro').value,
+                circuito: parentDoc.getElementById('gv-ele-circuito').value,
+                equipamento: parentDoc.getElementById('gv-ele-equip').value,
+                potencia_w: lerNum('gv-ele-pot', 100.0),
+                tensao_v: Math.round(lerNum('gv-ele-tensao', 127)),
                 ambiente_sel: parentDoc.getElementById('gv-ele-amb-sel').value,
                 novo_nome_amb: parentDoc.getElementById('gv-ele-amb-rename').value,
                 altura_m: lerNum('gv-ele-alt', 0.30),
@@ -610,7 +662,7 @@ _TEMPLATE_HTML_MODAL_3D = """
             modal.style.display = 'block';
         }
 
-        // ---- Modal 3: Caixas Elétricas (4x2 / 4x4) ----
+        // ---- Modal 3: Caixas Elétricas (4x2 / 4x4 + Quadro + Circuito + Equipamento + Carga W) ----
         function abrirModalEle(elid) {
             const info = parentWin.__gvMetaEle && parentWin.__gvMetaEle[elid];
             if (!info) return;
@@ -619,44 +671,80 @@ _TEMPLATE_HTML_MODAL_3D = """
             const optsAmb = '<option value="">(Sem ambiente)</option>' + montarOpts(parentWin.__gvListaAmbs || [], info.ambiente);
             const listaF = info.caixa === '4x4' ? catE.f_4x4 : catE.f_4x2;
             const optsFunc = montarOpts(listaF, info.funcao);
+            const optsQuadro = montarOpts(catE.quadros || ['QDG'], info.quadro_id || 'QDG');
+            const optsEquip = montarOpts(catE.equipamentos || ['Tomada de Uso Geral (TUG 100 VA)'], info.equipamento || 'Tomada de Uso Geral (TUG 100 VA)');
+            const tensAtual = String(info.tensao_v || 127);
 
             modal.innerHTML = `
-                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:12px;">
+                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:10px;">
                     <span id="gv-ele-modal-titulo" style="font-size:16px; font-weight:bold; color:#f87171;">⚡ Editar ${escHtml(info.id)} (Caixa ${escHtml(info.caixa)})</span>
                     <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
                 </div>
 
-                <div style="display:grid; grid-template-columns:0.8fr 1.6fr; gap:10px; margin-bottom:12px;">
+                <div style="display:grid; grid-template-columns:0.75fr 1.65fr; gap:8px; margin-bottom:10px;">
                     <div>
-                        <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Caixa:</label>
-                        <select id="gv-ele-caixa" onchange="window.__gvSyncEleCaixaOpcoes('${escHtml(info.id)}')" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px;">
+                        <label style="display:block; font-size:11.5px; color:#cbd5e1; margin-bottom:3px;">Caixa:</label>
+                        <select id="gv-ele-caixa" onchange="window.__gvSyncEleCaixaOpcoes('${escHtml(info.id)}')" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
                             <option value="4x2"${info.caixa === '4x2' ? ' selected' : ''}>4x2</option>
                             <option value="4x4"${info.caixa === '4x4' ? ' selected' : ''}>4x4</option>
                         </select>
                     </div>
                     <div>
-                        <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Função / Módulos:</label>
-                        <select id="gv-ele-funcao" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:7px;">
+                        <label style="display:block; font-size:11.5px; color:#cbd5e1; margin-bottom:3px;">Função / Módulos:</label>
+                        <select id="gv-ele-funcao" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
                             ${optsFunc}
                         </select>
                     </div>
                 </div>
 
-                <div style="background:#1e293b; padding:10px 12px; border-radius:8px; margin-bottom:12px;">
-                    <label style="display:block; font-size:12px; color:#cbd5e1; margin-bottom:4px;">Ambiente Associado:</label>
-                    <select id="gv-ele-amb-sel" onchange="window.__gvSyncEleAmbInput()" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px; margin-bottom:8px;">
+                <div style="background:#1e293b; padding:9px 11px; border-radius:8px; margin-bottom:10px; border:1px solid #334155;">
+                    <div style="font-size:11px; color:#fde047; font-weight:bold; margin-bottom:6px;">⚡ Circuito, Quadro de Luz e Carga Máxima (NBR 5410):</div>
+                    <div style="display:grid; grid-template-columns:1fr 0.9fr; gap:8px; margin-bottom:8px;">
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Quadro de Luz:</label>
+                            <select id="gv-ele-quadro" style="width:100%; background:#0f172a; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:6px;">
+                                ${optsQuadro}
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Circuito (ex: C01, TUE01):</label>
+                            <input id="gv-ele-circuito" type="text" value="${escHtml(info.circuito || 'C01')}" style="width:100%; box-sizing:border-box; background:#020617; color:#fde047; border:1px solid #38bdf8; border-radius:6px; padding:6px 8px; font-weight:bold; text-align:center;" />
+                        </div>
+                    </div>
+                    <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Equipamento Conectado (auto-preenche potência):</label>
+                    <select id="gv-ele-equip" onchange="window.__gvSyncEleEquip()" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px; margin-bottom:8px;">
+                        ${optsEquip}
+                    </select>
+                    <div style="display:grid; grid-template-columns:1.2fr 0.8fr; gap:8px;">
+                        <div>
+                            <label style="display:block; font-size:11px; color:#4ade80; margin-bottom:3px;">Carga Máxima Ligada (W):</label>
+                            <input id="gv-ele-pot" type="number" min="0" max="20000" step="10" value="${Number(info.potencia_w || 0).toFixed(0)}" style="width:100%; box-sizing:border-box; background:#020617; color:#4ade80; border:1px solid #22c55e; border-radius:6px; padding:6px; font-weight:bold; text-align:center;" />
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Tensão (V):</label>
+                            <select id="gv-ele-tensao" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
+                                <option value="127"${tensAtual === '127' ? ' selected' : ''}>127 V</option>
+                                <option value="220"${tensAtual === '220' ? ' selected' : ''}>220 V</option>
+                                <option value="380"${tensAtual === '380' ? ' selected' : ''}>380 V</option>
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <div style="background:#1e293b; padding:9px 11px; border-radius:8px; margin-bottom:10px;">
+                    <label style="display:block; font-size:11.5px; color:#cbd5e1; margin-bottom:3px;">Ambiente Associado:</label>
+                    <select id="gv-ele-amb-sel" onchange="window.__gvSyncEleAmbInput()" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:5px; margin-bottom:6px;">
                         ${optsAmb}
                     </select>
-                    <label style="display:block; font-size:12px; color:#fde047; margin-bottom:4px;">Nome do Ambiente (edite para renomear no projeto):</label>
-                    <input id="gv-ele-amb-rename" type="text" value="${escHtml(info.ambiente)}" placeholder="Ex: Sala, Cozinha, Quarto..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:7px 10px;" />
+                    <input id="gv-ele-amb-rename" type="text" value="${escHtml(info.ambiente)}" placeholder="Renomear ambiente (opcional)..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:6px 8px; font-size:12px;" />
                 </div>
 
                 <div style="margin-bottom:10px;">
-                    <label style="display:block; font-size:12px; font-weight:bold; color:#e2e8f0; margin-bottom:5px;">Altura do Piso (m):</label>
-                    <div style="display:flex; gap:6px; margin-bottom:7px;">
-                        <button onclick="window.__gvStepInput('gv-ele-alt', -0.05, 0.05)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
-                        <input id="gv-ele-alt" type="number" step="0.05" value="${Number(info.altura_m).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #f87171; border-radius:6px; padding:7px; font-size:15px; font-weight:bold; text-align:center;" />
-                        <button onclick="window.__gvStepInput('gv-ele-alt', 0.05, 0.05)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:7px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                    <label style="display:block; font-size:11.5px; font-weight:bold; color:#e2e8f0; margin-bottom:4px;">Altura do Piso (m):</label>
+                    <div style="display:flex; gap:6px; margin-bottom:6px;">
+                        <button onclick="window.__gvStepInput('gv-ele-alt', -0.05, 0.05)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:6px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
+                        <input id="gv-ele-alt" type="number" step="0.05" value="${Number(info.altura_m).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #f87171; border-radius:6px; padding:6px; font-size:14px; font-weight:bold; text-align:center;" />
+                        <button onclick="window.__gvStepInput('gv-ele-alt', 0.05, 0.05)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:6px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
                     </div>
                     <div style="display:flex; gap:6px;">
                         <button onclick="window.__gvSetEleAlt(0.30)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Baixa 0.30</button>
@@ -666,13 +754,13 @@ _TEMPLATE_HTML_MODAL_3D = """
                     </div>
                 </div>
 
-                <div style="margin-bottom:14px; display:flex; flex-direction:column; gap:6px; font-size:12px; color:#cbd5e1;">
+                <div style="margin-bottom:12px; display:flex; flex-direction:column; gap:5px; font-size:12px; color:#cbd5e1;">
                     <label style="cursor:pointer;"><input id="gv-ele-all-amb" type="checkbox" /> Aplicar altura a todos os pontos desta mesma função neste ambiente</label>
-                    <label style="cursor:pointer;"><input id="gv-ele-ativa" type="checkbox" ${info.ativa ? 'checked' : ''} /> Ponto elétrico ativo no 3D e nas vistas (desmarque para remover)</label>
+                    <label style="cursor:pointer;"><input id="gv-ele-ativa" type="checkbox" ${info.ativa ? 'checked' : ''} /> Ponto elétrico ativo no 3D, vistas e circuitos (desmarque para remover)</label>
                 </div>
 
                 <div style="display:flex; gap:8px;">
-                    <button onclick="window.__gvSalvarEle('${escHtml(info.id)}')" style="flex:2; background:#dc2626; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar e Atualizar 3D</button>
+                    <button onclick="window.__gvSalvarEle('${escHtml(info.id)}')" style="flex:2; background:#dc2626; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar e Atualizar 3D / Circuitos</button>
                     <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
                 </div>
             `;
@@ -878,8 +966,8 @@ _TEMPLATE_HTML_MODAL_3D = """
 
             setStatus('🟢 Edição 3D e trava de câmera ativas — passe o mouse e clique em qualquer Porta, Janela, Caixa Elétrica, Móvel ou Ambiente.', '#4ade80');
 
-            if (plot3d.__gvClickBoundV5) return;
-            plot3d.__gvClickBoundV5 = true;
+            if (plot3d.__gvClickBoundV6) return;
+            plot3d.__gvClickBoundV6 = true;
 
             let ultimoHoverCod = null;
             let clearTimer = null;
@@ -889,9 +977,7 @@ _TEMPLATE_HTML_MODAL_3D = """
 
             function salvarCamAtual() {
                 const c = lerCamera3D(plot3d);
-                if (c) {
-                    parentWin.__gvLastCam3D = c;
-                }
+                if (c) parentWin.__gvLastCam3D = c;
             }
 
             function agendarRestauracaoCam() {
@@ -903,28 +989,16 @@ _TEMPLATE_HTML_MODAL_3D = """
             }
 
             plot3d.on('plotly_relayout', function(ev) {
-                if (ev && (ev['scene.camera'] || ev['scene.camera.eye'])) {
-                    salvarCamAtual();
-                }
+                if (ev && (ev['scene.camera'] || ev['scene.camera.eye'])) salvarCamAtual();
             });
-
-            plot3d.on('plotly_legendclick', function() {
-                salvarCamAtual();
-                precisaRestaurarCam = true;
-            });
-
-            plot3d.on('plotly_legenddoubleclick', function() {
-                salvarCamAtual();
-                precisaRestaurarCam = true;
-            });
-
+            plot3d.on('plotly_legendclick', function() { salvarCamAtual(); precisaRestaurarCam = true; });
+            plot3d.on('plotly_legenddoubleclick', function() { salvarCamAtual(); precisaRestaurarCam = true; });
             plot3d.on('plotly_restyle', function() {
                 if (precisaRestaurarCam || parentWin.__gvLastCam3D) {
                     precisaRestaurarCam = true;
                     agendarRestauracaoCam();
                 }
             });
-
             plot3d.on('plotly_afterplot', function() {
                 if (precisaRestaurarCam && parentWin.__gvLastCam3D) {
                     precisaRestaurarCam = false;
@@ -944,12 +1018,10 @@ _TEMPLATE_HTML_MODAL_3D = """
                     }
                 }
             });
-
             plot3d.on('plotly_unhover', function() {
                 if (clearTimer) clearTimeout(clearTimer);
                 clearTimer = setTimeout(function() { ultimoHoverCod = null; }, 260);
             });
-
             plot3d.on('plotly_click', function(data) {
                 if (data && data.points && data.points.length > 0) {
                     const cod = extrairCodDePontos(data.points) || ultimoHoverCod;
@@ -1021,7 +1093,7 @@ def renderizar_ponte_edicao_3d(
 ) -> None:
     """
     Renderiza o campo-ponte oculto (`BRIDGE_3D_EDIT_INPUT`) e a ponte JS completa
-    para edição no gráfico 3D (Portas, Janelas, Ambientes, Elétrica e Móveis) + trava de câmera.
+    para edição no gráfico 3D (Portas, Janelas, Ambientes, Elétrica c/ Circuitos e Móveis) + trava de câmera.
     """
     st.markdown(
         """
@@ -1044,7 +1116,7 @@ def renderizar_ponte_edicao_3d(
     st.text_input("BRIDGE_3D_EDIT_INPUT", key="bridge_3d_edit_input", label_visibility="collapsed")
 
     meta_esq, meta_amb, meta_ele, meta_mov, lista_ambs = _montar_metadados(dados)
-    cat_esq, cat_ele, cat_mov = _montar_catalogos(opcoes_ele_4x2, opcoes_ele_4x4)
+    cat_esq, cat_ele, cat_mov = _montar_catalogos(dados, opcoes_ele_4x2, opcoes_ele_4x4)
 
     st.session_state["_gv3d_render_seq"] = st.session_state.get("_gv3d_render_seq", 0) + 1
     render_seq = st.session_state["_gv3d_render_seq"]

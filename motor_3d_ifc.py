@@ -35,6 +35,11 @@ try:
 except Exception:
     mlaj = None
 
+try:
+    from motores import motor_eletrica_nbr5410 as mel
+except Exception:
+    mel = None
+
 
 # ==============================================================================
 # UTILITÁRIOS GEOMÉTRICOS 3D (VÉRTICES MÍNIMOS / PRISMAS QUADRILÁTEROS)
@@ -446,6 +451,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "led_indireto": [],
         "iluminacao": [],
         "hvac": [],
+        "quadros_eletricos": [],
         "telhado": [],
         "telhado_oitoes": [],
     }
@@ -655,9 +661,10 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
                 "info": (
                     f"<b>⚡ {el['id']} ({caixa})</b><br>"
                     f"Função: {funcao}<br>"
-                    f"Ambiente: {el.get('ambiente') or '(Sem ambiente)'}<br>"
-                    f"Altura do Piso: {alt_m:.2f}m (Cota Z: {zc:+.2f}m)<br>"
-                    f"<i>Clique na caixa para editar</i>"
+                    f"Quadro: {el.get('quadro_id') or 'QDG'} | Circuito: {el.get('circuito') or '-'}<br>"
+                    f"Carga: {el.get('equipamento') or 'TUG'} ({float(el.get('potencia_w', 100)):.0f}W / {int(el.get('tensao_v', 127))}V)<br>"
+                    f"Ambiente: {el.get('ambiente') or '(Sem ambiente)'} | H: {alt_m:.2f}m<br>"
+                    f"<i>Clique na caixa para editar circuito, carga e altura</i>"
                 ),
             }
         )
@@ -687,6 +694,18 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         malhas["hvac"] = hv_3d.get("malhas", [])
         pontos_hvac = hv_3d.get("pontos_hvac", [])
 
+    # 10b. Quadros de Luz (Entrada, QDG, QDS) e Eletrodutos / Alimentadores 3D (NBR 5410)
+    pontos_quadros = []
+    eletrodutos_3d = {"alimentadores": [], "circuitos": []}
+    if mel is not None and (dados.get("quadros_eletricos") or dados.get("eletrica")):
+        try:
+            el_redes = mel.gerar_malhas_3d_eletrica_redes(dados, cfg_global)
+            malhas["quadros_eletricos"] = el_redes.get("quadros_eletricos", [])
+            pontos_quadros = el_redes.get("pontos_quadros", [])
+            eletrodutos_3d = el_redes.get("eletrodutos_3d", {"alimentadores": [], "circuitos": []})
+        except Exception:
+            pass
+
     # 11. Múltiplos Telhados
     telhado_info = gerar_geometria_telhados(dados, cfg_global, z_base_padrao=z_topo_laje)
     malhas["telhado"] = telhado_info["faces"]
@@ -703,6 +722,8 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "pontos_moveis": pontos_moveis,
         "pontos_iluminacao": pontos_iluminacao,
         "pontos_hvac": pontos_hvac,
+        "pontos_quadros": pontos_quadros,
+        "eletrodutos_3d": eletrodutos_3d,
     }
 
 
@@ -858,6 +879,7 @@ def criar_figura_3d_plotly(
         ("led_indireto", "Fitas / Perfis LED", "#facc15", 0.92, "#eab308", 2.4, True),
         ("iluminacao", "Luminárias (Spots / Plafons)", "#fef08a", 0.88, "#ca8a04", 1.6, True),
         ("hvac", "Ar-Condicionado (Evap. / Cond.)", "#22d3ee", 0.82, "#0891b2", 1.8, True),
+        ("quadros_eletricos", "Quadros de Luz (Entrada / QDG / QDS)", "#2563eb", 0.90, "#1e3a8a", 2.2, True),
     ]
 
     for chave, nome_leg, cor, opac, cor_borda, larg_borda, vis in camadas_extras:
@@ -951,6 +973,62 @@ def criar_figura_3d_plotly(
                     hovertext=[p["info"] for p in pts_hvac],
                     hoverinfo="text",
                     legendgroup="hvac", showlegend=False,
+                )
+            )
+
+    # 8b. Marcadores dos Quadros Elétricos + Eletrodutos / Alimentadores 3D (NBR 5410)
+    if "quadros_eletricos" not in ocultas:
+        pts_qd = modelo_3d.get("pontos_quadros", [])
+        if pts_qd:
+            fig.add_trace(
+                go.Scatter3d(
+                    x=[p["x"] for p in pts_qd],
+                    y=[p["y"] for p in pts_qd],
+                    z=[p["z"] for p in pts_qd],
+                    mode="markers+text",
+                    text=[p["id"] for p in pts_qd],
+                    textposition="top center",
+                    textfont=dict(size=10, color="#1d4ed8"),
+                    marker=dict(size=9, color="#2563eb", symbol="square", line=dict(color="#fde047", width=2.0)),
+                    hovertext=[p["info"] for p in pts_qd],
+                    hoverinfo="text",
+                    legendgroup="quadros_eletricos", showlegend=False,
+                )
+            )
+
+    if "eletrodutos_3d" not in ocultas:
+        redes_3d = modelo_3d.get("eletrodutos_3d", {})
+        alims_3d = redes_3d.get("alimentadores", [])
+        if alims_3d:
+            ax_l, ay_l, az_l = [], [], []
+            for al in alims_3d:
+                for pt in al.get("pts", []):
+                    ax_l.append(pt[0]); ay_l.append(pt[1]); az_l.append(pt[2])
+                ax_l.append(None); ay_l.append(None); az_l.append(None)
+            fig.add_trace(
+                go.Scatter3d(
+                    x=ax_l, y=ay_l, z=az_l, mode="lines",
+                    line=dict(color="#dc2626", width=5.0),
+                    name="Alimentadores Elétricos (Entrada→QDG→QDS)",
+                    legendgroup="eletrodutos_3d",
+                    hoverinfo="skip",
+                )
+            )
+
+        circs_3d = redes_3d.get("circuitos", [])
+        if circs_3d:
+            cx_l, cy_l, cz_l = [], [], []
+            for cr in circs_3d:
+                for pt in cr.get("pts", []):
+                    cx_l.append(pt[0]); cy_l.append(pt[1]); cz_l.append(pt[2])
+                cx_l.append(None); cy_l.append(None); cz_l.append(None)
+            fig.add_trace(
+                go.Scatter3d(
+                    x=cx_l, y=cy_l, z=cz_l, mode="lines",
+                    line=dict(color="#f97316", width=2.2),
+                    name="Eletrodutos / Circuitos Elétricos 3D",
+                    legendgroup="eletrodutos_3d",
+                    hoverinfo="skip",
                 )
             )
 
@@ -1070,6 +1148,7 @@ def exportar_maquete_3d_dxf(modelo_3d: dict) -> bytes:
         "led_indireto": ("3D_LED_INDIRETO", 2),
         "iluminacao": ("3D_ILUMINACAO", 50),
         "hvac": ("3D_HVAC", 4),
+        "quadros_eletricos": ("3D_QUADROS_ELETRICOS", 5),
     }
 
     for layer, cor in list(mapa_layers.values()) + [("3D_TELHADO", 14), ("3D_TELHADO_OITOES", 8)]:
@@ -1300,6 +1379,14 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
             if pl_m and pds_m:
                 nome_m = normalizar_texto(mov_n.get("nome", mov_n["id"]))
                 elementos.append(add(f"IFCFURNISHINGELEMENT('{_ifc_guid()}',#{owner},'{nome_m}',$,$,#{pl_m},#{pds_m},$)"))
+
+    # Quadros Elétricos (IFCELECTRICDISTRIBUTIONBOARD)
+    faces_qd = []
+    for vm, qm in malhas.get("quadros_eletricos", []):
+        faces_qd.extend(_malha_para_faces_3d(vm, qm))
+    pl_qd, pds_qd = criar_superficie_faces(faces_qd)
+    if pl_qd and pds_qd:
+        elementos.append(add(f"IFCELECTRICDISTRIBUTIONBOARD('{_ifc_guid()}',#{owner},'Quadros_Eletricos',$,$,#{pl_qd},#{pds_qd},$,.DISTRIBUTIONBOARD.)"))
 
     # HVAC (IFCFLOWTERMINAL)
     faces_hv = []
