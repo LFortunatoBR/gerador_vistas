@@ -5,14 +5,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 
-def renderizar_aba_moveis(
-    dados: dict,
-    cfg: dict,
-    mmov_mod,
-    mp2d_mod,
-    limpar_cache_fn=None,
-) -> None:
-    """Renderiza a aba completa de Móveis & Marcenaria (criação, planta 2D drag-and-drop, tabela, SVG e DXF)."""
+def renderizar_aba_moveis(dados: dict, cfg: dict, mmov_mod, mp2d_mod, limpar_cache_fn=None) -> None:
     st.subheader("🪑 Móveis & Marcenaria Paramétrica")
     st.caption(
         "Crie armários, bancadas, closets, racks e mobiliário com dimensões exatas (catálogo isolado em `catalogos/catalogo_moveis.py`). "
@@ -49,23 +42,17 @@ def renderizar_aba_moveis(
             prof_p = float(preset_sel["profundidade"])
             rot_sug = 0.0
             if "Parede Norte" in encosto_novo:
-                cy_sug = by1_m - prof_p / 2.0 - 0.01
-                rot_sug = 0.0
+                cy_sug, rot_sug = by1_m - prof_p / 2.0 - 0.01, 0.0
             elif "Parede Sul" in encosto_novo:
-                cy_sug = by0_m + prof_p / 2.0 + 0.01
-                rot_sug = 180.0
+                cy_sug, rot_sug = by0_m + prof_p / 2.0 + 0.01, 180.0
             elif "Parede Leste" in encosto_novo:
-                cx_sug = bx1_m - prof_p / 2.0 - 0.01
-                rot_sug = 270.0
+                cx_sug, rot_sug = bx1_m - prof_p / 2.0 - 0.01, 270.0
             elif "Parede Oeste" in encosto_novo:
-                cx_sug = bx0_m + prof_p / 2.0 + 0.01
-                rot_sug = 90.0
+                cx_sug, rot_sug = bx0_m + prof_p / 2.0 + 0.01, 90.0
         else:
             bx0_m, by0_m, bx1_m, by1_m = dados.get("bounds_gerais", [0.0, 0.0, 8.0, 6.0])
-            cx_sug = round(0.5 * (bx0_m + bx1_m), 3)
-            cy_sug = round(0.5 * (by0_m + by1_m), 3)
-            z_piso_sug = float(cfg["nivel_piso_base"])
-            rot_sug = 0.0
+            cx_sug, cy_sug = round(0.5 * (bx0_m + bx1_m), 3), round(0.5 * (by0_m + by1_m), 3)
+            z_piso_sug, rot_sug = float(cfg["nivel_piso_base"]), 0.0
 
         cn1, cn2, cn3, cn4, cn5 = st.columns(5)
         larg_n_m = cn1.number_input("Largura (m)", 0.25, 12.0, float(preset_sel["largura"]), 0.05, key=f"nm_w_{cat_novo}")
@@ -82,22 +69,10 @@ def renderizar_aba_moveis(
         )
 
         if st.button("➕ Inserir Móvel no Projeto", type="primary", use_container_width=True, key="btn_add_movel_param"):
-            nums_exist = []
-            for mv_ex in dados["moveis"]:
-                m_id = re.match(r"^M(\d+)$", str(mv_ex.get("id", "")), flags=re.IGNORECASE)
-                if m_id:
-                    nums_exist.append(int(m_id.group(1)))
+            nums_exist = [int(re.match(r"^M(\d+)$", str(x.get("id", "")), re.I).group(1)) for x in dados["moveis"] if re.match(r"^M(\d+)$", str(x.get("id", "")), re.I)]
             prox_idx = max(nums_exist + [0]) + 1
             amb_grava = "" if amb_novo == "(Livre)" else amb_novo
-            novo_mv = mmov_mod.criar_movel_padrao(
-                categoria=cat_novo,
-                idx=prox_idx,
-                cx=cx_sug,
-                cy=cy_sug,
-                ambiente=amb_grava,
-                rotacao_graus=rot_n_m,
-                z_piso_ambiente=z_piso_sug,
-            )
+            novo_mv = mmov_mod.criar_movel_padrao(cat_novo, idx=prox_idx, cx=cx_sug, cy=cy_sug, ambiente=amb_grava, rotacao_graus=rot_n_m, z_piso_ambiente=z_piso_sug)
             novo_mv["largura"] = round(float(larg_n_m), 4)
             novo_mv["profundidade"] = round(float(prof_n_m), 4)
             novo_mv["altura"] = round(float(alt_n_m), 4)
@@ -127,28 +102,14 @@ def renderizar_aba_moveis(
         df_mov = pd.DataFrame(
             [
                 {
-                    "ativo": bool(m["ativo"]),
-                    "id": m["id"],
-                    "nome": m["nome"],
-                    "categoria": m["categoria"],
-                    "ambiente": m["ambiente"],
-                    "tipo_frente": m["tipo_frente"],
-                    "portas_abertas": bool(m["portas_abertas"]),
-                    "largura": float(m["largura"]),
-                    "profundidade": float(m["profundidade"]),
-                    "altura": float(m["altura"]),
-                    "z_base": float(m["z_base"]),
-                    "cx": float(m["cx"]),
-                    "cy": float(m["cy"]),
-                    "rotacao_graus": float(m["rotacao_graus"]),
-                    "material_caixa": m["material_caixa"],
-                    "material_tampo": m["material_tampo"],
-                    "qtd_modulos": int(m["qtd_modulos"]),
-                    "qtd_prateleiras": int(m["qtd_prateleiras"]),
-                    "qtd_gavetas": int(m["qtd_gavetas"]),
-                    "tem_cabideiro": bool(m["tem_cabideiro"]),
-                    "tem_maleiro": bool(m["tem_maleiro"]),
-                    "obs_manual": m["obs_manual"],
+                    "ativo": bool(m["ativo"]), "id": m["id"], "nome": m["nome"], "categoria": m["categoria"],
+                    "ambiente": m["ambiente"], "tipo_frente": m["tipo_frente"], "portas_abertas": bool(m["portas_abertas"]),
+                    "largura": float(m["largura"]), "profundidade": float(m["profundidade"]), "altura": float(m["altura"]),
+                    "z_base": float(m["z_base"]), "cx": float(m["cx"]), "cy": float(m["cy"]),
+                    "rotacao_graus": float(m["rotacao_graus"]), "material_caixa": m["material_caixa"],
+                    "material_tampo": m["material_tampo"], "qtd_modulos": int(m["qtd_modulos"]),
+                    "qtd_prateleiras": int(m["qtd_prateleiras"]), "qtd_gavetas": int(m["qtd_gavetas"]),
+                    "tem_cabideiro": bool(m["tem_cabideiro"]), "tem_maleiro": bool(m["tem_maleiro"]), "obs_manual": m["obs_manual"],
                 }
                 for m in dados["moveis"]
             ]
@@ -187,27 +148,8 @@ def renderizar_aba_moveis(
 
         for i, row in ed_mov.iterrows():
             mv_i = dados["moveis"][i]
-            mv_i["ativo"] = bool(row["ativo"])
-            mv_i["nome"] = str(row["nome"]).strip() or mv_i["id"]
-            mv_i["categoria"] = str(row["categoria"])
-            mv_i["ambiente"] = str(row["ambiente"] or "").strip()
-            mv_i["tipo_frente"] = str(row["tipo_frente"])
-            mv_i["portas_abertas"] = bool(row["portas_abertas"])
-            mv_i["largura"] = float(row["largura"])
-            mv_i["profundidade"] = float(row["profundidade"])
-            mv_i["altura"] = float(row["altura"])
-            mv_i["z_base"] = float(row["z_base"])
-            mv_i["cx"] = float(row["cx"])
-            mv_i["cy"] = float(row["cy"])
-            mv_i["rotacao_graus"] = float(row["rotacao_graus"])
-            mv_i["material_caixa"] = str(row["material_caixa"])
-            mv_i["material_tampo"] = str(row["material_tampo"])
-            mv_i["qtd_modulos"] = int(row["qtd_modulos"])
-            mv_i["qtd_prateleiras"] = int(row["qtd_prateleiras"])
-            mv_i["qtd_gavetas"] = int(row["qtd_gavetas"])
-            mv_i["tem_cabideiro"] = bool(row["tem_cabideiro"])
-            mv_i["tem_maleiro"] = bool(row["tem_maleiro"])
-            mv_i["obs_manual"] = str(row["obs_manual"] or "").strip()
+            for col in ("ativo", "nome", "categoria", "ambiente", "tipo_frente", "portas_abertas", "largura", "profundidade", "altura", "z_base", "cx", "cy", "rotacao_graus", "material_caixa", "material_tampo", "qtd_modulos", "qtd_prateleiras", "qtd_gavetas", "tem_cabideiro", "tem_maleiro", "obs_manual"):
+                mv_i[col] = row[col]
             mmov_mod.normalizar_movel_dict(mv_i, idx=i + 1)
 
         ca_m1, ca_m2, ca_m3 = st.columns([1.4, 0.8, 0.8])
@@ -241,21 +183,13 @@ def renderizar_aba_moveis(
         movs_vis_gal = [m for m in dados["moveis"] if m.get("ativo", True)]
         if movs_vis_gal:
             cards_mov_html = "".join(
-                mmov_mod.gerar_svg_movel(
-                    mv,
-                    mostrar_interno_tracejado=mostrar_int_svg_mov,
-                    largura_px=310,
-                    altura_px=260,
-                    tema_escuro=tema_esc_svg_mov,
-                )
+                mmov_mod.gerar_svg_movel(mv, mostrar_interno_tracejado=mostrar_int_svg_mov, largura_px=310, altura_px=260, tema_escuro=tema_esc_svg_mov)
                 for mv in movs_vis_gal
             )
             lin_mv = (len(movs_vis_gal) + 2) // 3
             alt_gal_mv = max(290, min(600, lin_mv * 275 + 20))
             components.html(
-                "<div style='display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); gap:10px; padding:4px;'>"
-                + cards_mov_html
-                + "</div>",
+                "<div style='display:grid; grid-template-columns:repeat(auto-fill, minmax(300px, 1fr)); gap:10px; padding:4px;'>" + cards_mov_html + "</div>",
                 height=alt_gal_mv,
                 scrolling=True,
             )
@@ -270,12 +204,7 @@ def renderizar_aba_moveis(
         cols_dxf_mov = cm_d2.number_input("Colunas na Prancha", 1, 5, 2, 1, key="num_cols_dxf_mov")
         esc_dxf_mov = cm_d3.number_input("Escala DXF", 0.25, 5.0, 1.0, 0.25, key="num_esc_dxf_mov")
         if tot_mv > 0:
-            dxf_mov_bytes = mmov_mod.exportar_detalhes_moveis_dxf(
-                dados["moveis"],
-                incluir_interno_tracejado=inc_int_dxf_mov,
-                colunas=int(cols_dxf_mov),
-                escala=esc_dxf_mov,
-            )
+            dxf_mov_bytes = mmov_mod.exportar_detalhes_moveis_dxf(dados["moveis"], incluir_interno_tracejado=inc_int_dxf_mov, colunas=int(cols_dxf_mov), escala=esc_dxf_mov)
             st.download_button(
                 f"⬇️ Baixar Prancha de Marcenaria — {tot_mv} Móvel(is) (.DXF)",
                 data=dxf_mov_bytes,

@@ -17,11 +17,6 @@ def _filtrar_ativos_pavimento(pav: dict) -> dict:
 
 
 def construir_modelo_3d_empilhado(dados: dict, cfg: dict, m3d_mod, modelo_ativo: dict) -> dict:
-    """
-    Combina as malhas 3D de todos os pavimentos ativos empilhados em suas respectivas cotas Z.
-    Os elementos clicáveis editáveis pertencem ao pavimento ativo; portas/janelas dos demais
-    pavimentos permanecem visíveis com ID prefixado para evitar conflito de edição.
-    """
     pschema.sincronizar_pavimento_ativo(dados, cfg)
     pavs = [p for p in dados.get("pavimentos", []) if p.get("ativo", True)]
     if len(pavs) <= 1:
@@ -35,12 +30,8 @@ def construir_modelo_3d_empilhado(dados: dict, cfg: dict, m3d_mod, modelo_ativo:
     rotulos_tot = []
     eletrica_tot = []
     moveis_tot = []
-    tel_lista = []
-    tel_faces = []
-    tel_oitoes = []
-    z_base_tels = []
-    z_cum_tels = []
-    h_cum_tels = []
+    tel_lista, tel_faces, tel_oitoes = [], [], []
+    z_base_tels, z_cum_tels, h_cum_tels = [], [], []
 
     for pav in sorted(pavs, key=lambda p: int(p.get("ordem", 1))):
         eh_ativo = pav.get("id") == pav_ativo_id
@@ -122,7 +113,6 @@ def renderizar_aba_3d(
     opcoes_ele_4x2: list[str],
     opcoes_ele_4x4: list[str],
 ) -> None:
-    """Renderiza a aba Maquete 3D com suporte a visualização empilhada multi-pavimentos e edição por clique."""
     st.caption(
         "Arraste para orbitar • Scroll para zoom • **Clique em qualquer linha azul (Janela), laranja (Porta), caixa vermelha (Elétrica), marcador verde (Móvel) ou marcador do Ambiente** para editar diretamente na tela."
     )

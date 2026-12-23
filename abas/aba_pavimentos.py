@@ -11,6 +11,9 @@ def _incrementar_versoes_editores():
         "versao_editor_tel",
         "versao_editor_ele",
         "versao_editor_mov",
+        "versao_editor_gesso",
+        "versao_editor_ilum",
+        "versao_editor_hvac",
     ):
         st.session_state[k] = st.session_state.get(k, 0) + 1
 
@@ -21,10 +24,6 @@ def aplicar_dxf_no_pavimento_ativo(
     cfg: dict,
     preservar_moveis: bool = True,
 ) -> dict:
-    """
-    Atualiza apenas o pavimento ativo com os dados recém-lidos/sincronizados do DXF,
-    preservando integralmente os demais pavimentos em `dados_atual['pavimentos']`.
-    """
     pschema.garantir_estrutura_projeto(dados_atual, cfg)
     pavs_salvos = dados_atual["pavimentos"]
     ativo_id = dados_atual["pavimento_ativo_id"]
@@ -51,10 +50,6 @@ def aplicar_dxf_no_pavimento_ativo(
 
 
 def renderizar_painel_pavimentos(dados: dict, cfg: dict, limpar_cache_fn=None) -> dict:
-    """
-    Renderiza a barra de seleção de pavimento ativo e o gerenciador de múltiplos pavimentos
-    (adição de 2º pavimento/superior, empilhamento automático de cotas Z e remoção).
-    """
     pschema.garantir_estrutura_projeto(dados, cfg)
     pavs = sorted(dados.get("pavimentos", []), key=lambda p: int(p.get("ordem", 1)))
     pav_ativo = pschema.obter_pavimento_ativo(dados)
@@ -98,9 +93,8 @@ def renderizar_painel_pavimentos(dados: dict, cfg: dict, limpar_cache_fn=None) -
 
     with st.expander("🏗️ Gerenciar Pavimentos (Adicionar 2º Pavimento / Empilhar Cotas Z)", expanded=False):
         st.caption(
-            "Cada pavimento possui sua própria planta DXF, paredes, esquadrias, ambientes, móveis, gesso e elétrica. "
-            "Ao adicionar um **2º Pavimento**, a cota do piso já nasce alinhada ao topo da laje do pavimento inferior; "
-            "em seguida, suba o DXF do pavimento superior na barra lateral e clique em **Sincronizar DXF** ou **Re-ler DXF do Zero**."
+            "Cada pavimento possui sua própria planta DXF, paredes, esquadrias, ambientes, móveis, gesso, iluminação e AC. "
+            "Ao adicionar um **2º Pavimento**, a cota do piso já nasce alinhada ao topo da laje do pavimento inferior."
         )
 
         resumo = pschema.listar_resumo_pavimentos(dados)
