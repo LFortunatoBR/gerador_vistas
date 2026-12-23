@@ -2,82 +2,111 @@ import io
 import math
 import re
 import ezdxf
-import numpy as np
 import plotly.graph_objects as go
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import unary_union
-import motor_esquadrias as mesq
-import motor_moveis as mmov
+
 from motor_dxf import (
     calcular_analise_telhado,
     consultar_cota_telhado_no_ponto,
+    dist_2d,
     normalizar_telhado_dict,
+    normalizar_texto,
     preparar_superficies_telhados,
     recortar_segmento_vertical_por_telhados,
 )
 
+try:
+    import motor_esquadrias as mesq
+except Exception:
+    mesq = None
+
+try:
+    import motor_moveis as mmov
+except Exception:
+    mmov = None
+
+try:
+    from motores import motor_gesso_iluminacao as mgl
+except Exception:
+    mgl = None
+
+try:
+    from motores import motor_infra_hvac as mhvac
+except Exception:
+    mhvac = None
+
+
+# ==============================================================================
+# CONFIGURAÇÕES DE LAYERS, CORES E OPÇÕES DE SAÍDA (2D PLOTLY & DXF)
+# ==============================================================================
 
 LAYERS_PADRAO_SAIDA = {
-    "paredes_corte": ("ARQ_PAREDE_CORTE", 7),
-    "paredes_vista": ("ARQ_PAREDE_VISTA", 8),
-    "esquadrias_corte": ("ARQ_ESQ_CORTE", 5),
-    "esquadrias_vista": ("ARQ_ESQ_VISTA", 4),
-    "vergas_corte": ("EST_VERGA_CORTE", 252),
+    "paredes_corte": ("ARQ_PAREDES_CORTE", 7),
+    "paredes_vista": ("ARQ_PAREDES_VISTA", 8),
+    "esquadrias_corte": ("ARQ_ESQUADRIAS_CORTE", 4),
+    "esquadrias_vista": ("ARQ_ESQUADRIAS_VISTA", 4),
+    "vergas_corte": ("ARQ_VERGAS_CORTE", 8),
     "gesso_corte": ("ARQ_GESSO_CORTE", 6),
-    "pilares_corte": ("EST_PILAR_CORTE", 30),
-    "vigas_corte": ("EST_VIGA_CORTE", 40),
-    "lajes_corte": ("EST_LAJE_CORTE", 9),
+    "pilares_corte": ("ARQ_PILARES_CORTE", 7),
+    "vigas_corte": ("ARQ_VIGAS_CORTE", 7),
+    "lajes_corte": ("ARQ_LAJES_CORTE", 7),
     "telhado": ("ARQ_TELHADO", 14),
-    "eletrica": ("ELE_CAIXAS_4X2_4X4", 1),
-    "simbolos": ("ARQ_SIMBOLOS_VISTAS", 3),
-    "textos": ("ARQ_TITULOS_COTAS", 2),
-    "hachura_alvenaria": ("ARQ_HACHURA_ALVENARIA", 253),
-    "hachura_concreto": ("EST_HACHURA_CONCRETO", 252),
-    "hachura_gesso": ("ARQ_HACHURA_GESSO", 254),
+    "eletrica": ("ARQ_ELETRICA", 1),
     "cotas": ("ARQ_COTAS_VERTICAIS", 1),
+    "hachura_alvenaria": ("ARQ_HACH_ALVENARIA", 252),
+    "hachura_concreto": ("ARQ_HACH_CONCRETO", 251),
+    "hachura_gesso": ("ARQ_HACH_GESSO", 141),
+    "simbolos": ("ARQ_SIMBOLOS_VISTA", 3),
+    "textos": ("ARQ_TEXTOS_VISTA", 2),
     "moveis": ("ARQ_MOVEIS_VISTA", 3),
     "moveis_internos": ("ARQ_MOVEIS_INTERNOS", 30),
     "bancadas": ("ARQ_BANCADAS_VISTA", 8),
     "objetos": ("ARQ_OBJETOS_VISTA", 9),
+    "gesso_complexo": ("ARQ_GESSO_COMPLEXO", 140),
+    "led_indireto": ("ARQ_LED_INDIRETO", 2),
+    "iluminacao": ("ARQ_ILUMINACAO", 50),
+    "hvac": ("ARQ_HVAC_VISTA", 4),
 }
 
 CORES_PLOTLY_CAMADA = {
     "paredes_corte": "#ffffff",
     "paredes_vista": "#90a4ae",
-    "esquadrias_corte": "#29b6f6",
-    "esquadrias_vista": "#4fc3f7",
+    "esquadrias_corte": "#4fc3f7",
+    "esquadrias_vista": "#29b6f6",
     "vergas_corte": "#b0bec5",
     "gesso_corte": "#ce93d8",
-    "pilares_corte": "#ffb74d",
-    "vigas_corte": "#ff8a65",
-    "lajes_corte": "#cfd8dc",
-    "telhado": "#e57373",
-    "eletrica": "#ff1744",
+    "pilares_corte": "#ffffff",
+    "vigas_corte": "#ffcc80",
+    "lajes_corte": "#ffffff",
+    "telhado": "#ef9a9a",
+    "eletrica": "#ff5252",
+    "cotas": "#ef5350",
     "simbolos": "#00e676",
-    "textos": "#ffee58",
-    "hachura_alvenaria": "#90a4ae",
-    "hachura_concreto": "#b0bec5",
-    "hachura_gesso": "#e1bee7",
-    "cotas": "#ff5252",
+    "textos": "#fff59d",
     "moveis": "#80cbc4",
     "moveis_internos": "#ffb74d",
     "bancadas": "#b0bec5",
     "objetos": "#a5d6a7",
+    "gesso_complexo": "#81d4fa",
+    "led_indireto": "#facc15",
+    "iluminacao": "#fef08a",
+    "hvac": "#22d3ee",
 }
 
 OPCOES_DXF_PADRAO = {
     "incluir_hachuras": True,
-    "padrao_alvenaria": "ANSI31",
-    "escala_alvenaria": 0.40,
-    "padrao_concreto": "AR-CONC",
-    "escala_concreto": 0.04,
-    "padrao_gesso": "SOLID",
-    "escala_gesso": 0.10,
     "incluir_cotas": True,
     "cotar_eletrica": True,
     "ocultar_linhas_ocultas": True,
-    "modo_cota_dxf": "Cota Nativa AutoCAD (DIMENSION)",
     "layers_ocultas_tracejadas": [],
+    "padrao_alvenaria": "ANSI31",
+    "escala_alvenaria": 0.25,
+    "padrao_concreto": "AR-CONC",
+    "escala_concreto": 0.02,
+    "padrao_gesso": "SOLID",
+    "escala_gesso": 0.10,
+    "modo_cota_dxf": "Cota Nativa AutoCAD (DIMENSION)",
 }
 
 OPCOES_LAYERS_OCULTAS_TRACEJADAS = {
@@ -86,12 +115,160 @@ OPCOES_LAYERS_OCULTAS_TRACEJADAS = {
     "pilares": "Pilares atrás",
     "vigas": "Vigas atrás",
     "eletrica": "Caixas Elétricas atrás",
-    "gesso": "Forros de Gesso atrás",
+    "gesso": "Forros de Gesso / Sancas atrás",
     "telhado": "Telhados atrás",
     "moveis": "Móveis / Bancadas atrás",
     "moveis_internos": "Modulação Interna de Móveis (portas fechadas)",
-    "objetos": "Objetos atrás",
+    "objetos": "Iluminação / AC / Objetos atrás",
 }
+
+
+# ==============================================================================
+# UTILITÁRIOS DE GEOMETRIA, OCLUSÃO E TRACEJADO SELETIVO
+# ==============================================================================
+
+def _chave_ordenacao_id(codigo: str) -> tuple[str, int, str]:
+    m = re.match(r"^([A-Za-z]+)(\d+)$", str(codigo or "").strip())
+    if m:
+        return (m.group(1).upper(), int(m.group(2)), str(codigo))
+    return (str(codigo).upper(), 999999, str(codigo))
+
+
+def _extrair_poligonos_sh(geom):
+    if geom is None or geom.is_empty:
+        return
+    if geom.geom_type == "Polygon":
+        yield geom
+    elif geom.geom_type in ("MultiPolygon", "GeometryCollection"):
+        for g in geom.geoms:
+            yield from _extrair_poligonos_sh(g)
+
+
+def _extrair_linhas_sh(geom):
+    if geom is None or geom.is_empty:
+        return
+    if geom.geom_type == "LineString":
+        yield geom
+    elif geom.geom_type in ("MultiLineString", "GeometryCollection"):
+        for g in geom.geoms:
+            yield from _extrair_linhas_sh(g)
+
+
+def _poligonos_para_segmentos(geom, camada: str) -> list[dict]:
+    segs = []
+    for poly in _extrair_poligonos_sh(geom):
+        if poly.area < 0.002:
+            continue
+        ext = list(poly.exterior.coords)
+        if len(ext) >= 4:
+            segs.append({"camada": camada, "pts": ext})
+        for interior in poly.interiors:
+            ci = list(interior.coords)
+            if len(ci) >= 4:
+                segs.append({"camada": camada, "pts": ci})
+    return segs
+
+
+def _retangulo_linhas(u0: float, z0: float, u1: float, z1: float, camada: str) -> list[dict]:
+    if abs(u1 - u0) < 1e-4 or abs(z1 - z0) < 1e-4:
+        return []
+    ua, ub = min(u0, u1), max(u0, u1)
+    za, zb = min(z0, z1), max(z0, z1)
+    return [{"camada": camada, "pts": [(ua, za), (ub, za), (ub, zb), (ua, zb), (ua, za)]}]
+
+
+def _retangulo_hachura(u0: float, z0: float, u1: float, z1: float, mat: str) -> dict | None:
+    ua, ub = min(u0, u1), max(u0, u1)
+    za, zb = min(z0, z1), max(z0, z1)
+    if (ub - ua) < 0.004 or (zb - za) < 0.004:
+        return None
+    return {"material": mat, "pts": [(ua, za), (ub, za), (ub, zb), (ua, zb), (ua, za)]}
+
+
+def _trapezio_linhas_e_hachura(
+    ua: float, ub: float, z_bot: float, z_top_a: float, z_top_b: float, camada: str, mat: str
+) -> tuple[list[dict], dict | None]:
+    if (ub - ua) < 0.004 or max(z_top_a, z_top_b) <= z_bot + 0.004:
+        return [], None
+    za = max(z_bot + 0.002, float(z_top_a))
+    zb = max(z_bot + 0.002, float(z_top_b))
+    pts = [(ua, z_bot), (ub, z_bot), (ub, zb), (ua, za), (ua, z_bot)]
+    return [{"camada": camada, "pts": pts}], {"material": mat, "pts": pts}
+
+
+def _subtrair_intervalos_z(z0: float, z1: float, recortes: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    if z1 <= z0 + 1e-4:
+        return []
+    atual = [(z0, z1)]
+    for ra, rb in sorted(recortes):
+        if rb <= ra + 1e-4:
+            continue
+        prox = []
+        for a, b in atual:
+            if rb <= a + 1e-4 or ra >= b - 1e-4:
+                prox.append((a, b))
+            else:
+                if ra > a + 0.005:
+                    prox.append((a, ra))
+                if rb < b - 0.005:
+                    prox.append((rb, b))
+        atual = prox
+    return atual
+
+
+def _recortar_segmento_profundidade(u1, v1, u2, v2, v_min: float, v_max: float):
+    if (v1 < v_min and v2 < v_min) or (v1 > v_max and v2 > v_max):
+        return None
+    t0, t1 = 0.0, 1.0
+    dv = v2 - v1
+    if abs(dv) > 1e-8:
+        for lim, eh_min in ((v_min, True), (v_max, False)):
+            t_c = (lim - v1) / dv
+            if eh_min:
+                if dv > 0:
+                    t0 = max(t0, t_c)
+                else:
+                    t1 = min(t1, t_c)
+            else:
+                if dv > 0:
+                    t1 = min(t1, t_c)
+                else:
+                    t0 = max(t0, t_c)
+        if t1 < t0:
+            return None
+    ru1, rv1 = u1 + t0 * (u2 - u1), v1 + t0 * (v2 - v1)
+    ru2, rv2 = u1 + t1 * (u2 - u1), v1 + t1 * (v2 - v1)
+    return ru1, rv1, ru2, rv2
+
+
+def _recortar_segmento_profundidade_com_z(u1, v1, z1, u2, v2, z2, v_min: float, v_max: float):
+    if (v1 < v_min and v2 < v_min) or (v1 > v_max and v2 > v_max):
+        return None
+    t0, t1 = 0.0, 1.0
+    dv = v2 - v1
+    if abs(dv) > 1e-8:
+        for lim, eh_min in ((v_min, True), (v_max, False)):
+            t_c = (lim - v1) / dv
+            if eh_min:
+                if dv > 0:
+                    t0 = max(t0, t_c)
+                else:
+                    t1 = min(t1, t_c)
+            else:
+                if dv > 0:
+                    t1 = min(t1, t_c)
+                else:
+                    t0 = max(t0, t_c)
+        if t1 < t0:
+            return None
+    return (
+        u1 + t0 * (u2 - u1),
+        v1 + t0 * (v2 - v1),
+        z1 + t0 * (z2 - z1),
+        u1 + t1 * (u2 - u1),
+        v1 + t1 * (v2 - v1),
+        z1 + t1 * (z2 - z1),
+    )
 
 
 def _emitir_poligono_com_oclusao(
@@ -181,163 +358,12 @@ def _label_colide(
     for uc, zc, mw_ex in labels_usados:
         if abs(z_novo - zc) < (h_txt * 1.55) and abs(u_novo - uc) < (meia_w + mw_ex):
             return True
-    return False 
-
-def _retangulo_linhas(u0, z0, u1, z1, camada: str, fechado=True) -> list[dict]:
-    pts = [(u0, z0), (u1, z0), (u1, z1), (u0, z1)]
-    if fechado:
-        pts.append((u0, z0))
-    return [{"camada": camada, "pts": pts}]
+    return False
 
 
-def _retangulo_hachura(u0, z0, u1, z1, tipo_material: str) -> dict | None:
-    if (u1 - u0) < 0.005 or (z1 - z0) < 0.005:
-        return None
-    camada = f"hachura_{tipo_material}"
-    return {
-        "tipo": tipo_material,
-        "camada": camada,
-        "poly": [(u0, z0), (u1, z0), (u1, z1), (u0, z1)],
-    }
-
-
-def _subtrair_intervalos_z(z_min: float, z_max: float, recortes: list[tuple[float, float]]) -> list[tuple[float, float]]:
-    """Remove intervalos verticais (vãos e vergas/contravergas) de um trecho de parede em corte."""
-    livres = [(z_min, z_max)]
-    for ra, rb in sorted(recortes):
-        novos = []
-        for a, b in livres:
-            if rb <= a + 1e-4 or ra >= b - 1e-4:
-                novos.append((a, b))
-            else:
-                if ra > a + 0.01:
-                    novos.append((a, ra))
-                if rb < b - 0.01:
-                    novos.append((rb, b))
-        livres = novos
-    return [(a, b) for a, b in livres if (b - a) >= 0.01]
-
-
-def _extrair_poligonos_sh(geom):
-    if geom is None or geom.is_empty:
-        return
-    gt = geom.geom_type
-    if gt == "Polygon":
-        yield geom
-    elif gt in ("MultiPolygon", "GeometryCollection"):
-        for g in geom.geoms:
-            yield from _extrair_poligonos_sh(g)
-
-
-def _extrair_linhas_sh(geom):
-    if geom is None or geom.is_empty:
-        return
-    gt = geom.geom_type
-    if gt == "LineString":
-        yield geom
-    elif gt in ("MultiLineString", "GeometryCollection"):
-        for g in geom.geoms:
-            yield from _extrair_linhas_sh(g)
-
-
-def _poligonos_para_segmentos(geom, camada: str) -> list[dict]:
-    segs = []
-    for poly in _extrair_poligonos_sh(geom):
-        if poly.area < 0.015:
-            continue
-        ext = list(poly.exterior.coords)
-        if len(ext) >= 4:
-            segs.append({"camada": camada, "pts": ext})
-        for interior in poly.interiors:
-            coords_int = list(interior.coords)
-            if len(coords_int) >= 4:
-                segs.append({"camada": camada, "pts": coords_int})
-    return segs
-
-
-def _clip_segmentos_contra_oclusor(segs_list: list[dict], occluder) -> list[dict]:
-    """Recorta segmentos 2D removendo qualquer trecho escondido atrás do polígono oclusor."""
-    if occluder is None or occluder.is_empty:
-        return segs_list
-    try:
-        occ_clip = occluder.buffer(0.004)
-    except Exception:
-        occ_clip = occluder
-
-    saida = []
-    for seg in segs_list:
-        pts = seg.get("pts", [])
-        if len(pts) < 2:
-            continue
-        try:
-            vis = LineString(pts).difference(occ_clip)
-            for ls in _extrair_linhas_sh(vis):
-                if ls.length >= 0.015:
-                    saida.append({"camada": seg["camada"], "pts": list(ls.coords)})
-        except Exception:
-            saida.append(seg)
-    return saida
-
-def _trapezio_linhas_e_hachura(u0: float, u1: float, z_bot: float, z_ta: float, z_tb: float, camada: str, mat_hach: str | None = None):
-    """Desenha um quadrilátero vertical (retângulo ou trapézio cortado pelo telhado) e sua hachura opcional."""
-    if (u1 - u0) < 0.005 or max(z_ta, z_tb) <= z_bot + 0.005:
-        return [], None
-    za = max(z_bot, float(z_ta))
-    zb = max(z_bot, float(z_tb))
-    poly_pts = [(u0, z_bot), (u1, z_bot), (u1, zb), (u0, za)]
-    segs = [{"camada": camada, "pts": poly_pts + [(u0, z_bot)]}]
-    hach = {"tipo": mat_hach, "camada": f"hachura_{mat_hach}", "poly": poly_pts} if mat_hach else None
-    return segs, hach
-
-
-def _recortar_segmento_profundidade_com_z(u1: float, v1: float, z1: float, u2: float, v2: float, z2: float, v_min: float, v_max: float):
-    """Recorta (u, v, z_top) ao intervalo de profundidade [v_min, v_max], interpolando z_top linearmente."""
-    if max(v1, v2) < v_min or min(v1, v2) > v_max:
-        return None
-    dv = v2 - v1
-    if abs(dv) < 1e-6:
-        if v_min <= v1 <= v_max:
-            return u1, v1, z1, u2, v2, z2
-        return None
-    t0 = (v_min - v1) / dv
-    t1 = (v_max - v1) / dv
-    tmin, tmax = (t0, t1) if t0 <= t1 else (t1, t0)
-    a = max(0.0, tmin)
-    b = min(1.0, tmax)
-    if b <= a + 1e-5:
-        return None
-    return (
-        u1 + a * (u2 - u1),
-        v1 + a * dv,
-        z1 + a * (z2 - z1),
-        u1 + b * (u2 - u1),
-        v1 + b * dv,
-        z1 + b * (z2 - z1),
-    )
-
-def _recortar_segmento_profundidade(u1: float, v1: float, u2: float, v2: float, v_min: float, v_max: float):
-    """Recorta um segmento (u, v) ao intervalo de profundidade [v_min, v_max]."""
-    if max(v1, v2) < v_min or min(v1, v2) > v_max:
-        return None
-    dv = v2 - v1
-    if abs(dv) < 1e-6:
-        if v_min <= v1 <= v_max:
-            return u1, v1, u2, v2
-        return None
-    t0 = (v_min - v1) / dv
-    t1 = (v_max - v1) / dv
-    tmin, tmax = (t0, t1) if t0 <= t1 else (t1, t0)
-    a = max(0.0, tmin)
-    b = min(1.0, tmax)
-    if b <= a + 1e-5:
-        return None
-    return (
-        u1 + a * (u2 - u1),
-        v1 + a * dv,
-        u1 + b * (u2 - u1),
-        v1 + b * dv,
-    )
-
+# ==============================================================================
+# DESENHO DETALHADO 2D DE ESQUADRIAS, ELÉTRICA E TELHADOS
+# ==============================================================================
 
 def _desenhar_esquadria_vista_segs(
     e_min: float,
@@ -349,235 +375,157 @@ def _desenhar_esquadria_vista_segs(
     sol: float,
     esq: dict | None = None,
 ) -> list[dict]:
+    """Gera segmentos 2D da elevação da porta/janela delegando ao `motor_esquadrias.py` quando disponível."""
     segs = []
-    if eh_porta and sol > 0.002:
+    if eh_porta and sol > 0.002 and z_inf > z_ref + 0.001:
         segs.extend(_retangulo_linhas(e_min, z_ref, e_max, z_inf, "esquadrias_vista"))
 
-    if esq is not None:
-        segs_det = mesq.gerar_segmentos_vista_esquadria(
-            e_min, e_max, z_ref, z_inf, z_sup, esq, camada="esquadrias_vista"
-        )
-        if segs_det:
-            segs.extend(segs_det)
-            return segs
+    if mesq is not None and esq is not None:
+        for fn_name in ("gerar_segmentos_esquadria_vista", "desenhar_esquadria_vista_segs", "gerar_segmentos_elevacao_esquadria"):
+            fn = getattr(mesq, fn_name, None)
+            if callable(fn):
+                try:
+                    res = fn(e_min, e_max, z_inf, z_sup, esq)
+                    if res:
+                        segs.extend(res)
+                        return segs
+                except TypeError:
+                    try:
+                        res = fn(esq, e_min, z_inf, e_max - e_min, z_sup - z_inf)
+                        if res:
+                            segs.extend(res)
+                            return segs
+                    except Exception:
+                        pass
+                except Exception:
+                    pass
+
+    # Fallback vetorial técnico limpo (marco + folhas + sentido de abertura + bandeira)
+    w = e_max - e_min
+    h = z_sup - z_inf
+    if w < 0.08 or h < 0.08:
+        return segs
+
+    segs.extend(_retangulo_linhas(e_min, z_inf, e_max, z_sup, "esquadrias_vista"))
+    m = min(0.04, w * 0.08, h * 0.08)
+    ua, ub = e_min + m, e_max - m
+    za, zb = z_inf + m, z_sup - m
+
+    # Bandeira fixa superior (se marcada)
+    if esq and bool(esq.get("bandeira_fixa", False)):
+        hb = min(h * 0.45, max(0.15, float(esq.get("altura_bandeira", 0.35))))
+        z_band = z_sup - hb
+        if z_band > za + 0.15:
+            segs.append({"camada": "esquadrias_vista", "pts": [(ua, z_band), (ub, z_band)]})
+            zb = z_band - 0.015
+
+    segs.extend(_retangulo_linhas(ua, za, ub, zb, "esquadrias_vista"))
+    tip = normalizar_texto((esq or {}).get("tipologia", ""))
+    um = 0.5 * (ua + ub)
+    zm = 0.5 * (za + zb)
 
     if eh_porta:
-        segs.extend(_retangulo_linhas(e_min, z_inf, e_max, z_sup, "esquadrias_vista"))
-        if (e_max - e_min) > 0.12 and (z_sup - z_inf) > 0.12:
-            segs.extend(_retangulo_linhas(e_min + 0.04, z_inf + 0.03, e_max - 0.04, z_sup - 0.04, "esquadrias_vista"))
-            segs.append(
-                {
-                    "camada": "esquadrias_vista",
-                    "pts": [
-                        (e_min + 0.04, z_inf + 0.03),
-                        (e_max - 0.04, 0.5 * (z_inf + z_sup)),
-                        (e_min + 0.04, z_sup - 0.04),
-                    ],
-                }
-            )
+        if "CORRER" in tip:
+            segs.append({"camada": "esquadrias_vista", "pts": [(um, za), (um, zb)]})
+            segs.append({"camada": "esquadrias_vista", "pts": [(ua + 0.12, zm), (um - 0.12, zm)]})
+            segs.append({"camada": "esquadrias_vista", "pts": [(um + 0.12, zm), (ub - 0.12, zm)]})
+        elif "2 FOLHAS" in tip:
+            segs.append({"camada": "esquadrias_vista", "pts": [(um, za), (um, zb)]})
+            segs.append({"camada": "esquadrias_vista", "pts": [(ua, za), (um, zm), (ua, zb)], "tracejado": True})
+            segs.append({"camada": "esquadrias_vista", "pts": [(ub, za), (um, zm), (ub, zb)], "tracejado": True})
+        else:
+            esq_dob = normalizar_texto((esq or {}).get("sentido_abertura", "DIREITA")) != "ESQUERDA"
+            xd, xf = (ua, ub) if esq_dob else (ub, ua)
+            segs.append({"camada": "esquadrias_vista", "pts": [(xd, za), (xf, zm), (xd, zb)], "tracejado": True})
+            xp = (ub - 0.07) if esq_dob else (ua + 0.07)
+            segs.append({"camada": "esquadrias_vista", "pts": [(xp, za + 0.98), (xp, za + 1.08)]})
     else:
-        segs.extend(_retangulo_linhas(e_min, z_inf, e_max, z_sup, "esquadrias_vista"))
-        if (e_max - e_min) > 0.12 and (z_sup - z_inf) > 0.12:
-            segs.extend(_retangulo_linhas(e_min + 0.04, z_inf + 0.04, e_max - 0.04, z_sup - 0.04, "esquadrias_vista"))
-            em = 0.5 * (e_min + e_max)
-            segs.append({"camada": "esquadrias_vista", "pts": [(em, z_inf + 0.04), (em, z_sup - 0.04)]})
+        if "BASCUL" in tip or "MAXIM" in tip:
+            segs.append({"camada": "esquadrias_vista", "pts": [(ua, za), (um, zb), (ub, za)], "tracejado": True})
+        elif "FIX" in tip:
+            segs.append({"camada": "esquadrias_vista", "pts": [(um - 0.08, zm - 0.08), (um + 0.08, zm + 0.08)]})
+            segs.append({"camada": "esquadrias_vista", "pts": [(um - 0.04, zm - 0.10), (um + 0.10, zm + 0.04)]})
+        else:
+            n_folhas = 4 if "4 FOLHAS" in tip else (3 if "3 FOLHAS" in tip else 2)
+            wf = (ub - ua) / float(n_folhas)
+            for k in range(1, n_folhas):
+                uk = ua + k * wf
+                segs.append({"camada": "esquadrias_vista", "pts": [(uk, za), (uk, zb)]})
+            for k in range(n_folhas):
+                cxk = ua + (k + 0.5) * wf
+                segs.append({"camada": "esquadrias_vista", "pts": [(cxk - 0.07, zm - 0.07), (cxk + 0.07, zm + 0.07)]})
+                segs.append({"camada": "esquadrias_vista", "pts": [(cxk - 0.03, zm - 0.09), (cxk + 0.09, zm + 0.03)]})
     return segs
 
 
-def _desenhar_caixa_eletrica_2d(u_c: float, z_c: float, caixa: str, funcao: str, altura_label: float):
-    segs = []
-    larg = 0.12 if caixa == "4x4" else 0.075
+def _desenhar_caixa_eletrica_2d(ue: float, zc: float, caixa: str, funcao: str, altura_m: float):
+    eh_4x4 = str(caixa) == "4x4"
+    larg = 0.12 if eh_4x4 else 0.075
     alt = 0.12
-    u0, u1 = u_c - larg / 2.0, u_c + larg / 2.0
-    z0, z1 = z_c - alt / 2.0, z_c + alt / 2.0
-    segs.extend(_retangulo_linhas(u0, z0, u1, z1, "eletrica"))
-
-    f_low = (funcao or "").lower()
-
-    if "cega" in f_low:
-        segs.append({"camada": "eletrica", "pts": [(u0 + 0.01, z0 + 0.01), (u1 - 0.01, z1 - 0.01)]})
-        textos = [{"camada": "eletrica", "u": u_c, "z": z1 + 0.05, "texto": f"{caixa} Cega h={altura_label:.2f}", "h": 0.055}]
-        return segs, textos
-
-    eh_4x4 = caixa == "4x4"
-
-    if "6 interruptores" in f_low or ("4 interruptores" in f_low and "2 tomadas" in f_low):
-        total_mod = 6
-    elif "5 interruptores" in f_low or ("4 interruptores" in f_low and "tomada" in f_low):
-        total_mod = 5
-    elif "tripl" in f_low or "usb central" in f_low or ("duplo" in f_low and "tomada" in f_low):
-        total_mod = 3
-    elif "dupl" in f_low or "+" in f_low or "2 tomadas" in f_low:
-        total_mod = 2
-    else:
-        total_mod = 1
-
-    if eh_4x4:
-        if total_mod == 1:
-            mods_por_col = [1]
-        elif total_mod == 2:
-            mods_por_col = [1, 1]
-        else:
-            mods_por_col = [min(3, (total_mod + 1) // 2), min(3, total_mod // 2)]
-    else:
-        mods_por_col = [min(3, total_mod)]
-
-    marg_u, marg_z = 0.014, 0.016
-    n_cols_des = len(mods_por_col)
-    mw = (larg - 2 * marg_u - (n_cols_des - 1) * 0.008) / max(1, n_cols_des)
-
-    for c_idx, n_lin in enumerate(mods_por_col):
-        mh = (alt - 2 * marg_z - (n_lin - 1) * 0.008) / max(1, n_lin)
-        for r in range(n_lin):
-            mu0 = u0 + marg_u + c_idx * (mw + 0.008)
-            mz0 = z0 + marg_z + r * (mh + 0.008)
-            segs.extend(_retangulo_linhas(mu0, mz0, mu0 + mw, mz0 + mh, "eletrica"))
-
-    textos = [{"camada": "eletrica", "u": u_c, "z": z1 + 0.05, "texto": f"{caixa} h={altura_label:.2f}", "h": 0.055}]
-    return segs, textos
+    hw, hh = larg / 2.0, alt / 2.0
+    segs = _retangulo_linhas(ue - hw, zc - hh, ue + hw, zc + hh, "eletrica")
+    # Espelho interno
+    segs.extend(_retangulo_linhas(ue - hw * 0.72, zc - hh * 0.72, ue + hw * 0.72, zc + hh * 0.72, "eletrica"))
+    fu = normalizar_texto(funcao)
+    if "CEGA" not in fu:
+        if eh_4x4:
+            segs.append({"camada": "eletrica", "pts": [(ue, zc - hh * 0.65), (ue, zc + hh * 0.65)]})
+        if "DUPL" in fu or "2 TOMAD" in fu:
+            segs.append({"camada": "eletrica", "pts": [(ue - hw * 0.45, zc), (ue + hw * 0.45, zc)]})
+        elif "TRIPL" in fu or "3 " in fu:
+            segs.append({"camada": "eletrica", "pts": [(ue - hw * 0.45, zc - 0.018), (ue + hw * 0.45, zc - 0.018)]})
+            segs.append({"camada": "eletrica", "pts": [(ue - hw * 0.45, zc + 0.018), (ue + hw * 0.45, zc + 0.018)]})
+    txts = [
+        {
+            "camada": "textos",
+            "u": ue,
+            "z": zc + hh + 0.04,
+            "texto": f"{caixa} h={altura_m:.2f}",
+            "h": 0.055,
+        }
+    ]
+    return segs, txts
 
 
 def calcular_metricas_telhado(tel: dict, z_topo_laje: float) -> dict:
-    """
-    Calcula altura real da cumeeira, inclinações por água e cotas Z (4 casas decimais)
-    usando o motor analítico unificado (pontas individuais e cumeeira X/Y).
-    """
-    analise = calcular_analise_telhado(tel, z_topo_laje=z_topo_laje)
-    t = analise["tel"]
-    aguas = analise["aguas"]
-    vao_max = max([a["projecao_horiz_m"] for a in aguas], default=0.0)
+    t = normalizar_telhado_dict(dict(tel), z_topo_laje=z_topo_laje)
+    an = calcular_analise_telhado(t, z_topo_laje=z_topo_laje)
     return {
-        "bounds_exp": analise["bounds_ef"],
-        "lx": analise["lx"],
-        "ly": analise["ly"],
-        "vao": round(vao_max, 4),
-        "rx": analise["rx"],
-        "ry": analise["ry"],
-        "linha_cumeeira": analise["linha_cumeeira"],
-        "z_base": analise["z_base"],
-        "z_base_min": analise["z_base_min"],
-        "z_cumeeira": analise["z_cumeeira"],
-        "h_cumeeira": analise["h_cumeeira"],
-        "inclinacao_efetiva": analise["inclinacao_efetiva_pct"],
-        "inclinacao_resumo_txt": analise["inclinacao_resumo_txt"],
-        "num_aguas_norm": t["num_aguas"],
-        "direcao_norm": t["direcao_queda"],
-        "aguas": aguas,
-        "analise": analise,
-    }
-
-    if "1" in num_aguas:
-        num_norm = "1 Água"
-        if any(k in direcao for k in ("Leste", "Oeste", "+X", "-X")):
-            vao = lx
-        else:
-            vao = ly
-    elif "4" in num_aguas:
-        num_norm = "4 Águas"
-        vao = min(lx, ly) / 2.0
-    else:
-        num_norm = "2 Águas"
-        if any(k in direcao for k in ("Leste", "Oeste", "Cumeeira Y", "Eixo Y")) or "Cumeeira Y" in num_aguas:
-            vao = lx / 2.0
-        else:
-            vao = ly / 2.0
-
-    modo = str(tel.get("modo_altura") or "Por Inclinação (%)")
-    incl_in = float(tel.get("inclinacao_pct", 30.0))
-    h_in = float(tel.get("altura_cumeeira", 1.20))
-
-    if "Inclina" in modo:
-        h_cum = max(0.05, vao * (incl_in / 100.0))
-        incl_ef = incl_in
-    else:
-        h_cum = max(0.05, h_in)
-        incl_ef = (h_cum / max(vao, 0.10)) * 100.0
-
-    z_b = z_topo_laje + float(tel.get("nivel_base_offset", 0.0))
-    return {
-        "bounds_exp": [x0, y0, x1, y1],
-        "lx": lx,
-        "ly": ly,
-        "vao": vao,
-        "z_base": round(z_b, 3),
-        "z_cumeeira": round(z_b + h_cum, 3),
-        "h_cumeeira": round(h_cum, 3),
-        "inclinacao_efetiva": round(incl_ef, 1),
-        "num_aguas_norm": num_norm,
-        "direcao_norm": direcao,
+        "tel": t,
+        "num_aguas_norm": t.get("num_aguas", "2 Águas"),
+        "analise": an,
     }
 
 
-def _desenhar_detalhe_telha_trecho(p0, p1, esp_telha: float, tipo_telha: str, modo_corte: bool) -> list[dict]:
-    segs = []
-    comp = math.hypot(p1[0] - p0[0], p1[1] - p0[1])
-    if comp < 0.15:
-        return segs
-
-    if "Colonial" in tipo_telha:
-        n_ondas = max(5, int(comp / 0.22))
-        ts = np.linspace(0, 1, n_ondas * 4)
-        pts_onda = [
-            (
-                p0[0] + (p1[0] - p0[0]) * t,
-                p0[1] + (p1[1] - p0[1]) * t + esp_telha + 0.022 * abs(math.sin(t * n_ondas * math.pi)),
-            )
-            for t in ts
+def _coletar_telhados_ativos(dados: dict, cfg_global: dict, telhado_info) -> list[dict]:
+    ativos = [t for t in dados.get("telhados", []) if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"]
+    if ativos:
+        return ativos
+    tcfg = cfg_global.get("telhado", {})
+    tg = str(tcfg.get("tipo_geometria", "Sem Telhado"))
+    if tg != "Sem Telhado" and dados.get("bounds_gerais"):
+        bx0, by0, bx1, by1 = dados["bounds_gerais"]
+        z_topo = float(cfg_global.get("nivel_laje_sup", 2.90)) + float(cfg_global.get("espessura_laje_sup", 0.12))
+        num_a = "1 Água" if "1" in tg else ("4 Águas" if "4" in tg else "2 Águas")
+        dir_q = tcfg.get("direcao_queda", "Leste / Oeste (Cumeeira Y)" if "Y" in tg else "Norte / Sul (Cumeeira X)")
+        return [
+            {
+                "id": "TEL_GLOBAL",
+                "nome": "Telhado Geral",
+                "ativo": True,
+                "poligono": [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1), (bx0, by0)],
+                "bounds": [bx0, by0, bx1, by1],
+                "tipo_telha": tcfg.get("tipo_telha", "Telha Colonial"),
+                "num_aguas": num_a,
+                "direcao_queda": dir_q,
+                "modo_altura": tcfg.get("modo_altura", "Por Inclinação (%)"),
+                "inclinacao_pct": float(tcfg.get("inclinacao_pct", 30.0)),
+                "altura_cumeeira": float(tcfg.get("altura_cumeeira", 1.20)),
+                "beiral": float(tcfg.get("beiral", 0.0)),
+                "z_base": z_topo,
+            }
         ]
-        segs.append({"camada": "telhado", "pts": pts_onda})
-    elif "Trapezoidal" in tipo_telha:
-        n_trap = max(4, int(comp / 0.30))
-        pts_trap = []
-        for k in range(n_trap):
-            for dt, dz in [(0.0, 0.0), (0.25, 0.035), (0.65, 0.035), (0.90, 0.0)]:
-                t = (k + dt) / n_trap
-                pts_trap.append((p0[0] + (p1[0] - p0[0]) * t, p0[1] + (p1[1] - p0[1]) * t + esp_telha + dz))
-        segs.append({"camada": "telhado", "pts": pts_trap})
-    else:
-        segs.append({"camada": "telhado", "pts": [(p0[0], p0[1] + esp_telha * 0.5), (p1[0], p1[1] + esp_telha * 0.5)]})
-        if modo_corte:
-            n_hach = max(5, int(comp / 0.35))
-            for k in range(1, n_hach):
-                t = k / n_hach
-                u = p0[0] + (p1[0] - p0[0]) * t
-                z = p0[1] + (p1[1] - p0[1]) * t
-                segs.append({"camada": "telhado", "pts": [(u, z), (u + 0.05, z + esp_telha)]})
-    return segs
-
-
-def _fatiar_poligono_3d_em_v0(pts_3d: list[tuple[float, float, float]], proj_fn) -> list[tuple[tuple[float, float], tuple[float, float]]]:
-    """Interseca um polígono 3D (x, y, z) com o plano de corte v = 0, retornando segmentos 2D [(u0, z0), (u1, z1)]."""
-    if len(pts_3d) < 3:
-        return []
-    uvz = [(proj_fn(x, y)[0], proj_fn(x, y)[1], z) for x, y, z in pts_3d]
-    if uvz[0] == uvz[-1]:
-        uvz = uvz[:-1]
-    n = len(uvz)
-    if n < 3:
-        return []
-
-    inter_pts = []
-    tol = 1e-5
-    for i in range(n):
-        u1, v1, z1 = uvz[i]
-        u2, v2, z2 = uvz[(i + 1) % n]
-        if abs(v1) <= tol:
-            inter_pts.append((u1, z1))
-        if (v1 > tol and v2 < -tol) or (v1 < -tol and v2 > tol):
-            t = -v1 / (v2 - v1)
-            inter_pts.append((u1 + t * (u2 - u1), z1 + t * (z2 - z1)))
-
-    if len(inter_pts) < 2:
-        return []
-
-    inter_pts.sort(key=lambda p: (p[0], p[1]))
-    unicos = [inter_pts[0]]
-    for pt in inter_pts[1:]:
-        if math.hypot(pt[0] - unicos[-1][0], pt[1] - unicos[-1][1]) > 1e-4:
-            unicos.append(pt)
-    if len(unicos) < 2:
-        return []
-    return [(unicos[0], unicos[-1])]
+    return []
 
 
 def _desenhar_telhado_em_vista_2d(
@@ -590,498 +538,103 @@ def _desenhar_telhado_em_vista_2d(
     ny: float,
     L_plano: float,
     profundidade: float,
-    modo_corte: bool,
-) -> tuple[list[dict], float, float]:
-    """Projeta com precisão geométrica telhados com cumeeira X/Y personalizada e pontas individuais em cortes e fachadas."""
+    modo_corte: bool = False,
+):
     met = calcular_metricas_telhado(tel, z_topo_laje)
-    analise = met["analise"]
-    aguas = analise["aguas"]
-    if met["num_aguas_norm"] == "Sem Telhado" or not aguas:
-        return [], met["z_base"], met["z_base"]
+    if met["num_aguas_norm"] == "Sem Telhado" or not met["analise"]["aguas"]:
+        return [], z_topo_laje, z_topo_laje
 
-    poly_ef = analise["poly_ef"]
-    uvs_ext = [proj_fn(px, py) for px, py in list(poly_ef.exterior.coords)]
-    us_ext = [p[0] for p in uvs_ext]
-    vs_ext = [p[1] for p in uvs_ext]
+    t = met["tel"]
+    an = met["analise"]
+    bx0, by0, bx1, by1 = an["bounds_ef"]
+    z_base = float(an["z_base"])
+    z_cum = float(an["z_cumeeira"])
+    rx, ry = float(an["rx"]), float(an["ry"])
 
-    if modo_corte:
-        if max(vs_ext) < -0.15 or min(vs_ext) > profundidade:
-            return [], met["z_base_min"], met["z_base_min"]
+    uvs = [proj_fn(px, py) for px, py in [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1)]]
+    us, vs = [p[0] for p in uvs], [p[1] for p in uvs]
+    if max(vs) < -0.10 or min(vs) > profundidade:
+        return [], z_base, z_cum
+
+    ua, ub = max(0.0, min(us)), min(L_plano, max(us))
+    if ub - ua < 0.08:
+        return [], z_base, z_cum
+
+    u_cum, _ = proj_fn(rx, ry)
+    u_cum = max(ua, min(ub, u_cum))
+
+    modo_pontas = t.get("modo_altura") == "Por Cumeeira e Pontas (Z)"
+    zp_n = float(t.get("z_ponta_norte", z_base)) if modo_pontas else z_base
+    zp_s = float(t.get("z_ponta_sul", z_base)) if modo_pontas else z_base
+    zp_l = float(t.get("z_ponta_leste", z_base)) if modo_pontas else z_base
+    zp_o = float(t.get("z_ponta_oeste", z_base)) if modo_pontas else z_base
+
+    # Determina as pontas esquerda/direita na direção da linha do plano (tx, ty)
+    olhando_eixo_x = abs(tx) >= abs(ty)
+    if olhando_eixo_x:
+        z_esq = zp_o if tx > 0 else zp_l
+        z_dir = zp_l if tx > 0 else zp_o
     else:
-        if max(vs_ext) < -0.05 or min(vs_ext) > profundidade:
-            return [], met["z_base_min"], met["z_base_min"]
+        z_esq = zp_s if ty > 0 else zp_n
+        z_dir = zp_n if ty > 0 else zp_s
 
-    if max(us_ext) < -0.5 or min(us_ext) > L_plano + 0.5 or (max(us_ext) - min(us_ext)) < 0.15:
-        return [], met["z_base_min"], met["z_base_min"]
-
-    tipo_telha = str(analise["tel"].get("tipo_telha") or "Telha Colonial")
-    esp_telha = 0.08 if "Sanduíche" in tipo_telha else (0.06 if "Colonial" in tipo_telha else 0.04)
-    z_base_min = float(analise["z_base_min"])
-    z_cum_max = float(analise["z_cumeeira"])
+    num_ag = t["num_aguas"]
+    dir_u = normalizar_texto(t.get("direcao_queda", "Norte / Sul (Cumeeira X)"))
     segs = []
+    esp_t = 0.08
 
-    # 1) CORTE: fatiamento exato de cada plano de água em v = 0
-    if modo_corte and min(vs_ext) <= 0.05 and max(vs_ext) >= -0.05:
-        cortes_segs = []
-        for agua in aguas:
-            z_fn = agua["z_fn"]
-            for poly_sub in agua["polys_2d"]:
-                coords = list(poly_sub.exterior.coords)
-                pts_3d = [(c[0], c[1], float(z_fn(c[0], c[1]))) for c in coords]
-                for pa, pb in _fatiar_poligono_3d_em_v0(pts_3d, proj_fn):
-                    if abs(pb[0] - pa[0]) > 0.02 or abs(pb[1] - pa[1]) > 0.01:
-                        cortes_segs.append((pa, pb))
-
-        if cortes_segs:
-            cortes_segs.sort(key=lambda s: min(s[0][0], s[1][0]))
-            u_min_c = min(min(pa[0], pb[0]) for pa, pb in cortes_segs)
-            u_max_c = max(max(pa[0], pb[0]) for pa, pb in cortes_segs)
-            z_min_c = min(min(pa[1], pb[1]) for pa, pb in cortes_segs)
-            z_max_c = max(max(pa[1], pb[1]) for pa, pb in cortes_segs)
-
-            z_apoio = min(z_base_min, z_min_c)
-            segs.append({"camada": "telhado", "pts": [(u_min_c, z_apoio), (u_max_c, z_apoio)]})
-
-            for pa, pb in cortes_segs:
-                segs.append({"camada": "telhado", "pts": [pa, pb]})
-                segs.append({"camada": "telhado", "pts": [(pa[0], pa[1] + esp_telha), (pb[0], pb[1] + esp_telha)]})
-                segs.extend(_desenhar_detalhe_telha_trecho(pa, pb, esp_telha, tipo_telha, modo_corte=True))
-
-            for pa, pb in cortes_segs:
-                for u_e, z_e in (pa, pb):
-                    if abs(u_e - u_min_c) <= 0.03 or abs(u_e - u_max_c) <= 0.03:
-                        segs.append({"camada": "telhado", "pts": [(u_e, z_e), (u_e, z_e + esp_telha)]})
-                        if z_e > z_apoio + 0.015:
-                            segs.append({"camada": "telhado", "pts": [(u_e, z_apoio), (u_e, z_e)]})
-
-            return segs, round(z_apoio, 4), round(z_max_c + esp_telha, 4)
-
-    # 2) FACHADA (ou telhado em vista atrás do corte): projeção exata das faces 3D
-    polys_proj_total = []
-    faces_vis = []
-    z_min_vis = z_cum_max
-    z_max_vis = z_base_min
-
-    for agua in aguas:
-        z_fn = agua["z_fn"]
-        vx, vy = agua["vetor_queda"]
-        voltada_para_observador = (vx * (-nx) + vy * (-ny)) > 0.25
-
-        for poly_sub in agua["polys_2d"]:
-            coords = list(poly_sub.exterior.coords)
-            pts_uvz = [(proj_fn(c[0], c[1])[0], proj_fn(c[0], c[1])[1], float(z_fn(c[0], c[1]))) for c in coords]
-            vs_sub = [p[1] for p in pts_uvz]
-            if max(vs_sub) < -0.05 or min(vs_sub) > profundidade + 0.05:
-                continue
-
-            pts_uz = [(p[0], p[2]) for p in pts_uvz]
-            for _, _, zv in pts_uvz:
-                z_min_vis = min(z_min_vis, zv)
-                z_max_vis = max(z_max_vis, zv)
-
-            p2d = Polygon(pts_uz).buffer(0)
-            v_medio = sum(vs_sub) / max(1, len(vs_sub))
-            faces_vis.append(
-                {
-                    "v_medio": v_medio,
-                    "pts_uz": pts_uz,
-                    "poly_2d": p2d,
-                    "frontal": voltada_para_observador,
-                    "z_ponta": agua["z_ponta"],
-                }
+    if num_ag == "1 Água":
+        # Verifica se a queda corre ao longo da tela (u) ou de frente para a tela (v)
+        queda_em_x = ("LESTE" in dir_u) or ("OESTE" in dir_u)
+        perfil_inclinado = (queda_em_x and olhando_eixo_x) or ((not queda_em_x) and (not olhando_eixo_x))
+        if perfil_inclinado:
+            cai_dir = (
+                ("LESTE" in dir_u and tx > 0)
+                or ("OESTE" in dir_u and tx < 0)
+                or ("NORTE" in dir_u and ty > 0)
+                or ("SUL" in dir_u and ty < 0)
             )
-            if not p2d.is_empty and p2d.area >= 0.005:
-                polys_proj_total.append(p2d)
+            za_p, zb_p = (z_cum, z_dir) if cai_dir else (z_esq, z_cum)
+            segs.append({"camada": "telhado", "pts": [(ua, za_p), (ub, zb_p), (ub, zb_p + esp_t), (ua, za_p + esp_t), (ua, za_p)]})
+        else:
+            z_b_vis = min(z_esq, z_dir)
+            segs.extend(_retangulo_linhas(ua, z_b_vis, ub, z_cum + esp_t, "telhado"))
+            # Linhas horizontais de telha em vista
+            n_lin = max(2, min(8, int((z_cum - z_b_vis) / 0.28)))
+            for k in range(1, n_lin):
+                zk = z_b_vis + k * ((z_cum - z_b_vis) / n_lin)
+                segs.append({"camada": "telhado", "pts": [(ua, zk), (ub, zk)]})
 
-    if not faces_vis:
-        return [], z_base_min, z_base_min
+    elif num_ag == "2 Águas":
+        cumeeira_em_y = ("LESTE" in dir_u) or ("OESTE" in dir_u) or ("CUMEEIRA Y" in dir_u)
+        perfil_tri = (cumeeira_em_y and olhando_eixo_x) or ((not cumeeira_em_y) and (not olhando_eixo_x))
+        if perfil_tri:
+            segs.append({"camada": "telhado", "pts": [(ua, z_esq), (u_cum, z_cum), (ub, z_dir)]})
+            segs.append({"camada": "telhado", "pts": [(ua, z_esq + esp_t), (u_cum, z_cum + esp_t), (ub, z_dir + esp_t)]})
+            segs.append({"camada": "telhado", "pts": [(ua, z_esq), (ua, z_esq + esp_t)]})
+            segs.append({"camada": "telhado", "pts": [(ub, z_dir), (ub, z_dir + esp_t)]})
+            if modo_corte:
+                segs.append({"camada": "telhado", "pts": [(ua, min(z_esq, z_dir)), (ub, min(z_esq, z_dir))]})
+        else:
+            z_b_vis = min(z_esq, z_dir)
+            segs.extend(_retangulo_linhas(ua, z_b_vis, ub, z_cum + esp_t, "telhado"))
+            n_lin = max(2, min(8, int((z_cum - z_b_vis) / 0.28)))
+            for k in range(1, n_lin):
+                zk = z_b_vis + k * ((z_cum - z_b_vis) / n_lin)
+                segs.append({"camada": "telhado", "pts": [(ua, zk), (ub, zk)]})
+    else:  # 4 Águas
+        comp_c = float(t.get("comp_cumeeira", 0.0))
+        half_c = min(0.40 * (ub - ua), 0.5 * comp_c)
+        uc1, uc2 = max(ua + 0.05, u_cum - half_c), min(ub - 0.05, u_cum + half_c)
+        segs.append({"camada": "telhado", "pts": [(ua, z_esq), (uc1, z_cum), (uc2, z_cum), (ub, z_dir), (ua, z_esq)]})
+        segs.append({"camada": "telhado", "pts": [(ua, z_esq + esp_t), (uc1, z_cum + esp_t), (uc2, z_cum + esp_t), (ub, z_dir + esp_t)]})
 
-    faces_vis.sort(key=lambda f: f["v_medio"])
-    occ_tel = None
-    passo_telha = 0.28 if "Colonial" in tipo_telha else 0.38
-
-    for f_info in faces_vis:
-        p2d = f_info["poly_2d"]
-        if p2d.is_empty or p2d.area < 0.005:
-            pts_ord = sorted(f_info["pts_uz"], key=lambda p: p[0])
-            pa_l, pb_l = pts_ord[0], pts_ord[-1]
-            if math.hypot(pb_l[0] - pa_l[0], pb_l[1] - pa_l[1]) > 0.03:
-                segs.append({"camada": "telhado", "pts": [pa_l, pb_l]})
-                segs.append({"camada": "telhado", "pts": [(pa_l[0], pa_l[1] + esp_telha), (pb_l[0], pb_l[1] + esp_telha)]})
-                segs.extend(_desenhar_detalhe_telha_trecho(pa_l, pb_l, esp_telha, tipo_telha, modo_corte=False))
-            continue
-
-        vis_f = p2d.difference(occ_tel) if occ_tel is not None else p2d
-        if vis_f.is_empty:
-            continue
-
-        segs.extend(_poligonos_para_segmentos(vis_f, "telhado"))
-
-        if f_info["frontal"]:
-            for p_v in _extrair_poligonos_sh(vis_f):
-                if p_v.area < 0.05:
-                    continue
-                bx0, bz0, bx1, bz1 = p_v.bounds
-                if (bx1 - bx0) < 0.25 or (bz1 - bz0) < 0.08:
-                    continue
-                n_lin = max(2, min(60, int((bx1 - bx0) / passo_telha)))
-                for k in range(1, n_lin):
-                    uk = bx0 + (bx1 - bx0) * (k / n_lin)
-                    inter_l = p_v.intersection(LineString([(uk, bz0 - 0.1), (uk, bz1 + 0.1)]))
-                    for ls in _extrair_linhas_sh(inter_l):
-                        if ls.length >= 0.05:
-                            segs.append({"camada": "telhado", "pts": list(ls.coords)})
-
-        occ_tel = p2d if occ_tel is None else unary_union([occ_tel, p2d])
-
-    if polys_proj_total:
-        uniao_t = unary_union(polys_proj_total).buffer(0)
-        for p_u in _extrair_poligonos_sh(uniao_t):
-            coords_u = list(p_u.exterior.coords)
-            for i in range(len(coords_u) - 1):
-                pa, pb = coords_u[i], coords_u[i + 1]
-                if abs(pb[0] - pa[0]) < 0.02:
-                    continue
-                um, zm = 0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])
-                if not p_u.contains(Point(um, zm + 0.03)):
-                    p_esq, p_dir = (pa, pb) if pa[0] <= pb[0] else (pb, pa)
-                    segs.append({"camada": "telhado", "pts": [(p_esq[0], p_esq[1] + esp_telha), (p_dir[0], p_dir[1] + esp_telha)]})
-                    if abs(p_dir[1] - p_esq[1]) > 0.03:
-                        segs.extend(_desenhar_detalhe_telha_trecho(p_esq, p_dir, esp_telha, tipo_telha, modo_corte=False))
-
-        bx0_t, bz0_t, bx1_t, _ = uniao_t.bounds
-        z_ref_base = min(z_base_min, bz0_t)
-        segs.append({"camada": "telhado", "pts": [(bx0_t, z_ref_base), (bx1_t, z_ref_base)]})
-
-    return segs, round(min(z_base_min, z_min_vis), 4), round(max(z_cum_max, z_max_vis) + esp_telha, 4)
+    return segs, min(z_base, z_esq, z_dir), z_cum + esp_t
 
 
-def _coletar_telhados_ativos(dados: dict, cfg_global: dict, telhado_info) -> list[dict]:
-    """Unifica múltiplos telhados (dados['telhados']) com compatibilidade ao telhado único legado."""
-    z_topo_laje = float(cfg_global.get("nivel_laje_sup", 2.90)) + float(cfg_global.get("espessura_laje_sup", 0.12))
-
-    def _esta_ativo(t: dict) -> bool:
-        ativo_ok = bool(t.get("ativo", t.get("ativa", True)))
-        num_s = str(t.get("num_aguas", t.get("tipo_geometria", "2 Águas")))
-        return ativo_ok and ("Sem" not in num_s)
-
-    lista_dados = [normalizar_telhado_dict(dict(t), z_topo_laje=z_topo_laje, idx=i) for i, t in enumerate(dados.get("telhados", []), start=1) if _esta_ativo(t)]
-    if lista_dados:
-        return lista_dados
-
-    if isinstance(telhado_info, list):
-        return [normalizar_telhado_dict(dict(t), z_topo_laje=z_topo_laje, idx=i) for i, t in enumerate(telhado_info, start=1) if _esta_ativo(t)]
-
-    if isinstance(telhado_info, dict) and telhado_info.get("telhados"):
-        return [normalizar_telhado_dict(dict(t), z_topo_laje=z_topo_laje, idx=i) for i, t in enumerate(telhado_info["telhados"], start=1) if _esta_ativo(t)]
-
-    if dados.get("telhados"):
-        return []
-    tcfg = cfg_global.get("telhado", {})
-    if tcfg.get("tipo_geometria", "Sem Telhado") == "Sem Telhado":
-        return []
-    b = dados.get("bounds_gerais", [0.0, 0.0, 8.0, 6.0])
-    tg = str(tcfg.get("tipo_geometria", "2 Águas (Cumeeira X)"))
-    if "1" in tg:
-        na, dq = "1 Água", tcfg.get("direcao_queda", "Sul (-Y)")
-    elif "4" in tg:
-        na, dq = "4 Águas", "4 Lados (Perimetral)"
-    elif "Cumeeira Y" in tg:
-        na, dq = "2 Águas", "Leste / Oeste (Cumeeira Y)"
-    else:
-        na, dq = "2 Águas", "Norte / Sul (Cumeeira X)"
-
-    return [
-        normalizar_telhado_dict(
-            {
-                "id": "TEL_01",
-                "ativo": True,
-                "nome": "Telhado Geral",
-                "bounds": b,
-                "poligono": [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3]), (b[0], b[1])],
-                "tipo_telha": tcfg.get("tipo_telha", "Telha Colonial"),
-                "num_aguas": na,
-                "direcao_queda": dq,
-                "modo_altura": tcfg.get("modo_altura", "Por Inclinação (%)"),
-                "inclinacao_pct": float(tcfg.get("inclinacao_pct", 30.0)),
-                "altura_cumeeira": float(tcfg.get("altura_cumeeira", 1.20)),
-                "beiral": float(tcfg.get("beiral", 0.60)),
-                "z_base": z_topo_laje,
-            },
-            z_topo_laje=z_topo_laje,
-            idx=1,
-        )
-    ]
-
-
-def _fatiar_poligono_3d_em_v0(pts_3d: list[tuple[float, float, float]], proj_fn) -> list[tuple[tuple[float, float], tuple[float, float]]]:
-    """Interseca um polígono 3D (x, y, z) com o plano de corte v = 0, retornando segmentos 2D [(u0, z0), (u1, z1)]."""
-    if len(pts_3d) < 3:
-        return []
-    uvz = [(proj_fn(x, y)[0], proj_fn(x, y)[1], z) for x, y, z in pts_3d]
-    if uvz[0] == uvz[-1]:
-        uvz = uvz[:-1]
-    n = len(uvz)
-    if n < 3:
-        return []
-
-    inter_pts = []
-    tol = 1e-5
-    for i in range(n):
-        u1, v1, z1 = uvz[i]
-        u2, v2, z2 = uvz[(i + 1) % n]
-        if abs(v1) <= tol:
-            inter_pts.append((u1, z1))
-        if (v1 > tol and v2 < -tol) or (v1 < -tol and v2 > tol):
-            t = -v1 / (v2 - v1)
-            inter_pts.append((u1 + t * (u2 - u1), z1 + t * (z2 - z1)))
-
-    if len(inter_pts) < 2:
-        return []
-
-    inter_pts.sort(key=lambda p: (p[0], p[1]))
-    unicos = [inter_pts[0]]
-    for pt in inter_pts[1:]:
-        if math.hypot(pt[0] - unicos[-1][0], pt[1] - unicos[-1][1]) > 1e-4:
-            unicos.append(pt)
-    if len(unicos) < 2:
-        return []
-    return [(unicos[0], unicos[-1])]
-
-
-def _desenhar_telhado_em_vista_2d(
-    tel: dict,
-    z_topo_laje: float,
-    proj_fn,
-    tx: float,
-    ty: float,
-    nx: float,
-    ny: float,
-    L_plano: float,
-    profundidade: float,
-    modo_corte: bool,
-) -> tuple[list[dict], float, float]:
-    """Projeta com precisão geométrica telhados com cumeeira X/Y personalizada e pontas individuais em cortes e fachadas."""
-    met = calcular_metricas_telhado(tel, z_topo_laje)
-    analise = met["analise"]
-    aguas = analise["aguas"]
-    if met["num_aguas_norm"] == "Sem Telhado" or not aguas:
-        return [], met["z_base"], met["z_base"]
-
-    poly_ef = analise["poly_ef"]
-    uvs_ext = [proj_fn(px, py) for px, py in list(poly_ef.exterior.coords)]
-    us_ext = [p[0] for p in uvs_ext]
-    vs_ext = [p[1] for p in uvs_ext]
-
-    if modo_corte:
-        if max(vs_ext) < -0.15 or min(vs_ext) > profundidade:
-            return [], met["z_base_min"], met["z_base_min"]
-    else:
-        if max(vs_ext) < -0.05 or min(vs_ext) > profundidade:
-            return [], met["z_base_min"], met["z_base_min"]
-
-    if max(us_ext) < -0.5 or min(us_ext) > L_plano + 0.5 or (max(us_ext) - min(us_ext)) < 0.15:
-        return [], met["z_base_min"], met["z_base_min"]
-
-    tipo_telha = str(analise["tel"].get("tipo_telha") or "Telha Colonial")
-    esp_telha = 0.08 if "Sanduíche" in tipo_telha else (0.06 if "Colonial" in tipo_telha else 0.04)
-    z_base_min = float(analise["z_base_min"])
-    z_cum_max = float(analise["z_cumeeira"])
-    segs = []
-
-    # 1) CORTE: fatiamento exato de cada plano de água em v = 0
-    if modo_corte and min(vs_ext) <= 0.05 and max(vs_ext) >= -0.05:
-        cortes_segs = []
-        for agua in aguas:
-            z_fn = agua["z_fn"]
-            for poly_sub in agua["polys_2d"]:
-                coords = list(poly_sub.exterior.coords)
-                pts_3d = [(c[0], c[1], float(z_fn(c[0], c[1]))) for c in coords]
-                for pa, pb in _fatiar_poligono_3d_em_v0(pts_3d, proj_fn):
-                    if abs(pb[0] - pa[0]) > 0.02 or abs(pb[1] - pa[1]) > 0.01:
-                        cortes_segs.append((pa, pb))
-
-        if cortes_segs:
-            cortes_segs.sort(key=lambda s: min(s[0][0], s[1][0]))
-            u_min_c = min(min(pa[0], pb[0]) for pa, pb in cortes_segs)
-            u_max_c = max(max(pa[0], pb[0]) for pa, pb in cortes_segs)
-            z_min_c = min(min(pa[1], pb[1]) for pa, pb in cortes_segs)
-            z_max_c = max(max(pa[1], pb[1]) for pa, pb in cortes_segs)
-
-            z_apoio = min(z_base_min, z_min_c)
-            segs.append({"camada": "telhado", "pts": [(u_min_c, z_apoio), (u_max_c, z_apoio)]})
-
-            for pa, pb in cortes_segs:
-                segs.append({"camada": "telhado", "pts": [pa, pb]})
-                segs.append({"camada": "telhado", "pts": [(pa[0], pa[1] + esp_telha), (pb[0], pb[1] + esp_telha)]})
-                segs.extend(_desenhar_detalhe_telha_trecho(pa, pb, esp_telha, tipo_telha, modo_corte=True))
-
-            for pa, pb in cortes_segs:
-                for u_e, z_e in (pa, pb):
-                    if abs(u_e - u_min_c) <= 0.03 or abs(u_e - u_max_c) <= 0.03:
-                        segs.append({"camada": "telhado", "pts": [(u_e, z_e), (u_e, z_e + esp_telha)]})
-                        if z_e > z_apoio + 0.015:
-                            segs.append({"camada": "telhado", "pts": [(u_e, z_apoio), (u_e, z_e)]})
-
-            return segs, round(z_apoio, 4), round(z_max_c + esp_telha, 4)
-
-    # 2) FACHADA (ou telhado em vista atrás do corte): projeção exata das faces 3D
-    polys_proj_total = []
-    faces_vis = []
-    z_min_vis = z_cum_max
-    z_max_vis = z_base_min
-
-    for agua in aguas:
-        z_fn = agua["z_fn"]
-        vx, vy = agua["vetor_queda"]
-        voltada_para_observador = (vx * (-nx) + vy * (-ny)) > 0.25
-
-        for poly_sub in agua["polys_2d"]:
-            coords = list(poly_sub.exterior.coords)
-            pts_uvz = [(proj_fn(c[0], c[1])[0], proj_fn(c[0], c[1])[1], float(z_fn(c[0], c[1]))) for c in coords]
-            vs_sub = [p[1] for p in pts_uvz]
-            if max(vs_sub) < -0.05 or min(vs_sub) > profundidade + 0.05:
-                continue
-
-            pts_uz = [(p[0], p[2]) for p in pts_uvz]
-            for _, _, zv in pts_uvz:
-                z_min_vis = min(z_min_vis, zv)
-                z_max_vis = max(z_max_vis, zv)
-
-            p2d = Polygon(pts_uz).buffer(0)
-            v_medio = sum(vs_sub) / max(1, len(vs_sub))
-            faces_vis.append(
-                {
-                    "v_medio": v_medio,
-                    "pts_uz": pts_uz,
-                    "poly_2d": p2d,
-                    "frontal": voltada_para_observador,
-                    "z_ponta": agua["z_ponta"],
-                }
-            )
-            if not p2d.is_empty and p2d.area >= 0.005:
-                polys_proj_total.append(p2d)
-
-    if not faces_vis:
-        return [], z_base_min, z_base_min
-
-    faces_vis.sort(key=lambda f: f["v_medio"])
-    occ_tel = None
-    passo_telha = 0.28 if "Colonial" in tipo_telha else 0.38
-
-    for f_info in faces_vis:
-        p2d = f_info["poly_2d"]
-        if p2d.is_empty or p2d.area < 0.005:
-            pts_ord = sorted(f_info["pts_uz"], key=lambda p: p[0])
-            pa_l, pb_l = pts_ord[0], pts_ord[-1]
-            if math.hypot(pb_l[0] - pa_l[0], pb_l[1] - pa_l[1]) > 0.03:
-                segs.append({"camada": "telhado", "pts": [pa_l, pb_l]})
-                segs.append({"camada": "telhado", "pts": [(pa_l[0], pa_l[1] + esp_telha), (pb_l[0], pb_l[1] + esp_telha)]})
-                segs.extend(_desenhar_detalhe_telha_trecho(pa_l, pb_l, esp_telha, tipo_telha, modo_corte=False))
-            continue
-
-        vis_f = p2d.difference(occ_tel) if occ_tel is not None else p2d
-        if vis_f.is_empty:
-            continue
-
-        segs.extend(_poligonos_para_segmentos(vis_f, "telhado"))
-
-        if f_info["frontal"]:
-            for p_v in _extrair_poligonos_sh(vis_f):
-                if p_v.area < 0.05:
-                    continue
-                bx0, bz0, bx1, bz1 = p_v.bounds
-                if (bx1 - bx0) < 0.25 or (bz1 - bz0) < 0.08:
-                    continue
-                n_lin = max(2, min(60, int((bx1 - bx0) / passo_telha)))
-                for k in range(1, n_lin):
-                    uk = bx0 + (bx1 - bx0) * (k / n_lin)
-                    inter_l = p_v.intersection(LineString([(uk, bz0 - 0.1), (uk, bz1 + 0.1)]))
-                    for ls in _extrair_linhas_sh(inter_l):
-                        if ls.length >= 0.05:
-                            segs.append({"camada": "telhado", "pts": list(ls.coords)})
-
-        occ_tel = p2d if occ_tel is None else unary_union([occ_tel, p2d])
-
-    if polys_proj_total:
-        uniao_t = unary_union(polys_proj_total).buffer(0)
-        for p_u in _extrair_poligonos_sh(uniao_t):
-            coords_u = list(p_u.exterior.coords)
-            for i in range(len(coords_u) - 1):
-                pa, pb = coords_u[i], coords_u[i + 1]
-                if abs(pb[0] - pa[0]) < 0.02:
-                    continue
-                um, zm = 0.5 * (pa[0] + pb[0]), 0.5 * (pa[1] + pb[1])
-                if not p_u.contains(Point(um, zm + 0.03)):
-                    p_esq, p_dir = (pa, pb) if pa[0] <= pb[0] else (pb, pa)
-                    segs.append({"camada": "telhado", "pts": [(p_esq[0], p_esq[1] + esp_telha), (p_dir[0], p_dir[1] + esp_telha)]})
-                    if abs(p_dir[1] - p_esq[1]) > 0.03:
-                        segs.extend(_desenhar_detalhe_telha_trecho(p_esq, p_dir, esp_telha, tipo_telha, modo_corte=False))
-
-        bx0_t, bz0_t, bx1_t, _ = uniao_t.bounds
-        z_ref_base = min(z_base_min, bz0_t)
-        segs.append({"camada": "telhado", "pts": [(bx0_t, z_ref_base), (bx1_t, z_ref_base)]})
-
-    return segs, round(min(z_base_min, z_min_vis), 4), round(max(z_cum_max, z_max_vis) + esp_telha, 4)
-
-
-def _coletar_telhados_ativos(dados: dict, cfg_global: dict, telhado_info) -> list[dict]:
-    """Unifica múltiplos telhados (dados['telhados']) com compatibilidade ao telhado único legado."""
-    z_topo_laje = float(cfg_global.get("nivel_laje_sup", 2.90)) + float(cfg_global.get("espessura_laje_sup", 0.12))
-
-    def _esta_ativo(t: dict) -> bool:
-        ativo_ok = bool(t.get("ativo", t.get("ativa", True)))
-        num_s = str(t.get("num_aguas", t.get("tipo_geometria", "2 Águas")))
-        return ativo_ok and ("Sem" not in num_s)
-
-    lista_dados = [normalizar_telhado_dict(dict(t), z_topo_laje=z_topo_laje, idx=i) for i, t in enumerate(dados.get("telhados", []), start=1) if _esta_ativo(t)]
-    if lista_dados:
-        return lista_dados
-
-    if isinstance(telhado_info, list):
-        return [normalizar_telhado_dict(dict(t), z_topo_laje=z_topo_laje, idx=i) for i, t in enumerate(telhado_info, start=1) if _esta_ativo(t)]
-
-    if isinstance(telhado_info, dict) and telhado_info.get("telhados"):
-        return [normalizar_telhado_dict(dict(t), z_topo_laje=z_topo_laje, idx=i) for i, t in enumerate(telhado_info["telhados"], start=1) if _esta_ativo(t)]
-
-    if dados.get("telhados"):
-        return []
-    tcfg = cfg_global.get("telhado", {})
-    if tcfg.get("tipo_geometria", "Sem Telhado") == "Sem Telhado":
-        return []
-    b = dados.get("bounds_gerais", [0.0, 0.0, 8.0, 6.0])
-    tg = str(tcfg.get("tipo_geometria", "2 Águas (Cumeeira X)"))
-    if "1" in tg:
-        na, dq = "1 Água", tcfg.get("direcao_queda", "Sul (-Y)")
-    elif "4" in tg:
-        na, dq = "4 Águas", "4 Lados (Perimetral)"
-    elif "Cumeeira Y" in tg:
-        na, dq = "2 Águas", "Leste / Oeste (Cumeeira Y)"
-    else:
-        na, dq = "2 Águas", "Norte / Sul (Cumeeira X)"
-
-    return [
-        normalizar_telhado_dict(
-            {
-                "id": "TEL_01",
-                "ativo": True,
-                "nome": "Telhado Geral",
-                "bounds": b,
-                "poligono": [(b[0], b[1]), (b[2], b[1]), (b[2], b[3]), (b[0], b[3]), (b[0], b[1])],
-                "tipo_telha": tcfg.get("tipo_telha", "Telha Colonial"),
-                "num_aguas": na,
-                "direcao_queda": dq,
-                "modo_altura": tcfg.get("modo_altura", "Por Inclinação (%)"),
-                "inclinacao_pct": float(tcfg.get("inclinacao_pct", 30.0)),
-                "altura_cumeeira": float(tcfg.get("altura_cumeeira", 1.20)),
-                "beiral": float(tcfg.get("beiral", 0.60)),
-                "z_base": z_topo_laje,
-            },
-            z_topo_laje=z_topo_laje,
-            idx=1,
-        )
-    ]
-
+# ==============================================================================
+# MOTOR PRINCIPAL: CORTES, VISTAS INTERNAS E FACHADAS COM OCLUSÃO ORTOGONAL
+# ==============================================================================
 
 def gerar_vista_ou_corte(
     dados: dict,
@@ -1163,9 +716,7 @@ def gerar_vista_ou_corte(
                 }
             )
 
-    # 1. Forro de gesso (1,5 cm) e rótulos de ambientes:
-    #    - Se cortado pelo plano v=0 -> desenha em corte (gesso_corte + hachura + rótulo).
-    #    - Se estiver atrás (min(vs) > 0.05) -> envia para itens_vista (respeita oclusão!).
+    # 1. Forro de gesso (1,5 cm) e rótulos de ambientes (cortados vs atrás sujeitos a oclusão)
     for amb in dados.get("ambientes", []):
         if eh_vista_interna and amb_alvo and amb["nome"] != amb_alvo:
             continue
@@ -1220,6 +771,8 @@ def gerar_vista_ou_corte(
     # 2. Esquadrias em corte (v = 0) e em vista (0.005 <= v <= profundidade)
     esquadrias_cortadas = []
     for esq in dados.get("esquadrias", []):
+        if not esq.get("ativa", True):
+            continue
         p1, p2 = esq["p1_vao"], esq["p2_vao"]
         u1, v1 = proj(p1[0], p1[1])
         u2, v2 = proj(p2[0], p2[1])
@@ -1381,7 +934,7 @@ def gerar_vista_ou_corte(
                 segmentos.append({"camada": "paredes_corte", "pts": [(cortes_u[i], z_piso_base), (cortes_u[i], z_tl)]})
             i += 1
 
-    # 4. Pilares / Colunas em corte ou em vista (com corte automático pelos telhados)
+    # 4. Pilares em corte ou em vista (com corte automático pelos telhados)
     for pil in dados.get("pilares", []):
         up, vp = proj(pil["cx"], pil["cy"])
         if -0.2 <= up <= L_plano + 0.2 and -0.25 <= vp <= profundidade:
@@ -1452,10 +1005,9 @@ def gerar_vista_ou_corte(
                             }
                         )
 
-    # 6. Pontos elétricos (caixas 4x2 / 4x4)
-    #    Offset curto (-0.02m): mantém caixas da face FRONTAL visíveis e esconde as da face TRASEIRA.
+    # 6. Pontos elétricos (caixas 4x2 / 4x4) — offset curto (-0.02m) p/ esconder pontos da face traseira
     for el in dados.get("eletrica", []):
-        if eh_fachada:
+        if not el.get("ativa", True) or eh_fachada:
             continue
         if eh_vista_interna and amb_alvo and el.get("ambiente") and el["ambiente"] != amb_alvo:
             continue
@@ -1478,8 +1030,8 @@ def gerar_vista_ou_corte(
                 }
             )
 
-    # 6b. Móveis paramétricos (motor_moveis.py) + objetos genéricos
-    if dados.get("moveis"):
+    # 6b. Móveis paramétricos (motor_moveis.py) + Gesso Complexo/LED/Iluminação + HVAC + objetos genéricos
+    if mmov is not None and dados.get("moveis"):
         itens_mov, segs_corte_mov = mmov.projetar_moveis_para_vista_2d(
             dados.get("moveis", []),
             proj_fn=proj,
@@ -1491,6 +1043,33 @@ def gerar_vista_ou_corte(
         )
         itens_vista.extend(itens_mov)
         segmentos.extend(segs_corte_mov)
+
+    if mgl is not None and (dados.get("gesso_complexo") or dados.get("iluminacao")):
+        itens_vista.extend(
+            mgl.projetar_gesso_luz_para_vista_2d(
+                dados,
+                cfg_global,
+                proj_fn=proj,
+                L_plano=L_plano,
+                profundidade=profundidade,
+                eh_vista_interna=eh_vista_interna,
+                eh_fachada=eh_fachada,
+                amb_alvo=amb_alvo,
+            )
+        )
+
+    if mhvac is not None and dados.get("hvac"):
+        itens_vista.extend(
+            mhvac.projetar_hvac_para_vista_2d(
+                dados.get("hvac", []),
+                proj_fn=proj,
+                L_plano=L_plano,
+                profundidade=profundidade,
+                eh_vista_interna=eh_vista_interna,
+                eh_fachada=eh_fachada,
+                amb_alvo=amb_alvo,
+            )
+        )
 
     for obj in dados.get("objetos_vista", []):
         if eh_fachada and not bool(obj.get("visivel_fachada", False)):
@@ -1504,8 +1083,7 @@ def gerar_vista_ou_corte(
             ox1, oy1 = float(obj.get("x1", 0.0)), float(obj.get("y1", 0.0))
             ox2, oy2 = float(obj.get("x2", 0.0)), float(obj.get("y2", 0.0))
             uvs_o = [proj(ox1, oy1), proj(ox2, oy1), proj(ox2, oy2), proj(ox1, oy2)]
-        us_o = [p[0] for p in uvs_o]
-        vs_o = [p[1] for p in uvs_o]
+        us_o, vs_o = [p[0] for p in uvs_o], [p[1] for p in uvs_o]
         if max(vs_o) < 0.005 or min(vs_o) > profundidade:
             continue
         ua_o, ub_o = max(0.0, min(us_o)), min(L_plano, max(us_o))
@@ -1526,9 +1104,7 @@ def gerar_vista_ou_corte(
             }
         )
 
-    # 6c. Telhados (em cortes e fachadas):
-    #     - Cortados em v=0 desenham direto.
-    #     - Atrás (min(vs) > 0.05) entram na fila de oclusão para serem escondidos por paredes mais altas.
+    # 6c. Telhados (em cortes e fachadas): cortados em v=0 desenham direto; atrás entram na fila de oclusão
     z_cumeeira_max = z_topo_laje
     z_base_tel_min = z_topo_laje
     telhados_em_corte_segs = []
@@ -1572,7 +1148,7 @@ def gerar_vista_ou_corte(
     itens_vista.sort(key=lambda it: it["v"])
 
     planos_prof = []
-    tol_plano_v = 0.025  # 2,5 cm: separa com precisão até paredes finas de 10 cm
+    tol_plano_v = 0.025  # 2,5 cm: separa com precisão até paredes finas de 10 cm e portas de armários
     for it in itens_vista:
         if not planos_prof or (it["v"] - planos_prof[-1][0]["v"]) > tol_plano_v:
             planos_prof.append([it])
@@ -1773,7 +1349,7 @@ def gerar_vista_ou_corte(
     else:
         segmentos.append({"camada": "simbolos", "pts": [(u_edif_min - 0.50, z_piso_base), (u_edif_max + 0.50, z_piso_base)]})
 
-    # 10. Cotas verticais automáticas (apenas para elementos e ambientes realmente visíveis)
+    # 9. Cotas verticais automáticas (apenas para elementos e ambientes realmente visíveis)
     for e_min, e_max, z_ref, z_inf, z_sup, eh_porta, esq in sorted(esquadrias_em_vista, key=lambda x: x[0]):
         u_mid = 0.5 * (e_min + e_max)
         z_teto_ref = z_laje_sup
@@ -1833,7 +1409,7 @@ def gerar_vista_ou_corte(
                 add_cota_v(u_pd_int, u_pd_int, z_p, z_teto_a, "PD")
                 pos_cotas_usadas.append(u_pd_int)
 
-    # 11. Cotas de nível à esquerda
+    # 10. Cotas de nível à esquerda
     for z_val, rot in [(z_piso_base, f"N.P. {z_piso_base:+.2f}"), (z_laje_sup, f"LAJE {z_laje_sup:+.2f}")]:
         segmentos.append({"camada": "simbolos", "pts": [(u_edif_min - 0.45, z_val), (u_edif_min - 0.05, z_val)]})
         textos.append({"camada": "textos", "u": u_edif_min - 0.50, "z": z_val + 0.04, "texto": rot, "h": 0.08})
@@ -1850,6 +1426,10 @@ def gerar_vista_ou_corte(
     }
 
 
+# ==============================================================================
+# GERADORES DE PLANOS: VISTAS INTERNAS (4 POR AMBIENTE) E FACHADAS EXTERNAS
+# ==============================================================================
+
 def gerar_planos_ambientes_lote(
     dados: dict,
     prefixo: str = "VISTA",
@@ -1857,51 +1437,76 @@ def gerar_planos_ambientes_lote(
     sequencial_global: bool = False,
 ) -> list[dict]:
     planos = []
-    contador = num_inicial
+    cnt = int(num_inicial)
     for amb in dados.get("ambientes", []):
-        minx, miny, maxx, maxy = amb["bounds"]
-        cx, cy = amb["cx"], amb["cy"]
+        bx0, by0, bx1, by1 = amb["bounds"]
+        cx, cy = float(amb["cx"]), float(amb["cy"])
+        lx = max(0.6, bx1 - bx0)
+        ly = max(0.6, by1 - by0)
         if not sequencial_global:
-            contador = num_inicial
-        definicoes = [
-            (cx, maxy, cx, miny, 1.0, 0.0, (maxx - cx) + 0.35, "E"),   # VISTA 1 -> Direita (Leste: esq=Norte, dir=Sul)
-            (maxx, cy, minx, cy, 0.0, -1.0, (cy - miny) + 0.35, "S"),  # VISTA 2 -> Baixo (Sul: esq=Leste, dir=Oeste)
-            (cx, miny, cx, maxy, -1.0, 0.0, (cx - minx) + 0.35, "W"),  # VISTA 3 -> Esquerda (Oeste: esq=Sul, dir=Norte)
-            (minx, cy, maxx, cy, 0.0, 1.0, (maxy - cy) + 0.35, "N"),   # VISTA 4 -> Cima (Norte: esq=Oeste, dir=Leste)
+            cnt = int(num_inicial)
+        defs = [
+            ("Norte", bx0, cy, bx1, cy, 0.0, 1.0, (by1 - cy) + 0.35),
+            ("Leste", cx, by1, cx, by0, 1.0, 0.0, (bx1 - cx) + 0.35),
+            ("Sul", bx1, cy, bx0, cy, 0.0, -1.0, (cy - by0) + 0.35),
+            ("Oeste", cx, by0, cx, by1, -1.0, 0.0, (cx - bx0) + 0.35),
         ]
-        for x1, y1, x2, y2, nx, ny, prof, cod_dir in definicoes:
+        for direcao, x1, y1, x2, y2, nx, ny, prof in defs:
             planos.append(
                 {
-                    "nome": f"{prefixo} {contador} - {amb['nome']}",
-                    "rotulo_curto": f"{prefixo} {contador}",
-                    "numero": contador,
-                    "direcao": cod_dir,
+                    "nome": f"{amb['nome']} — {prefixo} {cnt} ({direcao})",
                     "tipo": "vista_ambiente",
                     "ambiente_alvo": amb["nome"],
+                    "numero": cnt,
                     "x1": x1,
                     "y1": y1,
                     "x2": x2,
                     "y2": y2,
                     "nx": nx,
                     "ny": ny,
-                    "profundidade": prof,
+                    "profundidade": max(0.8, prof),
                 }
             )
-            contador += 1
+            cnt += 1
     return planos
 
 
 def gerar_planos_fachadas(dados: dict) -> list[dict]:
-    minx, miny, maxx, maxy = dados.get("bounds_gerais", [0, 0, 8, 6])
-    marg = 0.8
-    prof = max(maxx - minx, maxy - miny) + 2.0
+    bx0, by0, bx1, by1 = dados.get("bounds_gerais", [0.0, 0.0, 8.0, 6.0])
+    pad = 0.80
+    dx = max(2.0, bx1 - bx0)
+    dy = max(2.0, by1 - by0)
     return [
-        {"nome": "FACHADA SUL (FRONTAL)", "tipo": "fachada", "x1": minx - marg, "y1": miny - marg, "x2": maxx + marg, "y2": miny - marg, "nx": 0.0, "ny": 1.0, "profundidade": prof},
-        {"nome": "FACHADA NORTE (FUNDOS)", "tipo": "fachada", "x1": maxx + marg, "y1": maxy + marg, "x2": minx - marg, "y2": maxy + marg, "nx": 0.0, "ny": -1.0, "profundidade": prof},
-        {"nome": "FACHADA LESTE (DIREITA)", "tipo": "fachada", "x1": maxx + marg, "y1": miny - marg, "x2": maxx + marg, "y2": maxy + marg, "nx": -1.0, "ny": 0.0, "profundidade": prof},
-        {"nome": "FACHADA OESTE (ESQUERDA)", "tipo": "fachada", "x1": minx - marg, "y1": maxy + marg, "x2": minx - marg, "y2": miny - marg, "nx": 1.0, "ny": 0.0, "profundidade": prof},
+        {
+            "nome": "FACHADA SUL (FRONTAL)",
+            "tipo": "fachada",
+            "x1": bx0 - pad, "y1": by0 - pad, "x2": bx1 + pad, "y2": by0 - pad,
+            "nx": 0.0, "ny": 1.0, "profundidade": dy + 2.5,
+        },
+        {
+            "nome": "FACHADA NORTE (POSTERIOR)",
+            "tipo": "fachada",
+            "x1": bx1 + pad, "y1": by1 + pad, "x2": bx0 - pad, "y2": by1 + pad,
+            "nx": 0.0, "ny": -1.0, "profundidade": dy + 2.5,
+        },
+        {
+            "nome": "FACHADA LESTE (DIREITA)",
+            "tipo": "fachada",
+            "x1": bx1 + pad, "y1": by0 - pad, "x2": bx1 + pad, "y2": by1 + pad,
+            "nx": -1.0, "ny": 0.0, "profundidade": dx + 2.5,
+        },
+        {
+            "nome": "FACHADA OESTE (ESQUERDA)",
+            "tipo": "fachada",
+            "x1": bx0 - pad, "y1": by1 + pad, "x2": bx0 - pad, "y2": by0 - pad,
+            "nx": 1.0, "ny": 0.0, "profundidade": dx + 2.5,
+        },
     ]
 
+
+# ==============================================================================
+# GRÁFICOS PLOTLY 2D (PLANTA, AMBIENTES, TELHADOS E VISTAS/CORTES)
+# ==============================================================================
 
 def criar_figura_planta_2d_plotly(
     dados: dict,
@@ -1916,121 +1521,107 @@ def criar_figura_planta_2d_plotly(
     for w in dados.get("paredes", []):
         wx.extend([w["x1"], w["x2"], None])
         wy.extend([w["y1"], w["y2"], None])
-    fig.add_trace(go.Scatter(x=wx, y=wy, mode="lines", line=dict(color="#ffffff", width=2.2), name="Paredes"))
+    if wx:
+        fig.add_trace(go.Scatter(x=wx, y=wy, mode="lines", line=dict(color="#eceff1", width=2.0), name="Paredes"))
 
-    for tipo, cor, nome in [("Porta", "#ff9800", "Portas"), ("Janela", "#29b6f6", "Janelas")]:
-        ex, ey, lx, ly, ltxt = [], [], [], [], []
+    for tipo_e, cor_e, nome_e in [("Porta", "#fb923c", "Portas"), ("Janela", "#38bdf8", "Janelas")]:
+        ex, ey, etx, ety, elbl = [], [], [], [], []
         for e in dados.get("esquadrias", []):
-            if e["tipo"] == tipo:
-                p1, p2 = e["p1_vao"], e["p2_vao"]
-                ex.extend([p1[0], p2[0], None])
-                ey.extend([p1[1], p2[1], None])
-                lx.append(e["cx"])
-                ly.append(e["cy"])
-                ltxt.append(e["id"])
+            if not e.get("ativa", True) or e.get("tipo") != tipo_e:
+                continue
+            p1, p2 = e["p1_vao"], e["p2_vao"]
+            ex.extend([p1[0], p2[0], None])
+            ey.extend([p1[1], p2[1], None])
+            etx.append(e["cx"]); ety.append(e["cy"]); elbl.append(e["id"])
         if ex:
-            fig.add_trace(go.Scatter(x=ex, y=ey, mode="lines", line=dict(color=cor, width=5), name=nome))
-            fig.add_trace(
-                go.Scatter(
-                    x=lx,
-                    y=ly,
-                    mode="text",
-                    text=ltxt,
-                    textfont=dict(color=cor, size=11),
-                    showlegend=False,
-                    hoverinfo="skip",
-                )
-            )
+            fig.add_trace(go.Scatter(x=ex, y=ey, mode="lines", line=dict(color=cor_e, width=3.5), name=nome_e))
+            fig.add_trace(go.Scatter(x=etx, y=ety, mode="text", text=elbl, textfont=dict(color=cor_e, size=9), showlegend=False))
 
-    px_l = [p["cx"] for p in dados.get("pilares", [])]
-    py_l = [p["cy"] for p in dados.get("pilares", [])]
-    if px_l:
+    pils = dados.get("pilares", [])
+    if pils:
         fig.add_trace(
             go.Scatter(
-                x=px_l,
-                y=py_l,
+                x=[p["cx"] for p in pils],
+                y=[p["cy"] for p in pils],
                 mode="markers",
                 marker=dict(size=9, color="#ffb74d", symbol="square-open", line=dict(width=2)),
                 name="Pilares",
             )
         )
 
-    el_x = [e["x"] for e in dados.get("eletrica", [])]
-    el_y = [e["y"] for e in dados.get("eletrica", [])]
-    el_txt = [f"{e['id']} ({e['caixa']} {e['funcao']} h={e['altura_m']:.2f}m)" for e in dados.get("eletrica", [])]
-    if el_x:
+    el_ativos = [e for e in dados.get("eletrica", []) if e.get("ativa", True)]
+    if el_ativos:
         fig.add_trace(
             go.Scatter(
-                x=el_x,
-                y=el_y,
+                x=[e["x"] for e in el_ativos],
+                y=[e["y"] for e in el_ativos],
                 mode="markers",
-                marker=dict(size=8, color="#ff1744"),
-                text=el_txt,
+                marker=dict(size=7, color="#ff1744"),
+                text=[f"{e['id']} ({e.get('caixa','4x2')} {e.get('funcao','')} h={float(e.get('altura_m',0.3)):.2f}m)" for e in el_ativos],
                 hoverinfo="text",
                 name="Elétrica (4x2/4x4)",
             )
         )
 
-    movs_ativos = [
-        mmov.normalizar_movel_dict(dict(m), idx=i)
-        for i, m in enumerate(dados.get("moveis", []), start=1)
-        if m.get("ativo", True)
-    ]
-    if movs_ativos:
-        mx_p, my_p, fx_p, fy_p = [], [], [], []
-        lm_x, lm_y, lm_txt, lm_hov = [], [], [], []
-        for m in movs_ativos:
-            poly_m, (pf0, pf1) = mmov.poligono_planta_movel(m)
-            mx_p.extend([pt[0] for pt in poly_m] + [None])
-            my_p.extend([pt[1] for pt in poly_m] + [None])
-            fx_p.extend([pf0[0], pf1[0], None])
-            fy_p.extend([pf0[1], pf1[1], None])
-            lm_x.append(m["cx"])
-            lm_y.append(m["cy"])
-            lm_txt.append(m["id"])
-            lm_hov.append(f"{m['id']} - {m['nome']} ({m['largura']:.2f}x{m['profundidade']:.2f}x{m['altura']:.2f}m)")
-        fig.add_trace(
-            go.Scatter(
-                x=mx_p,
-                y=my_p,
-                mode="lines",
-                fill="toself",
-                fillcolor="rgba(16, 185, 129, 0.22)",
-                line=dict(color="#10b981", width=1.8),
-                name="Móveis / Marcenaria",
-                hoverinfo="skip",
+    if mmov is not None:
+        movs_ativos = [mmov.normalizar_movel_dict(dict(m), idx=i) for i, m in enumerate(dados.get("moveis", []), start=1) if m.get("ativo", True)]
+        if movs_ativos:
+            mx_p, my_p, fx_p, fy_p = [], [], [], []
+            lm_x, lm_y, lm_txt, lm_hov = [], [], [], []
+            for m in movs_ativos:
+                poly_m, (pf0, pf1) = mmov.poligono_planta_movel(m)
+                mx_p.extend([pt[0] for pt in poly_m] + [None])
+                my_p.extend([pt[1] for pt in poly_m] + [None])
+                fx_p.extend([pf0[0], pf1[0], None])
+                fy_p.extend([pf0[1], pf1[1], None])
+                lm_x.append(m["cx"]); lm_y.append(m["cy"]); lm_txt.append(m["id"])
+                lm_hov.append(f"{m['id']} - {m['nome']} ({m['largura']:.2f}x{m['profundidade']:.2f}x{m['altura']:.2f}m)")
+            fig.add_trace(
+                go.Scatter(
+                    x=mx_p, y=my_p, mode="lines", fill="toself",
+                    fillcolor="rgba(16, 185, 129, 0.22)", line=dict(color="#10b981", width=1.8),
+                    name="Móveis / Marcenaria", hoverinfo="skip",
+                )
             )
-        )
+            fig.add_trace(go.Scatter(x=fx_p, y=fy_p, mode="lines", line=dict(color="#fde047", width=2.0), showlegend=False, hoverinfo="skip"))
+            fig.add_trace(go.Scatter(x=lm_x, y=lm_y, mode="text", text=lm_txt, hovertext=lm_hov, hoverinfo="text", textfont=dict(color="#6ee7b7", size=9.5), showlegend=False))
+
+    # Iluminação e HVAC na planta 2D (quando cadastrados)
+    il_ativos = [x for x in dados.get("iluminacao", []) if x.get("ativo", True)]
+    if il_ativos:
         fig.add_trace(
             go.Scatter(
-                x=fx_p,
-                y=fy_p,
-                mode="lines",
-                line=dict(color="#fde047", width=2.0),
-                showlegend=False,
-                hoverinfo="skip",
-            )
-        )
-        fig.add_trace(
-            go.Scatter(
-                x=lm_x,
-                y=lm_y,
-                mode="text",
-                text=lm_txt,
-                hovertext=lm_hov,
+                x=[x["cx"] for x in il_ativos],
+                y=[x["cy"] for x in il_ativos],
+                mode="markers",
+                marker=dict(size=6, color="#facc15", symbol="circle-open", line=dict(width=1.8)),
+                text=[f"{x['id']} ({x.get('modelo','')})" for x in il_ativos],
                 hoverinfo="text",
-                textfont=dict(color="#6ee7b7", size=9.5),
-                showlegend=False,
+                name="Iluminação",
             )
         )
-    
-    sx, sy, tx, ty, t_labels = [], [], [], [], []
-    cnt = num_inicial
+
+    hv_ativos = [x for x in dados.get("hvac", []) if x.get("ativo", True)]
+    if hv_ativos:
+        fig.add_trace(
+            go.Scatter(
+                x=[x["cx"] for x in hv_ativos],
+                y=[x["cy"] for x in hv_ativos],
+                mode="markers",
+                marker=dict(size=9, color="#22d3ee", symbol="diamond"),
+                text=[f"{x['id']} ({x.get('modelo','')})" for x in hv_ativos],
+                hoverinfo="text",
+                name="Ar-Condicionado",
+            )
+        )
+
+    sx, sy, tx_l, ty_l, t_labels = [], [], [], [], []
+    cnt = int(num_inicial)
     for amb in dados.get("ambientes", []):
         cx, cy = amb["cx"], amb["cy"]
         r = 0.25
         if not sequencial_global:
-            cnt = num_inicial
+            cnt = int(num_inicial)
         sx.extend([cx + r, cx + r + 0.14, cx + r, cx + r, None])
         sy.extend([cy - 0.09, cy, cy + 0.09, cy - 0.09, None])
         sx.extend([cx - 0.09, cx, cx + 0.09, cx - 0.09, None])
@@ -2039,13 +1630,12 @@ def criar_figura_planta_2d_plotly(
         sy.extend([cy - 0.09, cy, cy + 0.09, cy - 0.09, None])
         sx.extend([cx - 0.09, cx, cx + 0.09, cx - 0.09, None])
         sy.extend([cy + r, cy + r + 0.14, cy + r, cy + r, None])
-        tx.append(cx)
-        ty.append(cy)
+        tx_l.append(cx); ty_l.append(cy)
         t_labels.append(f"<b>{amb['nome']}</b><br>{amb['area']:.2f}m² | {prefixo_vista} {cnt}..{cnt + 3}")
         cnt += 4
 
     fig.add_trace(go.Scatter(x=sx, y=sy, mode="lines", line=dict(color="#00e676", width=1.5), name="Símbolo de Vistas"))
-    fig.add_trace(go.Scatter(x=tx, y=ty, mode="text", text=t_labels, textfont=dict(color="#90caf9", size=10), showlegend=False))
+    fig.add_trace(go.Scatter(x=tx_l, y=ty_l, mode="text", text=t_labels, textfont=dict(color="#90caf9", size=10), showlegend=False))
 
     if plano_ativo:
         x1, y1, x2, y2 = plano_ativo["x1"], plano_ativo["y1"], plano_ativo["x2"], plano_ativo["y2"]
@@ -2053,9 +1643,7 @@ def criar_figura_planta_2d_plotly(
         nx, ny = plano_ativo["nx"], plano_ativo["ny"]
         fig.add_trace(
             go.Scatter(
-                x=[x1, x2],
-                y=[y1, y2],
-                mode="lines+markers",
+                x=[x1, x2], y=[y1, y2], mode="lines+markers",
                 line=dict(color="#00e676", width=3.5, dash="dashdot"),
                 marker=dict(size=9, color="#00e676"),
                 name=f"Corte/Vista: {plano_ativo['nome']}",
@@ -2063,9 +1651,7 @@ def criar_figura_planta_2d_plotly(
         )
         fig.add_trace(
             go.Scatter(
-                x=[xm, xm + nx * 0.9],
-                y=[ym, ym + ny * 0.9],
-                mode="lines+markers",
+                x=[xm, xm + nx * 0.9], y=[ym, ym + ny * 0.9], mode="lines+markers",
                 line=dict(color="#ffea00", width=3),
                 marker=dict(size=[4, 11], symbol=["circle", "triangle-up"], color="#ffea00"),
                 name="Sentido da Visão",
@@ -2085,164 +1671,122 @@ def criar_figura_planta_2d_plotly(
     return fig
 
 
-def criar_figura_telhados_2d_plotly(dados: dict, cfg_global: dict | None = None) -> go.Figure:
-    """
-    Mapa 2D em planta dos telhados exibindo a posição exata da cumeeira (X, Y),
-    divisões reais das águas (espigões) e setas com a % de inclinação e cota Z de cada ponta.
-    """
+def criar_figura_ambientes_2d_plotly(
+    dados: dict,
+    ambientes_destaque: list[str] | None = None,
+    linha_divisoria: tuple[tuple[float, float], tuple[float, float]] | None = None,
+) -> go.Figure:
     fig = go.Figure()
-    cfg_uso = cfg_global or {}
-    z_topo_laje = float(cfg_uso.get("nivel_laje_sup", 2.90)) + float(cfg_uso.get("espessura_laje_sup", 0.12))
+    dest = set(ambientes_destaque or [])
+    for amb in dados.get("ambientes", []):
+        poly = amb.get("poligono", [])
+        if len(poly) >= 4:
+            eh_d = amb["nome"] in dest
+            fig.add_trace(
+                go.Scatter(
+                    x=[p[0] for p in poly],
+                    y=[p[1] for p in poly],
+                    mode="lines",
+                    fill="toself",
+                    fillcolor="rgba(56, 189, 248, 0.38)" if eh_d else "rgba(148, 163, 184, 0.14)",
+                    line=dict(color="#38bdf8" if eh_d else "#64748b", width=2.4 if eh_d else 1.2),
+                    name=amb["nome"],
+                    showlegend=False,
+                )
+            )
+        fig.add_trace(
+            go.Scatter(
+                x=[amb["cx"]], y=[amb["cy"]], mode="text",
+                text=[f"<b>{amb['nome']}</b><br>{amb['area']:.2f} m²"],
+                textfont=dict(color="#fde047" if amb["nome"] in dest else "#e2e8f0", size=10),
+                showlegend=False,
+            )
+        )
 
     wx, wy = [], []
     for w in dados.get("paredes", []):
         wx.extend([w["x1"], w["x2"], None])
         wy.extend([w["y1"], w["y2"], None])
     if wx:
+        fig.add_trace(go.Scatter(x=wx, y=wy, mode="lines", line=dict(color="#ffffff", width=1.8), name="Paredes", showlegend=False))
+
+    if linha_divisoria:
+        p1, p2 = linha_divisoria
         fig.add_trace(
             go.Scatter(
-                x=wx, y=wy, mode="lines",
-                line=dict(color="rgba(226, 232, 240, 0.38)", width=1.4),
-                name="Paredes", hoverinfo="skip",
-            )
-        )
-
-    cores_telha = {
-        "Telha Colonial": ("rgba(217, 119, 6, 0.25)", "#f59e0b"),
-        "Telha Metálica Trapezoidal": ("rgba(56, 189, 248, 0.22)", "#38bdf8"),
-        "Telha Sanduíche": ("rgba(167, 139, 250, 0.24)", "#a78bfa"),
-    }
-
-    annotations = []
-    cx_tx, cy_tx, txt_lbl = [], [], []
-    cum_pts_x, cum_pts_y, cum_pts_txt = [], [], []
-
-    for tel in dados.get("telhados", []):
-        ativo = bool(tel.get("ativo", tel.get("ativa", True)))
-        analise = calcular_analise_telhado(tel, z_topo_laje=z_topo_laje)
-        t_norm = analise["tel"]
-        poly_ef = analise["poly_ef"]
-        coords_ext = list(poly_ef.exterior.coords)
-        px = [c[0] for c in coords_ext]
-        py = [c[1] for c in coords_ext]
-
-        fill_c, borda_c = (
-            cores_telha.get(t_norm.get("tipo_telha", ""), ("rgba(244, 114, 182, 0.24)", "#f472b6"))
-            if ativo
-            else ("rgba(100,116,139,0.10)", "#64748b")
-        )
-
-        detalhes_hover = "<br>".join(
-            f"• {a['lado']}: i={a['inclinacao_pct']:.2f}% | Ponta Z={a['z_ponta']:.4f}m | Lh={a['projecao_horiz_m']:.4f}m | Lreal={a['comprimento_real_m']:.4f}m"
-            for a in analise["aguas"]
-        )
-        hover_tel = (
-            f"<b>{t_norm['id']} — {t_norm['nome']}</b><br>"
-            f"{t_norm['num_aguas']} | {t_norm['tipo_telha']}<br>"
-            f"Base Z: +{analise['z_base']:.4f}m | Cumeeira Z: +{analise['z_cumeeira']:.4f}m (h={analise['h_cumeeira']:.4f}m)<br>"
-            f"Cumeeira (X, Y): ({analise['rx']:.4f}, {analise['ry']:.4f})<br>"
-            f"{detalhes_hover}"
-        )
-
-        fig.add_trace(
-            go.Scatter(
-                x=px, y=py, mode="lines", fill="toself",
-                fillcolor=fill_c,
-                line=dict(color=borda_c, width=2.4 if ativo else 1.2, dash="solid" if ativo else "dot"),
-                name=f"{t_norm['id']} - {t_norm['nome']}",
-                hovertext=hover_tel,
-                hoverinfo="text",
-            )
-        )
-
-        if not ativo or not analise["aguas"]:
-            continue
-
-        div_x, div_y = [], []
-        for ag in analise["aguas"]:
-            for p_sub in ag["polys_2d"]:
-                cs = list(p_sub.exterior.coords)
-                div_x.extend([c[0] for c in cs] + [None])
-                div_y.extend([c[1] for c in cs] + [None])
-
-                pt_r = p_sub.representative_point()
-                bx0, by0, bx1, by1 = p_sub.bounds
-                span_local = min(max(0.25, bx1 - bx0), max(0.25, by1 - by0))
-                comp_seta = min(0.85, max(0.22, 0.35 * span_local))
-                vx, vy = ag["vetor_queda"]
-                ax = pt_r.x - vx * (0.45 * comp_seta)
-                ay = pt_r.y - vy * (0.45 * comp_seta)
-                bx = pt_r.x + vx * (0.55 * comp_seta)
-                by = pt_r.y + vy * (0.55 * comp_seta)
-
-                annotations.append(
-                    dict(
-                        x=bx, y=by, ax=ax, ay=ay,
-                        xref="x", yref="y", axref="x", ayref="y",
-                        showarrow=True, arrowhead=3, arrowsize=1.15, arrowwidth=2.0,
-                        arrowcolor="#00e676",
-                    )
-                )
-                cx_tx.append(pt_r.x)
-                cy_tx.append(pt_r.y)
-                txt_lbl.append(f"<b>{ag['codigo']}: {ag['inclinacao_pct']:.1f}%</b><br>Z={ag['z_ponta']:.4f}")
-
-        if div_x:
-            fig.add_trace(
-                go.Scatter(
-                    x=div_x, y=div_y, mode="lines",
-                    line=dict(color="rgba(253, 224, 71, 0.65)", width=1.4, dash="dot"),
-                    showlegend=False, hoverinfo="skip",
-                )
-            )
-
-        lc = analise.get("linha_cumeeira", [])
-        if len(lc) >= 2:
-            fig.add_trace(
-                go.Scatter(
-                    x=[lc[0][0], lc[1][0]], y=[lc[0][1], lc[1][1]],
-                    mode="lines",
-                    line=dict(color="#fde047", width=3.0, dash="dash"),
-                    showlegend=False, hoverinfo="skip",
-                )
-            )
-
-        if t_norm["num_aguas"] in ("2 Águas", "4 Águas"):
-            cum_pts_x.append(analise["rx"])
-            cum_pts_y.append(analise["ry"])
-            cum_pts_txt.append(
-                f"<b>Cumeeira {t_norm['id']}</b><br>X={analise['rx']:.4f}m | Y={analise['ry']:.4f}m<br>Z={analise['z_cumeeira']:.4f}m"
-            )
-
-    if cum_pts_x:
-        fig.add_trace(
-            go.Scatter(
-                x=cum_pts_x, y=cum_pts_y, mode="markers",
-                marker=dict(size=9, color="#fde047", symbol="diamond", line=dict(color="#0f172a", width=1.2)),
-                name="Posição da Cumeeira (X, Y)",
-                hovertext=cum_pts_txt, hoverinfo="text",
-            )
-        )
-
-    if cx_tx:
-        fig.add_trace(
-            go.Scatter(
-                x=cx_tx, y=cy_tx, mode="text", text=txt_lbl,
-                textfont=dict(color="#ffffff", size=9.5),
-                showlegend=False, hoverinfo="skip",
+                x=[p1[0], p2[0]], y=[p1[1], p2[1]], mode="lines+markers",
+                line=dict(color="#f43f5e", width=3.5, dash="dash"),
+                marker=dict(size=9, color="#f43f5e"),
+                name="Linha Divisória",
             )
         )
 
     fig.update_layout(
-        title=dict(text="<b>Planta de Cobertura — Cumeeira (X, Y) em Amarelo e Inclinações por Água</b>", x=0.5, font=dict(size=13)),
-        annotations=annotations,
-        plot_bgcolor="#263238",
-        paper_bgcolor="#1e272e",
-        font=dict(color="#eceff1"),
-        xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#37474f", title="X (m)"),
-        yaxis=dict(gridcolor="#37474f", title="Y (m)"),
-        margin=dict(l=10, r=10, t=40, b=10),
-        height=460,
+        plot_bgcolor="#1e293b",
+        paper_bgcolor="#0f172a",
+        font=dict(color="#f8fafc"),
+        xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#334155", title="X (m)"),
+        yaxis=dict(gridcolor="#334155", title="Y (m)"),
+        margin=dict(l=10, r=10, t=20, b=10),
+        height=440,
+    )
+    return fig
+
+
+def criar_figura_telhados_2d_plotly(dados: dict, cfg_global: dict | None = None) -> go.Figure:
+    fig = go.Figure()
+    z_topo = float((cfg_global or {}).get("nivel_laje_sup", 2.90)) + float((cfg_global or {}).get("espessura_laje_sup", 0.12))
+
+    wx, wy = [], []
+    for w in dados.get("paredes", []):
+        wx.extend([w["x1"], w["x2"], None])
+        wy.extend([w["y1"], w["y2"], None])
+    if wx:
+        fig.add_trace(go.Scatter(x=wx, y=wy, mode="lines", line=dict(color="rgba(226,232,240,0.45)", width=1.2), name="Paredes"))
+
+    cores = ["#f97316", "#38bdf8", "#a855f7", "#22c55e", "#eab308", "#ec4899"]
+    for idx, tel in enumerate(dados.get("telhados", [])):
+        cor = cores[idx % len(cores)]
+        an = calcular_analise_telhado(tel, z_topo_laje=z_topo)
+        poly_ef = an.get("poly_ef")
+        pts = list(poly_ef.exterior.coords) if (poly_ef is not None and not poly_ef.is_empty) else tel.get("poligono", [])
+        if pts:
+            fig.add_trace(
+                go.Scatter(
+                    x=[p[0] for p in pts], y=[p[1] for p in pts],
+                    mode="lines", fill="toself",
+                    fillcolor="rgba(249,115,22,0.16)" if tel.get("ativo", True) else "rgba(100,116,139,0.08)",
+                    line=dict(color=cor, width=2.2 if tel.get("ativo", True) else 1.0, dash="solid" if tel.get("ativo", True) else "dot"),
+                    name=f"{tel['id']} ({tel.get('nome','')})",
+                )
+            )
+            rx, ry = float(an["rx"]), float(an["ry"])
+            bx0, by0, bx1, by1 = an["bounds_ef"]
+            dir_u = normalizar_texto(tel.get("direcao_queda", "Norte / Sul (Cumeeira X)"))
+            if tel.get("num_aguas") == "2 Águas":
+                if "LESTE" in dir_u or "OESTE" in dir_u or "CUMEEIRA Y" in dir_u:
+                    fig.add_trace(go.Scatter(x=[rx, rx], y=[by0, by1], mode="lines", line=dict(color="#fde047", width=2.5, dash="dash"), showlegend=False))
+                else:
+                    fig.add_trace(go.Scatter(x=[bx0, bx1], y=[ry, ry], mode="lines", line=dict(color="#fde047", width=2.5, dash="dash"), showlegend=False))
+            fig.add_trace(
+                go.Scatter(
+                    x=[rx], y=[ry], mode="markers+text",
+                    marker=dict(size=7, color="#fde047"),
+                    text=[f"<b>{tel['id']}</b><br>Z={an['z_cumeeira']:.2f}m"],
+                    textposition="top center",
+                    textfont=dict(color="#fef08a", size=9.5),
+                    showlegend=False,
+                )
+            )
+
+    fig.update_layout(
+        plot_bgcolor="#1e293b",
+        paper_bgcolor="#0f172a",
+        font=dict(color="#f8fafc"),
+        xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#334155", title="X (m)"),
+        yaxis=dict(gridcolor="#334155", title="Y (m)"),
+        margin=dict(l=10, r=10, t=25, b=10),
+        height=430,
         legend=dict(orientation="h", yanchor="bottom", y=1.01, x=0),
     )
     return fig
@@ -2251,39 +1795,25 @@ def criar_figura_telhados_2d_plotly(dados: dict, cfg_global: dict | None = None)
 def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.Figure:
     fig = go.Figure()
 
-    estilo_hach = {
-        "alvenaria": ("Hachura Alvenaria", "rgba(144, 164, 174, 0.25)", "#78909c"),
-        "concreto": ("Hachura Concreto", "rgba(255, 183, 77, 0.28)", "#ffb74d"),
-        "gesso": ("Hachura Gesso (1,5cm)", "rgba(206, 147, 216, 0.55)", "#ce93d8"),
+    # 1. Hachuras em corte
+    cores_h = {
+        "gesso": ("rgba(206, 147, 216, 0.35)", "Hachura Gesso (1,5cm)"),
+        "alvenaria": ("rgba(120, 144, 156, 0.30)", "Hachura Alvenaria"),
+        "concreto": ("rgba(141, 110, 99, 0.35)", "Hachura Concreto"),
     }
-    agrup_hach = {}
+    por_mat = {}
     for h in vista.get("hachuras", []):
-        agrup_hach.setdefault(h["tipo"], []).append(h["poly"])
+        por_mat.setdefault(h["material"], ([], []))
+        hx, hz = por_mat[h["material"]]
+        for u, z in h["pts"]:
+            hx.append(u); hz.append(z)
+        hx.append(None); hz.append(None)
 
-    for mat, polys in agrup_hach.items():
-        nome_h, fill_rgba, line_col = estilo_hach.get(mat, (mat, "rgba(180,180,180,0.2)", "#999999"))
-        hx, hy = [], []
-        for poly in polys:
-            for p in poly:
-                hx.append(p[0])
-                hy.append(p[1])
-            hx.append(poly[0][0])
-            hy.append(poly[0][1])
-            hx.append(None)
-            hy.append(None)
-        fig.add_trace(
-            go.Scatter(
-                x=hx,
-                y=hy,
-                mode="lines",
-                fill="toself",
-                fillcolor=fill_rgba,
-                line=dict(color=line_col, width=0.6),
-                name=nome_h,
-                hoverinfo="name",
-            )
-        )
+    for mat, (hx, hz) in por_mat.items():
+        cor_f, nome_f = cores_h.get(mat, ("rgba(150,150,150,0.25)", f"Hachura {mat}"))
+        fig.add_trace(go.Scatter(x=hx, y=hz, mode="lines", fill="toself", fillcolor=cor_f, line=dict(width=0), name=nome_f, hoverinfo="skip"))
 
+    # 2. Segmentos sólidos e tracejados (camadas ocultas selecionadas pelo usuário)
     por_camada_sol = {}
     por_camada_dash = {}
     for seg in vista.get("segmentos", []):
@@ -2292,10 +1822,8 @@ def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.F
         alvo.setdefault(cam, ([], []))
         xs, ys = alvo[cam]
         for u, z in seg["pts"]:
-            xs.append(u)
-            ys.append(z)
-        xs.append(None)
-        ys.append(None)
+            xs.append(u); ys.append(z)
+        xs.append(None); ys.append(None)
 
     for cam, (xs, ys) in por_camada_sol.items():
         cor = CORES_PLOTLY_CAMADA.get(cam, "#ffffff")
@@ -2310,287 +1838,84 @@ def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.F
             cor = "#333333"
         fig.add_trace(
             go.Scatter(
-                x=xs,
-                y=ys,
-                mode="lines",
+                x=xs, y=ys, mode="lines",
                 line=dict(color=cor, width=1.1, dash="dash"),
                 name=f"{cam.upper()} (OCULTO)",
             )
         )
 
-    cotas_v = vista.get("cotas_verticais", [])
-    if cotas_v:
-        cx, cy = [], []
-        tx_c, tz_c, tt_c = [], [], []
-        tk = 0.045
-        for c in cotas_v:
-            u, u_ref, z0, z1 = c["u"], c["u_ref"], c["z0"], c["z1"]
-            cx.extend([u, u, None])
-            cy.extend([z0 - 0.03, z1 + 0.03, None])
-            cx.extend([u - tk, u + tk, None, u - tk, u + tk, None])
-            cy.extend([z0 - tk, z0 + tk, None, z1 - tk, z1 + tk, None])
-            if abs(u - u_ref) > 0.04:
-                s = 1.0 if u >= u_ref else -1.0
-                cx.extend([u_ref + s * 0.03, u + s * 0.04, None, u_ref + s * 0.03, u + s * 0.04, None])
-                cy.extend([z0, z0, None, z1, z1, None])
-            val = z1 - z0
-            rot = f"{c['rotulo']} {val:.2f}" if c.get("rotulo") else f"{val:.2f}"
-            tx_c.append(u + 0.07)
-            tz_c.append(0.5 * (z0 + z1))
-            tt_c.append(rot)
+    # 3. Cotas verticais
+    cx, cz, tx_c, tz_c, tlbl_c = [], [], [], [], []
+    for c in vista.get("cotas_verticais", []):
+        u, u_ref, z0, z1 = c["u"], c["u_ref"], c["z0"], c["z1"]
+        cx.extend([u, u, None, u_ref, u + 0.05, None, u_ref, u + 0.05, None, u - 0.04, u + 0.04, None, u - 0.04, u + 0.04, None])
+        cz.extend([z0, z1, None, z0, z0, None, z1, z1, None, z0 - 0.04, z0 + 0.04, None, z1 - 0.04, z1 + 0.04, None])
+        rot = c.get("rotulo", "")
+        val_txt = f"{rot} {z1 - z0:.2f}".strip()
+        tx_c.append(u + 0.06); tz_c.append(0.5 * (z0 + z1)); tlbl_c.append(val_txt)
 
-        cor_cota = "#ff5252" if fundo_escuro else "#c62828"
-        fig.add_trace(go.Scatter(x=cx, y=cy, mode="lines", line=dict(color=cor_cota, width=1.2), name="COTAS VERTICAIS"))
+    if cx:
+        fig.add_trace(go.Scatter(x=cx, y=cz, mode="lines", line=dict(color="#ef5350", width=1.1), name="COTAS VERTICAIS"))
+        fig.add_trace(go.Scatter(x=tx_c, y=tz_c, mode="text", text=tlbl_c, textposition="middle right", textfont=dict(color="#ef5350", size=9.5), showlegend=False))
+
+    # 4. Textos de ambientes, esquadrias e níveis
+    txts = vista.get("textos", [])
+    if txts:
+        cor_t = "#fff59d" if fundo_escuro else "#1e293b"
         fig.add_trace(
             go.Scatter(
-                x=tx_c,
-                y=tz_c,
+                x=[t["u"] for t in txts],
+                y=[t["z"] for t in txts],
                 mode="text",
-                text=tt_c,
-                textfont=dict(size=9, color=cor_cota),
-                textposition="middle right",
-                showlegend=False,
-            )
-        )
-
-    tx = [t["u"] for t in vista.get("textos", [])]
-    tz = [t["z"] for t in vista.get("textos", [])]
-    tt = [t["texto"] for t in vista.get("textos", [])]
-    if tx:
-        fig.add_trace(
-            go.Scatter(
-                x=tx,
-                y=tz,
-                mode="text",
-                text=tt,
-                textfont=dict(size=10, color="#ffee58" if fundo_escuro else "#222222"),
+                text=[t["texto"] for t in txts],
+                textfont=dict(color=cor_t, size=10),
                 showlegend=False,
             )
         )
 
     fig.update_layout(
-        title=dict(text=f"<b>{vista['nome']}</b>", x=0.5),
-        plot_bgcolor="#2b3742" if fundo_escuro else "#ffffff",
-        paper_bgcolor="#1e272e" if fundo_escuro else "#f5f5f5",
-        font=dict(color="#eceff1" if fundo_escuro else "#111111"),
-        xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#3e4e5c" if fundo_escuro else "#e0e0e0", title="Extensão (m)"),
-        yaxis=dict(gridcolor="#3e4e5c" if fundo_escuro else "#e0e0e0", title="Cota Z (m)"),
-        margin=dict(l=15, r=15, t=45, b=15),
-        height=500,
+        title=dict(text=f"<b>{vista.get('nome', 'VISTA')}</b>", x=0.5, font=dict(color="#f8fafc" if fundo_escuro else "#0f172a")),
+        plot_bgcolor="#24303c" if fundo_escuro else "#ffffff",
+        paper_bgcolor="#1a222b" if fundo_escuro else "#f8fafc",
+        font=dict(color="#eceff1" if fundo_escuro else "#0f172a"),
+        xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#334155" if fundo_escuro else "#e2e8f0", title="Extensão (m)"),
+        yaxis=dict(gridcolor="#334155" if fundo_escuro else "#e2e8f0", title="Cota Z (m)"),
+        margin=dict(l=20, r=20, t=42, b=20),
+        height=540,
     )
     return fig
 
 
-def criar_figura_ambientes_2d_plotly(
-    dados: dict,
-    ambientes_destaque: list[str] | None = None,
-    linha_divisoria: tuple[tuple[float, float], tuple[float, float]] | None = None,
-) -> go.Figure:
-    """Mapa 2D dos polígonos dos ambientes com destaque e prévia ao vivo da linha divisória manual."""
-    fig = go.Figure()
-    destaques = set(ambientes_destaque or [])
-    paleta = [
-        "rgba(56, 189, 248, 0.22)",
-        "rgba(52, 211, 153, 0.22)",
-        "rgba(251, 191, 36, 0.22)",
-        "rgba(167, 139, 250, 0.22)",
-        "rgba(244, 114, 182, 0.22)",
-        "rgba(96, 165, 250, 0.22)",
-        "rgba(163, 230, 53, 0.22)",
-    ]
-
-    tx, ty, ttxt = [], [], []
-    for idx, amb in enumerate(dados.get("ambientes", [])):
-        poly = amb.get("poligono", [])
-        if len(poly) < 3:
-            continue
-        px = [p[0] for p in poly]
-        py = [p[1] for p in poly]
-        if px[0] != px[-1] or py[0] != py[-1]:
-            px.append(px[0])
-            py.append(py[0])
-
-        eh_dest = amb["nome"] in destaques
-        cor_fill = "rgba(255, 234, 0, 0.34)" if eh_dest else paleta[idx % len(paleta)]
-        cor_borda = "#ffea00" if eh_dest else "#64748b"
-        larg_borda = 2.6 if eh_dest else 1.2
-
-        fig.add_trace(
-            go.Scatter(
-                x=px,
-                y=py,
-                mode="lines",
-                fill="toself",
-                fillcolor=cor_fill,
-                line=dict(color=cor_borda, width=larg_borda),
-                name=f"{amb['nome']} ({amb['area']:.1f}m²)",
-                hoverinfo="name",
-            )
-        )
-        tx.append(amb["cx"])
-        ty.append(amb["cy"])
-        ttxt.append(f"<b>{amb['nome']}</b><br>{amb['area']:.2f} m²")
-
-    wx, wy = [], []
-    for w in dados.get("paredes", []):
-        wx.extend([w["x1"], w["x2"], None])
-        wy.extend([w["y1"], w["y2"], None])
-    if wx:
-        fig.add_trace(
-            go.Scatter(
-                x=wx,
-                y=wy,
-                mode="lines",
-                line=dict(color="#ffffff", width=2.0),
-                name="Paredes",
-                hoverinfo="skip",
-            )
-        )
-
-    if tx:
-        fig.add_trace(
-            go.Scatter(
-                x=tx,
-                y=ty,
-                mode="text",
-                text=ttxt,
-                textfont=dict(color="#f8fafc", size=10),
-                showlegend=False,
-                hoverinfo="skip",
-            )
-        )
-
-    if linha_divisoria:
-        (x1, y1), (x2, y2) = linha_divisoria
-        fig.add_trace(
-            go.Scatter(
-                x=[x1, x2],
-                y=[y1, y2],
-                mode="lines+markers+text",
-                line=dict(color="#ff1744", width=3.5, dash="dash"),
-                marker=dict(size=10, color="#ff1744", symbol="diamond"),
-                text=["P1", "P2"],
-                textposition="top center",
-                textfont=dict(color="#ff8a80", size=11),
-                name="Linha Divisória",
-            )
-        )
-
-    fig.update_layout(
-        plot_bgcolor="#263238",
-        paper_bgcolor="#1e272e",
-        font=dict(color="#eceff1"),
-        xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#37474f", title="X (m)"),
-        yaxis=dict(gridcolor="#37474f", title="Y (m)"),
-        margin=dict(l=10, r=10, t=25, b=10),
-        height=480,
-        showlegend=False,
-    )
-    return fig
-
-
-def _desenhar_simbolo_4_vistas_dxf(msp, cx: float, cy: float, layer: str, prefixo: str, n_ini: int, escala: float = 1.0):
-    r, h_tri, b_tri, h_txt = 0.25 * escala, 0.18 * escala, 0.11 * escala, 0.085 * escala
-    msp.add_lwpolyline([(cx + r, cy - b_tri), (cx + r + h_tri, cy), (cx + r, cy + b_tri)], close=True, dxfattribs={"layer": layer})
-    msp.add_text(f"{prefixo} {n_ini}", dxfattribs={"layer": layer, "height": h_txt, "rotation": 90}).set_placement((cx + r - 0.06 * escala, cy - 0.14 * escala))
-    msp.add_lwpolyline([(cx - b_tri, cy - r), (cx, cy - r - h_tri), (cx + b_tri, cy - r)], close=True, dxfattribs={"layer": layer})
-    msp.add_text(f"{prefixo} {n_ini + 1}", dxfattribs={"layer": layer, "height": h_txt}).set_placement((cx - 0.16 * escala, cy - r + 0.05 * escala))
-    msp.add_lwpolyline([(cx - r, cy - b_tri), (cx - r - h_tri, cy), (cx - r, cy + b_tri)], close=True, dxfattribs={"layer": layer})
-    msp.add_text(f"{prefixo} {n_ini + 2}", dxfattribs={"layer": layer, "height": h_txt, "rotation": 90}).set_placement((cx - r + 0.12 * escala, cy - 0.14 * escala))
-    msp.add_lwpolyline([(cx - b_tri, cy + r), (cx, cy + r + h_tri), (cx + b_tri, cy + r)], close=True, dxfattribs={"layer": layer})
-    msp.add_text(f"{prefixo} {n_ini + 3}", dxfattribs={"layer": layer, "height": h_txt}).set_placement((cx - 0.16 * escala, cy + r - 0.12 * escala))
-
+# ==============================================================================
+# EXPORTAÇÃO DE VISTAS / CORTES / FACHADAS EM DXF 1:1 (C/ TRACEJADO & HACHURAS)
+# ==============================================================================
 
 def _configurar_dimstyle_arquitetura(doc):
-    if "ARQ_METROS" in doc.dimstyles:
-        return
-    ds = doc.dimstyles.new("ARQ_METROS")
-    ds.dxf.dimtxt = 0.075
-    ds.dxf.dimasz = 0.045
-    ds.dxf.dimexo = 0.03
-    ds.dxf.dimexe = 0.045
-    ds.dxf.dimgap = 0.025
-    ds.dxf.dimdec = 2
-    ds.dxf.dimzin = 0
-    ds.dxf.dimtad = 1
-    ds.dxf.dimtih = 0
-    ds.dxf.dimtoh = 0
-    try:
-        ds.set_arrows(ezdxf.ARROWS.architectural_tick)
-    except Exception:
-        pass
-
-
-def _adicionar_hachura_dxf(msp, pts_poly: list[tuple[float, float]], layer_dxf: str, padrao: str, escala: float):
-    if len(pts_poly) < 3:
-        return
-    try:
-        hatch = msp.add_hatch(dxfattribs={"layer": layer_dxf})
-        p_up = (padrao or "ANSI31").strip().upper()
-        if p_up == "SOLID":
-            hatch.set_solid_fill(color=ezdxf.const.BYLAYER)
-        else:
-            try:
-                hatch.set_pattern_fill(p_up, scale=max(0.005, float(escala)))
-            except Exception:
-                hatch.set_pattern_fill("ANSI31", scale=0.35)
-        hatch.paths.add_polyline_path(pts_poly, is_closed=True)
-    except Exception:
-        pass
-
-
-def _adicionar_cota_vertical_dxf(
-    msp,
-    x_cota: float,
-    x_ref: float,
-    y0: float,
-    y1: float,
-    rotulo: str,
-    layer_dxf: str,
-    modo_nativo: bool = True,
-):
-    val = abs(y1 - y0)
-    if val < 0.015:
-        return
-
-    texto_fmt = f"{rotulo} <>" if rotulo else "<>"
-    texto_vet = f"{rotulo} {val:.2f}" if rotulo else f"{val:.2f}"
-
-    if modo_nativo:
+    if "ARQ_BIM_VISTAS" not in doc.dimstyles:
         try:
-            dim = msp.add_linear_dim(
-                base=(x_cota, 0.5 * (y0 + y1)),
-                p1=(x_ref, y0),
-                p2=(x_ref, y1),
-                angle=90,
-                text=texto_fmt,
-                dimstyle="ARQ_METROS",
-                dxfattribs={"layer": layer_dxf},
+            doc.dimstyles.new(
+                "ARQ_BIM_VISTAS",
+                dxfattribs={
+                    "dimtxt": 0.08,
+                    "dimasz": 0.05,
+                    "dimexo": 0.04,
+                    "dimexe": 0.05,
+                    "dimgap": 0.03,
+                    "dimdec": 2,
+                    "dimclrd": 1,
+                    "dimclre": 1,
+                    "dimclrt": 1,
+                },
             )
-            dim.render()
-            return
         except Exception:
             pass
-
-    tk = 0.04
-    msp.add_line((x_cota, y0 - 0.04), (x_cota, y1 + 0.04), dxfattribs={"layer": layer_dxf})
-    msp.add_line((x_cota - tk, y0 - tk), (x_cota + tk, y0 + tk), dxfattribs={"layer": layer_dxf})
-    msp.add_line((x_cota - tk, y1 - tk), (x_cota + tk, y1 + tk), dxfattribs={"layer": layer_dxf})
-    if abs(x_cota - x_ref) > 0.04:
-        s = 1.0 if x_cota >= x_ref else -1.0
-        msp.add_line((x_ref + s * 0.03, y0), (x_cota + s * 0.045, y0), dxfattribs={"layer": layer_dxf})
-        msp.add_line((x_ref + s * 0.03, y1), (x_cota + s * 0.045, y1), dxfattribs={"layer": layer_dxf})
-    msp.add_text(
-        texto_vet,
-        dxfattribs={"layer": layer_dxf, "height": 0.075, "rotation": 90},
-    ).set_placement((x_cota - 0.035, 0.5 * (y0 + y1) - 0.12))
 
 
 def exportar_vistas_dxf(
     vistas: list[dict],
-    layers_saida: dict,
+    layers_saida: dict | None = None,
     dados_planta: dict | None = None,
-    incluir_planta_chave: bool = True,
+    incluir_planta_chave: bool = False,
     prefixo_vista: str = "VISTA",
     num_inicial: int = 1,
     sequencial_global: bool = False,
@@ -2598,194 +1923,245 @@ def exportar_vistas_dxf(
     opcoes_dxf: dict | None = None,
 ) -> bytes:
     opc = {**OPCOES_DXF_PADRAO, **(opcoes_dxf or {})}
-    modo_cota_nativo = "Nativa" in str(opc.get("modo_cota_dxf", "Nativa"))
+    ls_map = {k: v[0] for k, v in LAYERS_PADRAO_SAIDA.items()}
+    if layers_saida:
+        ls_map.update(layers_saida)
 
     doc = ezdxf.new("R2010")
+    msp = doc.modelspace()
     _configurar_dimstyle_arquitetura(doc)
+
     if "DASHED" not in doc.linetypes:
         try:
             doc.linetypes.add("DASHED", pattern=[0.20, 0.12, -0.08], description="Tracejado _ _ _")
         except Exception:
             pass
     tem_dashed = "DASHED" in doc.linetypes
-    msp = doc.modelspace()
 
-    mapa_real = {}
-    for chave, (nome_padrao, cor_padrao) in LAYERS_PADRAO_SAIDA.items():
-        nome_user = layers_saida.get(chave, nome_padrao).strip() or nome_padrao
-        mapa_real[chave] = nome_user
-        if nome_user not in doc.layers:
-            doc.layers.add(nome_user, color=cor_padrao)
+    for chave, (_, cor_pad) in LAYERS_PADRAO_SAIDA.items():
+        nome_ly = ls_map.get(chave, LAYERS_PADRAO_SAIDA[chave][0])
+        if nome_ly not in doc.layers:
+            lw = 30 if "corte" in chave else (13 if "hachura" in chave else 18)
+            doc.layers.add(nome_ly, color=cor_pad, lineweight=lw)
 
-    y_base_grade = 0.0
+    # Planta-chave opcional acima da grade de vistas
+    y_ini_vistas = 0.0
     if incluir_planta_chave and dados_planta:
+        bx0, by0, bx1, by1 = dados_planta.get("bounds_gerais", [0.0, 0.0, 8.0, 6.0])
+        off_x, off_y = -bx0, -by0 + 2.5
+        ly_par = ls_map["paredes_corte"]
+        ly_simb = ls_map["simbolos"]
+        ly_txt = ls_map["textos"]
         for w in dados_planta.get("paredes", []):
-            msp.add_line((w["x1"], w["y1"]), (w["x2"], w["y2"]), dxfattribs={"layer": mapa_real["paredes_corte"]})
-        cnt = num_inicial
+            msp.add_line((w["x1"] + off_x, w["y1"] + off_y), (w["x2"] + off_x, w["y2"] + off_y), dxfattribs={"layer": ly_par})
+        cnt = int(num_inicial)
         for amb in dados_planta.get("ambientes", []):
+            cx, cy = float(amb["cx"]) + off_x, float(amb["cy"]) + off_y
             if not sequencial_global:
-                cnt = num_inicial
-            _desenhar_simbolo_4_vistas_dxf(msp, amb["cx"], amb["cy"], mapa_real["simbolos"], prefixo_vista, cnt)
+                cnt = int(num_inicial)
+            msp.add_circle((cx, cy), radius=0.22, dxfattribs={"layer": ly_simb})
             msp.add_text(
-                f"{amb['nome']} ({amb['area']:.2f}m2)",
-                dxfattribs={"layer": mapa_real["textos"], "height": 0.14},
-            ).set_placement((amb["cx"] - 0.45, amb["cy"] - 0.65))
+                f"{amb['nome']} ({prefixo_vista} {cnt}..{cnt + 3})",
+                dxfattribs={"layer": ly_txt, "height": 0.12},
+            ).set_placement((cx - 0.45, cy + 0.30))
             cnt += 4
-        bminx, bminy, bmaxx, bmaxy = dados_planta.get("bounds_gerais", [0, 0, 8, 6])
-        y_base_grade = bminy - 7.5
+        y_ini_vistas = -2.0
 
-    esp_x = max([v.get("u_max", 4.0) for v in vistas] + [4.0]) + 3.2
-    esp_y = max([v.get("z_max", 3.5) for v in vistas] + [3.5]) + 3.2
+    if not vistas:
+        stream = io.StringIO()
+        doc.write(stream)
+        return stream.getvalue().encode("utf-8")
 
-    cfg_hach = {
-        "alvenaria": (opc["padrao_alvenaria"], opc["escala_alvenaria"]),
-        "concreto": (opc["padrao_concreto"], opc["escala_concreto"]),
-        "gesso": (opc["padrao_gesso"], opc["escala_gesso"]),
-    }
+    n_cols = max(1, int(colunas_grade))
+    max_u = max(float(v.get("u_max", 5.0)) for v in vistas) + 2.2
+    max_z = max(float(v.get("z_max", 3.5)) for v in vistas) + 2.2
+
+    usar_dim_nativa = "Nativa" in str(opc.get("modo_cota_dxf", ""))
 
     for idx, vista in enumerate(vistas):
-        col = idx % max(1, colunas_grade)
-        lin = idx // max(1, colunas_grade)
-        ox = col * esp_x
-        oy = y_base_grade - lin * esp_y
+        col = idx % n_cols
+        lin = idx // n_cols
+        ox = col * max_u
+        oy = y_ini_vistas - (lin + 1) * max_z
 
+        # Título da vista
+        msp.add_text(
+            str(vista.get("nome", f"VISTA {idx + 1}")),
+            dxfattribs={"layer": ls_map["textos"], "height": 0.16},
+        ).set_placement((ox, oy - 0.55))
+
+        # Hachuras
         if opc.get("incluir_hachuras", True):
             for h in vista.get("hachuras", []):
-                mat = h["tipo"]
-                padrao_h, esc_h = cfg_hach.get(mat, ("ANSI31", 0.40))
-                layer_h = mapa_real.get(h["camada"], mapa_real["hachura_alvenaria"])
-                pts_h = [(ox + p[0], oy + p[1]) for p in h["poly"]]
-                _adicionar_hachura_dxf(msp, pts_h, layer_h, padrao_h, esc_h)
+                mat = h.get("material", "alvenaria")
+                ly_h = ls_map.get(f"hachura_{mat}", ls_map["hachura_alvenaria"])
+                pad = str(opc.get(f"padrao_{mat}", "ANSI31"))
+                esc_h = float(opc.get(f"escala_{mat}", 0.25))
+                pts_h = [(ox + u, oy + z) for u, z in h["pts"]]
+                try:
+                    hatch = msp.add_hatch(dxfattribs={"layer": ly_h})
+                    if pad.upper() == "SOLID":
+                        hatch.set_solid_fill()
+                    else:
+                        hatch.set_pattern_fill(pad, scale=max(0.005, esc_h))
+                    hatch.paths.add_polyline_path(pts_h, is_closed=True)
+                except Exception:
+                    pass
 
+        # Segmentos (sólidos e tracejados)
         for seg in vista.get("segmentos", []):
-            layer_dxf = mapa_real.get(seg["camada"], mapa_real["paredes_vista"])
-            pts = [(ox + p[0], oy + p[1]) for p in seg["pts"]]
+            cam = seg["camada"]
+            layer_dxf = ls_map.get(cam, ls_map["paredes_vista"])
+            pts = [(ox + u, oy + z) for u, z in seg["pts"]]
             if len(pts) >= 2:
                 attribs_seg = {"layer": layer_dxf}
                 if seg.get("tracejado") and tem_dashed:
                     attribs_seg["linetype"] = "DASHED"
                 msp.add_lwpolyline(pts, dxfattribs=attribs_seg)
 
+        # Cotas verticais
         if opc.get("incluir_cotas", True):
-            layer_cota = mapa_real["cotas"]
+            ly_cota = ls_map["cotas"]
             for c in vista.get("cotas_verticais", []):
-                _adicionar_cota_vertical_dxf(
-                    msp,
-                    x_cota=ox + c["u"],
-                    x_ref=ox + c["u_ref"],
-                    y0=oy + c["z0"],
-                    y1=oy + c["z1"],
-                    rotulo=c.get("rotulo", ""),
-                    layer_dxf=layer_cota,
-                    modo_nativo=modo_cota_nativo,
-                )
+                u = ox + float(c["u"])
+                u_ref = ox + float(c["u_ref"])
+                z0 = oy + float(c["z0"])
+                z1 = oy + float(c["z1"])
+                rot = str(c.get("rotulo", "")).strip()
+                if usar_dim_nativa:
+                    try:
+                        dim = msp.add_linear_dim(
+                            base=(u, 0.5 * (z0 + z1)),
+                            p1=(u_ref, z0),
+                            p2=(u_ref, z1),
+                            angle=90,
+                            dimstyle="ARQ_BIM_VISTAS",
+                            dxfattribs={"layer": ly_cota},
+                        )
+                        if rot:
+                            dim.dim.dxf.text = f"{rot} <>"
+                        dim.render()
+                        continue
+                    except Exception:
+                        pass
+                msp.add_line((u, z0), (u, z1), dxfattribs={"layer": ly_cota})
+                msp.add_line((u_ref, z0), (u + 0.05, z0), dxfattribs={"layer": ly_cota})
+                msp.add_line((u_ref, z1), (u + 0.05, z1), dxfattribs={"layer": ly_cota})
+                msp.add_line((u - 0.04, z0 - 0.04), (u + 0.04, z0 + 0.04), dxfattribs={"layer": ly_cota})
+                msp.add_line((u - 0.04, z1 - 0.04), (u + 0.04, z1 + 0.04), dxfattribs={"layer": ly_cota})
+                txt_v = f"{rot} {z1 - z0:.2f}".strip()
+                msp.add_text(txt_v, dxfattribs={"layer": ly_cota, "height": 0.075, "rotation": 90}).set_placement((u - 0.03, 0.5 * (z0 + z1) - 0.12))
 
-        for txt in vista.get("textos", []):
-            layer_dxf = mapa_real.get(txt["camada"], mapa_real["textos"])
+        # Textos
+        ly_txt = ls_map["textos"]
+        for t in vista.get("textos", []):
             msp.add_text(
-                txt["texto"],
-                dxfattribs={"layer": layer_dxf, "height": txt.get("h", 0.08)},
-            ).set_placement((ox + txt["u"], oy + txt["z"]))
-
-        u_max = vista.get("u_max", 4.0)
-        msp.add_line((ox - 0.3, oy - 0.55), (ox + u_max + 0.3, oy - 0.55), dxfattribs={"layer": mapa_real["simbolos"]})
-        msp.add_text(vista["nome"], dxfattribs={"layer": mapa_real["textos"], "height": 0.18}).set_placement((ox, oy - 0.90))
+                str(t["texto"]),
+                dxfattribs={"layer": ly_txt, "height": float(t.get("h", 0.08))},
+            ).set_placement((ox + float(t["u"]), oy + float(t["z"])))
 
     stream = io.StringIO()
     doc.write(stream)
     return stream.getvalue().encode("utf-8")
 
 
-def _chave_ordenacao_id(codigo: str) -> tuple[str, int, str]:
-    m = re.match(r"^([A-Za-z]+)(\d+)$", str(codigo or "").strip())
-    if m:
-        return (m.group(1).upper(), int(m.group(2)), str(codigo))
-    return (str(codigo).upper(), 999999, str(codigo))
+# ==============================================================================
+# QUADROS EXECUTIVOS DE ESQUADRIAS (PORTAS & JANELAS) + PRANCHA COTADA DXF 1:1
+# ==============================================================================
+
+def _obs_esquadria_texto(e: dict) -> str:
+    if mesq is not None:
+        for fn_name in ("gerar_descricao_esquadria", "montar_obs_esquadria"):
+            fn = getattr(mesq, fn_name, None)
+            if callable(fn):
+                try:
+                    s = fn(e)
+                    if s:
+                        return str(s)
+                except Exception:
+                    pass
+    partes = []
+    if e.get("tipologia"):
+        partes.append(str(e["tipologia"]))
+    if e.get("material"):
+        partes.append(str(e["material"]))
+    if e.get("bandeira_fixa"):
+        partes.append(f"Bandeira {float(e.get('altura_bandeira', 0.35)):.2f}m")
+    if e.get("obs_manual"):
+        partes.append(str(e["obs_manual"]))
+    return " - ".join(partes) if partes else "-"
 
 
 def montar_dados_quadro_esquadrias(
     esquadrias: list[dict],
-    tipo: str,
+    tipo_quadro: str = "Porta",
     agrupar_iguais: bool = False,
     incluir_obs: bool = True,
 ) -> tuple[list[str], list[list[str]], int]:
     """
-    Prepara cabeçalhos e linhas limpas no padrão de projeto executivo:
-    - Portas: sem soleira, sem peitoril, sem vergas, sem Layer CAD e sem X/Y.
-    - Janelas: sem soleira, sem vergas, sem Layer CAD e sem X/Y.
+    Padrão Projeto Executivo:
+      - Portas: Código, Ambiente, Largura, Altura (sem soleira, peitoril, vergas, Layer CAD ou X/Y)
+      - Janelas: Código, Ambiente, Largura, Altura, Peitoril (sem soleira, vergas, Layer CAD ou X/Y)
     """
-    eh_porta = tipo == "Porta"
+    eh_porta = tipo_quadro == "Porta"
     filtradas = [
-        e for e in esquadrias
-        if e.get("ativa", True) and e.get("tipo") == tipo
+        e for e in (esquadrias or [])
+        if e.get("ativa", True) and e.get("tipo") == tipo_quadro
     ]
-    filtradas.sort(key=lambda e: _chave_ordenacao_id(e.get("id", "")))
-    total_un = len(filtradas)
+    filtradas.sort(key=lambda x: _chave_ordenacao_id(x.get("id", "")))
 
+    cols = ["CÓDIGO", "AMBIENTE"]
     if agrupar_iguais:
-        grupos = {}
-        for e in filtradas:
-            en = mesq.normalizar_esquadria_campos(dict(e))
-            larg = round(float(en.get("largura", 0.0)), 2)
-            alt = round(float(en.get("altura", 0.0)), 2)
-            peit = 0.0 if eh_porta else round(float(en.get("peitoril", 0.0)), 2)
-            tip = en["tipologia"]
-            mat = en["material"]
-            band_ok = en["bandeira_fixa"]
-            alt_b = round(float(en["altura_bandeira"]), 2)
-            desc = mesq.gerar_descricao_executiva(en)
-            chave = (larg, alt, peit, tip, mat, band_ok, alt_b, desc)
-            grupos.setdefault(chave, []).append(en)
-
-        if eh_porta:
-            colunas = ["CÓD.", "QTD.", "AMBIENTES", "LARG. (m)", "ALT. (m)"]
-        else:
-            colunas = ["CÓD.", "QTD.", "AMBIENTES", "LARG. (m)", "ALT. (m)", "PEITORIL (m)"]
-        if incluir_obs:
-            colunas.append("MATERIAL / OBS.")
-
-        linhas = []
-        itens_ord = sorted(
-            grupos.items(),
-            key=lambda kv: _chave_ordenacao_id(kv[1][0].get("id", "")),
-        )
-        for chave, itens in itens_ord:
-            larg, alt, peit, _, _, _, _, desc = chave
-            cods = ", ".join(str(x.get("id", "")) for x in itens)
-            ambs_unicos = list(dict.fromkeys((str(x.get("ambiente", "")).strip() or "-") for x in itens))
-            ambs_txt = ", ".join(ambs_unicos)
-            if eh_porta:
-                row = [cods, str(len(itens)), ambs_txt, f"{larg:.2f}", f"{alt:.2f}"]
-            else:
-                row = [cods, str(len(itens)), ambs_txt, f"{larg:.2f}", f"{alt:.2f}", f"{peit:.2f}"]
-            if incluir_obs:
-                row.append(desc)
-            linhas.append(row)
-        return colunas, linhas, total_un
-
-    if eh_porta:
-        colunas = ["CÓD.", "AMBIENTE", "LARG. (m)", "ALT. (m)"]
-    else:
-        colunas = ["CÓD.", "AMBIENTE", "LARG. (m)", "ALT. (m)", "PEITORIL (m)"]
+        cols.append("QTD.")
+    cols.extend(["LARGURA (m)", "ALTURA (m)"])
+    if not eh_porta:
+        cols.append("PEITORIL (m)")
     if incluir_obs:
-        colunas.append("MATERIAL / OBS.")
+        cols.append("MATERIAL / OBS.")
 
     linhas = []
-    for e in filtradas:
-        en = mesq.normalizar_esquadria_campos(dict(e))
-        amb = str(en.get("ambiente", "")).strip() or "-"
-        larg = float(en.get("largura", 0.0))
-        alt = float(en.get("altura", 0.0))
-        if eh_porta:
-            row = [str(en.get("id", "")), amb, f"{larg:.2f}", f"{alt:.2f}"]
-        else:
-            peit = float(en.get("peitoril", 0.0))
-            row = [str(en.get("id", "")), amb, f"{larg:.2f}", f"{alt:.2f}", f"{peit:.2f}"]
-        if incluir_obs:
-            row.append(mesq.gerar_descricao_executiva(en))
-        linhas.append(row)
+    if not agrupar_iguais:
+        for e in filtradas:
+            row = [
+                str(e.get("id", "")),
+                str(e.get("ambiente") or "-"),
+                f"{float(e.get('largura', 0.0)):.2f}",
+                f"{float(e.get('altura', 0.0)):.2f}",
+            ]
+            if not eh_porta:
+                row.append(f"{float(e.get('peitoril', 0.0)):.2f}")
+            if incluir_obs:
+                row.append(_obs_esquadria_texto(e))
+            linhas.append(row)
+    else:
+        grupos: dict[tuple, list[dict]] = {}
+        for e in filtradas:
+            obs_e = _obs_esquadria_texto(e) if incluir_obs else ""
+            ch = (
+                round(float(e.get("largura", 0.0)), 2),
+                round(float(e.get("altura", 0.0)), 2),
+                0.0 if eh_porta else round(float(e.get("peitoril", 0.0)), 2),
+                obs_e,
+            )
+            grupos.setdefault(ch, []).append(e)
+        for lst in sorted(grupos.values(), key=lambda g: _chave_ordenacao_id(g[0].get("id", ""))):
+            e0 = lst[0]
+            cods = ", ".join(str(x.get("id", "")) for x in lst)
+            ambs = ", ".join(dict.fromkeys(str(x.get("ambiente") or "-") for x in lst))
+            row = [
+                cods,
+                ambs,
+                str(len(lst)),
+                f"{float(e0.get('largura', 0.0)):.2f}",
+                f"{float(e0.get('altura', 0.0)):.2f}",
+            ]
+            if not eh_porta:
+                row.append(f"{float(e0.get('peitoril', 0.0)):.2f}")
+            if incluir_obs:
+                row.append(_obs_esquadria_texto(e0))
+            linhas.append(row)
 
-    return colunas, linhas, total_un
+    return cols, linhas, len(filtradas)
 
 
 def _desenhar_quadro_dxf(
@@ -2795,115 +2171,81 @@ def _desenhar_quadro_dxf(
     titulo: str,
     colunas: list[str],
     linhas: list[list[str]],
-    rodape_texto: str,
+    rodape: str,
     escala: float = 1.0,
     incluir_fundo: bool = True,
 ) -> float:
-    """Desenha uma tabela arquitetônica executiva em DXF e retorna sua largura total."""
-    from ezdxf.enums import TextEntityAlignment
-
     s = max(0.20, float(escala))
-    mapa_larg = {
-        "CÓD.": 1.15,
-        "QTD.": 0.85,
-        "AMBIENTE": 3.60,
-        "AMBIENTES": 4.40,
-        "LARG. (m)": 1.45,
-        "ALT. (m)": 1.45,
-        "PEITORIL (m)": 1.70,
-        "MATERIAL / OBS.": 5.60,
-    }
-    larguras = [mapa_larg.get(c, 1.80) * s for c in colunas]
-    if "QTD." in colunas and colunas[0] == "CÓD.":
-        larguras[0] = 1.95 * s
+    h_tit = 0.50 * s
+    h_cab = 0.40 * s
+    h_lin = 0.34 * s
+    h_rod = 0.38 * s
 
-    larg_total = sum(larguras)
-    h_titulo = 0.48 * s
-    h_cab = 0.38 * s
-    h_linha = 0.30 * s
-    h_rodape = 0.34 * s
+    larguras = []
+    for c_i, col in enumerate(colunas):
+        max_chars = max([len(col)] + [len(str(r[c_i])) for r in linhas]) if linhas else len(col)
+        if "OBS" in col.upper():
+            w_c = max(3.6, min(7.5, max_chars * 0.11 + 0.6)) * s
+        elif "AMBIENTE" in col.upper():
+            w_c = max(2.2, min(4.5, max_chars * 0.12 + 0.5)) * s
+        elif "CÓDIGO" in col.upper():
+            w_c = max(1.3, min(3.4, max_chars * 0.12 + 0.4)) * s
+        else:
+            w_c = max(1.35, max_chars * 0.11 + 0.35) * s
+        larguras.append(w_c)
 
-    n_linhas = max(1, len(linhas))
-    alt_total = h_titulo + h_cab + n_linhas * h_linha + h_rodape
+    larg_tot = sum(larguras)
+    y_cur = y0
 
-    def _add_fill(xa, ya, xb, yb, rgb):
-        if not incluir_fundo:
-            return
+    # Título
+    if incluir_fundo:
         try:
-            h = msp.add_hatch(dxfattribs={"layer": "ARQ_TABELA_FUNDO"})
-            h.set_solid_fill()
-            h.rgb = rgb
-            h.paths.add_polyline_path([(xa, ya), (xb, ya), (xb, yb), (xa, yb)], is_closed=True)
+            ht = msp.add_hatch(dxfattribs={"layer": "ARQ_TABELA_FUNDO"})
+            ht.set_solid_fill()
+            ht.paths.add_polyline_path([(x0, y_cur), (x0 + larg_tot, y_cur), (x0 + larg_tot, y_cur - h_tit), (x0, y_cur - h_tit)], is_closed=True)
         except Exception:
             pass
+    msp.add_lwpolyline([(x0, y_cur), (x0 + larg_tot, y_cur), (x0 + larg_tot, y_cur - h_tit), (x0, y_cur - h_tit)], close=True, dxfattribs={"layer": "ARQ_TABELA_BORDAS"})
+    msp.add_text(titulo, dxfattribs={"layer": "ARQ_TABELA_TITULO", "height": 0.18 * s}).set_placement((x0 + 0.18 * s, y_cur - 0.34 * s))
+    y_cur -= h_tit
 
-    def _add_texto_celula(txt: str, xa: float, xb: float, yc: float, h_txt: float, layer: str, alinhar_esq: bool = False):
-        texto = str(txt or "").strip()
-        if not texto:
-            return
-        col_w = xb - xa
-        marg = 0.12 * s
-        larg_util = max(0.10, col_w - 2.0 * marg)
-        est_larg = len(texto) * h_txt * 0.66
-        fator_w = min(0.90, max(0.48, larg_util / est_larg)) if est_larg > larg_util else 0.90
-
-        ent = msp.add_text(
-            texto,
-            dxfattribs={
-                "layer": layer,
-                "height": h_txt,
-                "width": round(fator_w, 2),
-            },
-        )
-        if alinhar_esq:
-            ent.set_placement((xa + marg, yc), align=TextEntityAlignment.MIDDLE_LEFT)
-        else:
-            ent.set_placement((0.5 * (xa + xb), yc), align=TextEntityAlignment.MIDDLE_CENTER)
-
-    _add_fill(x0, y0 - h_titulo, x0 + larg_total, y0, (220, 226, 232))
-    _add_fill(x0, y0 - h_titulo - h_cab, x0 + larg_total, y0 - h_titulo, (238, 241, 245))
-    _add_fill(x0, y0 - alt_total, x0 + larg_total, y0 - alt_total + h_rodape, (238, 241, 245))
-
-    msp.add_lwpolyline(
-        [(x0, y0), (x0 + larg_total, y0), (x0 + larg_total, y0 - alt_total), (x0, y0 - alt_total)],
-        close=True,
-        dxfattribs={"layer": "ARQ_TABELA_BORDAS"},
-    )
-    y_cab_top = y0 - h_titulo
-    y_cab_bot = y_cab_top - h_cab
-    y_rod_top = y_cab_bot - n_linhas * h_linha
-
-    msp.add_line((x0, y_cab_top), (x0 + larg_total, y_cab_top), dxfattribs={"layer": "ARQ_TABELA_BORDAS"})
-    msp.add_line((x0, y_cab_bot), (x0 + larg_total, y_cab_bot), dxfattribs={"layer": "ARQ_TABELA_BORDAS"})
-    msp.add_line((x0, y_rod_top), (x0 + larg_total, y_rod_top), dxfattribs={"layer": "ARQ_TABELA_BORDAS"})
-
-    _add_texto_celula(titulo, x0, x0 + larg_total, y0 - 0.5 * h_titulo, 0.15 * s, "ARQ_TABELA_TITULO", alinhar_esq=False)
-
+    # Cabeçalho
+    if incluir_fundo:
+        try:
+            hc = msp.add_hatch(dxfattribs={"layer": "ARQ_TABELA_FUNDO"})
+            hc.set_solid_fill()
+            hc.paths.add_polyline_path([(x0, y_cur), (x0 + larg_tot, y_cur), (x0 + larg_tot, y_cur - h_cab), (x0, y_cur - h_cab)], is_closed=True)
+        except Exception:
+            pass
+    msp.add_lwpolyline([(x0, y_cur), (x0 + larg_tot, y_cur), (x0 + larg_tot, y_cur - h_cab), (x0, y_cur - h_cab)], close=True, dxfattribs={"layer": "ARQ_TABELA_BORDAS"})
     xc = x0
-    xs_cols = [x0]
-    for col_nome, col_w in zip(colunas, larguras):
-        _add_texto_celula(col_nome, xc, xc + col_w, y_cab_top - 0.5 * h_cab, 0.105 * s, "ARQ_TABELA_TITULO", alinhar_esq=False)
-        xc += col_w
-        xs_cols.append(xc)
-        if xc < x0 + larg_total - 1e-4:
-            msp.add_line((xc, y_cab_top), (xc, y_rod_top), dxfattribs={"layer": "ARQ_TABELA_LINHAS"})
+    for w_c, col in zip(larguras, colunas):
+        msp.add_text(col, dxfattribs={"layer": "ARQ_TABELA_TITULO", "height": 0.12 * s}).set_placement((xc + 0.10 * s, y_cur - 0.26 * s))
+        xc += w_c
+    y_cur -= h_cab
 
-    linhas_render = linhas if linhas else [["-" for _ in colunas]]
-    for idx_r, row in enumerate(linhas_render):
-        y_top_r = y_cab_bot - idx_r * h_linha
-        y_bot_r = y_top_r - h_linha
-        if idx_r > 0:
-            msp.add_line((x0, y_top_r), (x0 + larg_total, y_top_r), dxfattribs={"layer": "ARQ_TABELA_LINHAS"})
+    # Linhas de dados
+    y_topo_dados = y_cur
+    for row in linhas:
+        xc = x0
+        for w_c, val in zip(larguras, row):
+            msp.add_text(str(val), dxfattribs={"layer": "ARQ_TABELA_TEXTO", "height": 0.11 * s}).set_placement((xc + 0.10 * s, y_cur - 0.23 * s))
+            xc += w_c
+        y_cur -= h_lin
+        msp.add_line((x0, y_cur), (x0 + larg_tot, y_cur), dxfattribs={"layer": "ARQ_TABELA_LINHAS"})
 
-        yc_r = 0.5 * (y_top_r + y_bot_r)
-        for idx_c, val in enumerate(row):
-            col_nome = colunas[idx_c]
-            alinhar_esq = col_nome in ("AMBIENTE", "AMBIENTES", "MATERIAL / OBS.")
-            _add_texto_celula(val, xs_cols[idx_c], xs_cols[idx_c + 1], yc_r, 0.095 * s, "ARQ_TABELA_TEXTO", alinhar_esq=alinhar_esq)
+    # Linhas verticais das colunas
+    xc = x0
+    for w_c in larguras[:-1]:
+        xc += w_c
+        msp.add_line((xc, y_topo_dados + h_cab), (xc, y_cur), dxfattribs={"layer": "ARQ_TABELA_LINHAS"})
 
-    _add_texto_celula(rodape_texto, x0, x0 + larg_total, y_rod_top - 0.5 * h_rodape, 0.105 * s, "ARQ_TABELA_TITULO", alinhar_esq=True)
+    # Contorno externo do corpo + rodapé
+    msp.add_lwpolyline([(x0, y_topo_dados), (x0 + larg_tot, y_topo_dados), (x0 + larg_tot, y_cur), (x0, y_cur)], close=True, dxfattribs={"layer": "ARQ_TABELA_BORDAS"})
+    msp.add_lwpolyline([(x0, y_cur), (x0 + larg_tot, y_cur), (x0 + larg_tot, y_cur - h_rod), (x0, y_cur - h_rod)], close=True, dxfattribs={"layer": "ARQ_TABELA_BORDAS"})
+    msp.add_text(rodape, dxfattribs={"layer": "ARQ_TABELA_TITULO", "height": 0.12 * s}).set_placement((x0 + 0.15 * s, y_cur - 0.25 * s))
 
-    return larg_total
+    return larg_tot
 
 
 def exportar_quadro_esquadrias_dxf(
@@ -2974,23 +2316,25 @@ def exportar_quadro_esquadrias_dxf(
         x_cursor += larg_j + gap
         esqs_detalhe.extend([e for e in esquadrias if e.get("ativa", True) and e.get("tipo") == "Janela"])
 
-    if incluir_detalhes and esqs_detalhe:
-        titulo_det = (
-            "DETALHAMENTO DE PORTAS"
-            if tipo_quadro == "Porta"
-            else ("DETALHAMENTO DE JANELAS" if tipo_quadro == "Janela" else "DETALHAMENTO DE ESQUADRIAS (PORTAS E JANELAS)")
-        )
-        mesq.desenhar_prancha_detalhes_esquadrias_dxf(
-            doc,
-            msp,
-            esqs_detalhe,
-            x0=x_cursor,
-            y0=0.0,
-            titulo_prancha=titulo_det,
-            agrupar_iguais=agrupar_iguais,
-            colunas=max(1, int(colunas_detalhes)),
-            escala=float(escala_detalhes),
-        )
+    if incluir_detalhes and esqs_detalhe and mesq is not None:
+        fn_det = getattr(mesq, "desenhar_prancha_detalhes_esquadrias_dxf", None)
+        if callable(fn_det):
+            titulo_det = (
+                "DETALHAMENTO DE PORTAS"
+                if tipo_quadro == "Porta"
+                else ("DETALHAMENTO DE JANELAS" if tipo_quadro == "Janela" else "DETALHAMENTO DE ESQUADRIAS (PORTAS E JANELAS)")
+            )
+            fn_det(
+                doc,
+                msp,
+                esqs_detalhe,
+                x0=x_cursor,
+                y0=0.0,
+                titulo_prancha=titulo_det,
+                agrupar_iguais=agrupar_iguais,
+                colunas=max(1, int(colunas_detalhes)),
+                escala=float(escala_detalhes),
+            )
 
     stream = io.StringIO()
     doc.write(stream)
