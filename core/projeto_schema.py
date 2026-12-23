@@ -18,6 +18,8 @@ CHAVES_ELEMENTOS_PAVIMENTO = (
     "gesso_complexo",
     "iluminacao",
     "hvac",
+    "lajes_piso",
+    "lajes_sup",
     "vazios_laje",
 )
 
@@ -38,7 +40,9 @@ def _bloco_pavimento_vazio(
         "ordem": int(ordem),
         "ativo": True,
         "z_piso_base": round(float(z_piso_base), 4),
+        "tem_laje_piso": True,
         "espessura_laje_piso": round(float(esp_laje_piso), 4),
+        "tem_laje_sup": True,
         "nivel_laje_sup": round(float(z_piso_base) + float(pe_direito_laje), 4),
         "espessura_laje_sup": round(float(esp_laje_sup), 4),
         "bounds_gerais": list(bounds_gerais or [0.0, 0.0, 8.0, 6.0]),
@@ -72,6 +76,8 @@ def garantir_estrutura_projeto(dados: dict, cfg_global: dict) -> dict:
             esp_laje_sup=esp_sup,
             bounds_gerais=dados["bounds_gerais"],
         )
+        pav1["tem_laje_piso"] = bool(cfg_global.get("tem_laje_piso", True))
+        pav1["tem_laje_sup"] = bool(cfg_global.get("tem_laje_sup", True))
         for ch in CHAVES_ELEMENTOS_PAVIMENTO:
             pav1[ch] = dados[ch]
         dados["pavimentos"] = [pav1]
@@ -83,7 +89,9 @@ def garantir_estrutura_projeto(dados: dict, cfg_global: dict) -> dict:
             p.setdefault("ordem", idx)
             p.setdefault("ativo", True)
             p.setdefault("z_piso_base", round(z_piso + (idx - 1) * (pd_laje + esp_sup), 4))
+            p.setdefault("tem_laje_piso", bool(cfg_global.get("tem_laje_piso", True)))
             p.setdefault("espessura_laje_piso", esp_piso)
+            p.setdefault("tem_laje_sup", bool(cfg_global.get("tem_laje_sup", True)))
             p.setdefault("nivel_laje_sup", round(float(p["z_piso_base"]) + pd_laje, 4))
             p.setdefault("espessura_laje_sup", esp_sup)
             p.setdefault("bounds_gerais", list(dados["bounds_gerais"]))
@@ -118,7 +126,9 @@ def sincronizar_pavimento_ativo(dados: dict, cfg_global: dict) -> None:
         pav[ch] = dados.setdefault(ch, [])
     pav["bounds_gerais"] = list(dados.get("bounds_gerais", pav.get("bounds_gerais", [0.0, 0.0, 8.0, 6.0])))
     pav["z_piso_base"] = round(float(cfg_global.get("nivel_piso_base", pav["z_piso_base"])), 4)
+    pav["tem_laje_piso"] = bool(cfg_global.get("tem_laje_piso", pav.get("tem_laje_piso", True)))
     pav["espessura_laje_piso"] = round(float(cfg_global.get("espessura_laje_piso", pav["espessura_laje_piso"])), 4)
+    pav["tem_laje_sup"] = bool(cfg_global.get("tem_laje_sup", pav.get("tem_laje_sup", True)))
     pav["nivel_laje_sup"] = round(float(cfg_global.get("nivel_laje_sup", pav["nivel_laje_sup"])), 4)
     pav["espessura_laje_sup"] = round(float(cfg_global.get("espessura_laje_sup", pav["espessura_laje_sup"])), 4)
 
@@ -139,7 +149,9 @@ def trocar_pavimento_ativo(dados: dict, cfg_global: dict, novo_pav_id: str) -> b
     dados["bounds_gerais"] = list(alvo.get("bounds_gerais", dados.get("bounds_gerais", [0.0, 0.0, 8.0, 6.0])))
 
     cfg_global["nivel_piso_base"] = float(alvo["z_piso_base"])
+    cfg_global["tem_laje_piso"] = bool(alvo.get("tem_laje_piso", True))
     cfg_global["espessura_laje_piso"] = float(alvo["espessura_laje_piso"])
+    cfg_global["tem_laje_sup"] = bool(alvo.get("tem_laje_sup", True))
     cfg_global["nivel_laje_sup"] = float(alvo["nivel_laje_sup"])
     cfg_global["espessura_laje_sup"] = float(alvo["espessura_laje_sup"])
     return True
