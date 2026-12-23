@@ -41,9 +41,6 @@ OPCOES_ORIENTACAO_MOVEL = {
     270.0: "Oeste (-X) [270°]",
 }
 
-# Para adicionar um novo tipo de móvel, basta incluir uma nova entrada neste dicionário.
-# `modelo_geom` define a família geométrica:
-#   "armario" (padrão), "bancada", "cama", "sofa"
 PRESETS_CATEGORIA = {
     "Armário Baixo / Balcão": {
         "modelo_geom": "armario",
