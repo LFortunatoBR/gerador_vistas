@@ -5,6 +5,8 @@ import ezdxf
 import plotly.graph_objects as go
 from shapely.geometry import LineString, Point, Polygon, box
 from shapely.ops import split
+from motores import motor_gesso_iluminacao as mgl
+from motores import motor_infra_hvac as mhvac
 
 import motor_moveis as mmov
 from motor_dxf import (
