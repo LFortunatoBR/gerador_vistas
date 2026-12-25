@@ -958,7 +958,7 @@ def criar_figura_3d_plotly(
                 )
             )
 
-    # 8. Marcadores informativos de Iluminação e HVAC
+    # 8. Marcadores clicáveis de Iluminação (ILU:), Ar-Condicionado (HVC:) e Marmoraria (MRM:)
     if "iluminacao" not in ocultas:
         pts_ilum = modelo_3d.get("pontos_iluminacao", [])
         if pts_ilum:
@@ -968,10 +968,12 @@ def criar_figura_3d_plotly(
                     y=[p["y"] for p in pts_ilum],
                     z=[p["z"] for p in pts_ilum],
                     mode="markers",
-                    marker=dict(size=5, color="#facc15", symbol="circle", line=dict(color="#a16207", width=1.2)),
-                    hovertext=[p["info"] for p in pts_ilum],
+                    marker=dict(size=6.5, color="#facc15", symbol="circle", line=dict(color="#a16207", width=1.6)),
+                    customdata=[f"ILU:{p['id']}" for p in pts_ilum],
+                    hovertext=[f"{p['info']}<br><i>Clique no ponto para editar iluminação</i>" for p in pts_ilum],
                     hoverinfo="text",
                     legendgroup="iluminacao", showlegend=False,
+                    name="Iluminação (Clique p/ Editar)",
                 )
             )
 
@@ -984,10 +986,12 @@ def criar_figura_3d_plotly(
                     y=[p["y"] for p in pts_hvac],
                     z=[p["z"] for p in pts_hvac],
                     mode="markers",
-                    marker=dict(size=7, color="#06b6d4", symbol="square", line=dict(color="#ecfeff", width=1.4)),
-                    hovertext=[p["info"] for p in pts_hvac],
+                    marker=dict(size=8.5, color="#06b6d4", symbol="square", line=dict(color="#ecfeff", width=1.8)),
+                    customdata=[f"HVC:{p['id']}" for p in pts_hvac],
+                    hovertext=[f"{p['info']}<br><i>Clique para editar ar-condicionado</i>" for p in pts_hvac],
                     hoverinfo="text",
                     legendgroup="hvac", showlegend=False,
+                    name="Ar-Condicionado (Clique p/ Editar)",
                 )
             )
 
@@ -1000,10 +1004,12 @@ def criar_figura_3d_plotly(
                     y=[p["y"] for p in pts_marm],
                     z=[p["z"] for p in pts_marm],
                     mode="markers",
-                    marker=dict(size=6, color="#cbd5e1", symbol="diamond", line=dict(color="#0f172a", width=1.4)),
-                    hovertext=[p["info"] for p in pts_marm],
+                    marker=dict(size=8, color="#e2e8f0", symbol="diamond", line=dict(color="#0f172a", width=1.8)),
+                    customdata=[f"MRM:{p['id']}" for p in pts_marm],
+                    hovertext=[f"{p['info']}<br><i>Clique para editar peça de marmoraria</i>" for p in pts_marm],
                     hoverinfo="text",
                     legendgroup="marmoraria", showlegend=False,
+                    name="Marmoraria (Clique p/ Editar)",
                 )
             )
 

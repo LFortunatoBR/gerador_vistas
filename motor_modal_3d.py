@@ -17,6 +17,16 @@ try:
 except Exception:
     cele = None
 
+try:
+    from catalogos import catalogo_infra as cinfra
+except Exception:
+    cinfra = None
+
+try:
+    from catalogos import catalogo_marmoraria as cmarm
+except Exception:
+    cmarm = None
+
 
 OPCOES_FUNCAO_ELE_4X2_PADRAO = [
     "Tomada Simples",
@@ -110,7 +120,67 @@ def _montar_catalogos(dados: dict, opcoes_ele_4x2=None, opcoes_ele_4x4=None) -> 
         "sistema_atual": str(ce_atual.get("sistema_fornecimento") or "Bifásico 127/220V (2F+N+T)"),
         "disjuntor_entrada_atual": int(ce_atual.get("disjuntor_entrada_a", 63)),
     }
-    return cat_esq, cat_ele, cat_mov, cat_qdr
+    # Catálogo Marmoraria
+    cat_mrm = {
+        "tipos": list(getattr(cmarm, "OPCOES_TIPO_PECA_MARMORARIA", ["Bancada de Cozinha", "Bancada de Banheiro / Lavabo", "Soleira de Porta", "Peitoril / Pingadeira de Janela", "Tento de Box (Bagete / Divisor)", "Sóculo de Alvenaria / Pedra (Base Armário)"])),
+        "pedras": list(getattr(cmarm, "OPCOES_PEDRA_MARMORARIA", ["Granito Preto São Gabriel", "Quartzo Branco Puro (Supernano)", "Mármore Branco Paraná"])),
+        "superficies": list(getattr(cmarm, "OPCOES_ACABAMENTO_SUPERFICIE", ["Polido", "Escovado / Levigado (Fosco)", "Acetinado"])),
+        "bordas": list(getattr(cmarm, "OPCOES_ACABAMENTO_BORDA", ["Meia-Esquadria 45°", "Reto Polido", "Com Pingadeira (Friso Inferior)"])),
+        "ilhargas": list(getattr(cmarm, "OPCOES_ILHARGA", ["Sem Ilharga", "Ilharga Esquerda", "Ilharga Direita", "Ambas (Cascata / Pórtico)"])),
+        "cubas": list(getattr(cmarm, "OPCOES_TIPO_CUBA", ["Sem Cuba", "Cuba Embutir Inox (50x40)", "Cuba Esculpida na Própria Pedra"])),
+        "cooktops": list(getattr(cmarm, "OPCOES_TIPO_COOKTOP", ["Sem Cooktop", "Cooktop 4 Bocas (56x48)", "Cooktop 5 Bocas (73x48)"])),
+    }
+
+    # Catálogo Iluminação
+    lum_specs = {}
+    if cinfra is not None and hasattr(cinfra, "CATALOGO_LUMINARIAS"):
+        for k_l, v_l in cinfra.CATALOGO_LUMINARIAS.items():
+            lum_specs[k_l] = {
+                "potencia_w": float(v_l.get("potencia_w", 10.0)),
+                "fluxo_lm": float(v_l.get("fluxo_lm", 800.0)),
+                "temp_cor": str(v_l.get("temp_cor", "3000K (Branco Quente)")),
+                "tensao": str(v_l.get("tensao", "Bivolt")),
+                "linear": bool(v_l.get("linear", False)),
+            }
+    else:
+        lum_specs = {
+            "Spot Embutido DICROICA 7W": {"potencia_w": 7.0, "fluxo_lm": 560.0, "temp_cor": "3000K (Branco Quente)", "tensao": "Bivolt", "linear": False},
+            "Plafon LED Sobrepor 24W": {"potencia_w": 24.0, "fluxo_lm": 2100.0, "temp_cor": "4000K (Branco Neutro)", "tensao": "Bivolt", "linear": False},
+            "Perfil LED Embutido 24V 18W/m": {"potencia_w": 18.0, "fluxo_lm": 1600.0, "temp_cor": "3000K (Branco Quente)", "tensao": "24V", "linear": True},
+        }
+    cat_ilu = {
+        "modelos": list(lum_specs.keys()),
+        "specs": lum_specs,
+        "temp_cores": list(getattr(cinfra, "OPCOES_TEMPERATURA_COR", ["2700K (Extra Quente)", "3000K (Branco Quente)", "4000K (Branco Neutro)", "6000K (Branco Frio)"])),
+        "quadros": quadros_disp,
+    }
+
+    # Catálogo HVAC (Ar-Condicionado)
+    hvac_specs = {}
+    if cinfra is not None and hasattr(cinfra, "CATALOGO_HVAC"):
+        for k_h, v_h in cinfra.CATALOGO_HVAC.items():
+            hvac_specs[k_h] = {
+                "tipo": str(v_h.get("tipo", "evaporadora")),
+                "btu": int(v_h.get("btu", 12000)),
+                "potencia_w": int(v_h.get("potencia_w", 1080)),
+                "tensao": str(v_h.get("tensao", "220V")),
+                "disjuntor_a": int(v_h.get("disjuntor_a", 16)),
+                "largura": float(v_h.get("largura", 0.85)),
+                "profundidade": float(v_h.get("profundidade", 0.22)),
+                "altura": float(v_h.get("altura", 0.30)),
+            }
+    else:
+        hvac_specs = {
+            "Split Hi-Wall 12.000 BTU/h Inverter": {"tipo": "evaporadora", "btu": 12000, "potencia_w": 1080, "tensao": "220V", "disjuntor_a": 16, "largura": 0.85, "profundidade": 0.22, "altura": 0.30},
+            "Split Hi-Wall 18.000 BTU/h Inverter": {"tipo": "evaporadora", "btu": 18000, "potencia_w": 1650, "tensao": "220V", "disjuntor_a": 20, "largura": 0.98, "profundidade": 0.24, "altura": 0.32},
+        }
+    cat_hvc = {
+        "modelos": list(hvac_specs.keys()),
+        "specs": hvac_specs,
+        "quadros": quadros_disp,
+    }
+
+    return cat_esq, cat_ele, cat_mov, cat_qdr, cat_mrm, cat_ilu, cat_hvc
 
 
 def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
@@ -212,8 +282,90 @@ def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
         for q in dados.get("quadros_eletricos", [])
     }
 
+    meta_mrm = {
+        p["id"]: {
+            "id": p["id"],
+            "nome": str(p.get("nome") or p["id"]),
+            "tipo_peca": str(p.get("tipo_peca") or "Bancada de Cozinha"),
+            "classe": str(p.get("classe") or "bancada"),
+            "ambiente": str(p.get("ambiente") or ""),
+            "pedra": str(p.get("pedra") or "Granito Preto São Gabriel"),
+            "acabamento_sup": str(p.get("acabamento_sup") or "Polido"),
+            "borda": str(p.get("borda") or "Meia-Esquadria 45°"),
+            "comprimento": round(float(p.get("comprimento", 1.50)), 3),
+            "profundidade": round(float(p.get("profundidade", 0.60)), 3),
+            "espessura_mm": int(round(float(p.get("espessura", 0.02)) * 1000)),
+            "z_topo": round(float(p.get("z_topo", 0.90)), 3),
+            "alt_saia": round(float(p.get("alt_saia", 0.06)), 3),
+            "alt_frontao": round(float(p.get("alt_frontao", 0.10)), 3),
+            "frontao_esq": bool(p.get("frontao_esq", False)),
+            "frontao_dir": bool(p.get("frontao_dir", False)),
+            "ilharga": str(p.get("ilharga") or "Sem Ilharga"),
+            "alt_ilharga": round(float(p.get("alt_ilharga", 0.90)), 3),
+            "tipo_cuba": str(p.get("tipo_cuba") or "Sem Cuba"),
+            "pos_cuba_x": round(float(p.get("pos_cuba_x", 0.70)), 3),
+            "tipo_cooktop": str(p.get("tipo_cooktop") or "Sem Cooktop"),
+            "pos_cooktop_x": round(float(p.get("pos_cooktop_x", 1.50)), 3),
+            "cx": round(float(p.get("cx", 2.0)), 4),
+            "cy": round(float(p.get("cy", 2.0)), 4),
+            "rotacao_graus": round(float(p.get("rotacao_graus", 0.0)), 1),
+            "obs_manual": str(p.get("obs_manual") or ""),
+            "ativo": bool(p.get("ativo", True)),
+        }
+        for p in dados.get("marmoraria", [])
+    }
+
+    meta_ilu = {
+        il["id"]: {
+            "id": il["id"],
+            "modelo": str(il.get("modelo") or "Spot Embutido DICROICA 7W"),
+            "ambiente": str(il.get("ambiente") or ""),
+            "quadro_id": str(il.get("quadro_id") or "QDG"),
+            "circuito": str(il.get("circuito") or "IL01"),
+            "cx": round(float(il.get("cx", 2.0)), 4),
+            "cy": round(float(il.get("cy", 2.0)), 4),
+            "altura_z": round(float(il.get("altura_z", 2.70)), 3),
+            "rotacao_graus": round(float(il.get("rotacao_graus", 0.0)), 1),
+            "linear": bool(il.get("linear", False)),
+            "comprimento_m": round(float(il.get("comprimento_m", 1.50)), 3),
+            "qtd_no_ponto": int(il.get("qtd_no_ponto", 1)),
+            "potencia_w": round(float(il.get("potencia_w", 7.0)), 2),
+            "fluxo_lm": round(float(il.get("fluxo_lm", 560.0)), 1),
+            "tensao": str(il.get("tensao") or "Bivolt"),
+            "temp_cor": str(il.get("temp_cor") or "3000K (Branco Quente)"),
+            "ativo": bool(il.get("ativo", True)),
+        }
+        for il in dados.get("iluminacao", [])
+    }
+
+    meta_hvc = {
+        eq["id"]: {
+            "id": eq["id"],
+            "modelo": str(eq.get("modelo") or "Split Hi-Wall 12.000 BTU/h Inverter"),
+            "tipo": str(eq.get("tipo") or "evaporadora"),
+            "ambiente": str(eq.get("ambiente") or ""),
+            "quadro_id": str(eq.get("quadro_id") or "QDG"),
+            "circuito": str(eq.get("circuito") or f"AC_{eq['id']}"),
+            "btu": int(eq.get("btu", 12000)),
+            "potencia_w": int(eq.get("potencia_w", 1080)),
+            "tensao_v": int(eq.get("tensao_v", 220 if "220" in str(eq.get("tensao", "220V")) else 127)),
+            "disjuntor_a": int(eq.get("disjuntor_a", 16)),
+            "cx": round(float(eq.get("cx", 2.0)), 4),
+            "cy": round(float(eq.get("cy", 2.0)), 4),
+            "z_inst": round(float(eq.get("z_inst", 2.30)), 3),
+            "rotacao_graus": round(float(eq.get("rotacao_graus", 0.0)), 1),
+            "largura": round(float(eq.get("largura", 0.85)), 3),
+            "profundidade": round(float(eq.get("profundidade", 0.22)), 3),
+            "altura": round(float(eq.get("altura", 0.30)), 3),
+            "dreno_embutido": bool(eq.get("dreno_embutido", True)),
+            "obs": str(eq.get("obs") or ""),
+            "ativo": bool(eq.get("ativo", True)),
+        }
+        for eq in dados.get("hvac", [])
+    }
+
     lista_ambs = [a["nome"] for a in dados.get("ambientes", [])]
-    return meta_esq, meta_amb, meta_ele, meta_mov, meta_qdr, lista_ambs
+    return meta_esq, meta_amb, meta_ele, meta_mov, meta_qdr, meta_mrm, meta_ilu, meta_hvc, lista_ambs
 
 
 _TEMPLATE_HTML_MODAL_3D = """
@@ -235,8 +387,8 @@ _TEMPLATE_HTML_MODAL_3D = """
         const parentWin = window.parent;
         const parentDoc = parentWin.document;
 
-        // Prioridade de seleção quando marcadores ficam próximos em 3D: Quadros > Elétrica > Móveis > Esquadrias > Ambientes
-        const PREFIXOS_EDITAVEIS = ['QDR:', 'ELE:', 'MOV:', 'ESQ:', 'AMB:'];
+        // Prioridade de seleção em 3D: marcadores pontuais têm preferência sobre vãos/ambientes atrás
+        const PREFIXOS_EDITAVEIS = ['QDR:', 'ELE:', 'HVC:', 'ILU:', 'MRM:', 'MOV:', 'ESQ:', 'AMB:'];
 
         parentWin.__gvMetaEsq = __JSON_ESQ__;
         parentWin.__gvCatEsq = __JSON_CAT_ESQ__;
@@ -247,6 +399,12 @@ _TEMPLATE_HTML_MODAL_3D = """
         parentWin.__gvCatMov = __JSON_CAT_MOV__;
         parentWin.__gvMetaQdr = __JSON_QDR__;
         parentWin.__gvCatQdr = __JSON_CAT_QDR__;
+        parentWin.__gvMetaMrm = __JSON_MRM__;
+        parentWin.__gvCatMrm = __JSON_CAT_MRM__;
+        parentWin.__gvMetaIlu = __JSON_ILU__;
+        parentWin.__gvCatIlu = __JSON_CAT_ILU__;
+        parentWin.__gvMetaHvc = __JSON_HVC__;
+        parentWin.__gvCatHvc = __JSON_CAT_HVC__;
         parentWin.__gvListaAmbs = __JSON_LISTA_AMBS__;
         parentWin.__gvSetStatus = setStatus;
 
@@ -509,6 +667,149 @@ _TEMPLATE_HTML_MODAL_3D = """
                 disjuntor_entrada_a: Math.round(lerNum('gv-qdr-disj-ent', 63)),
                 obs: parentDoc.getElementById('gv-qdr-obs').value,
                 ativo: parentDoc.getElementById('gv-qdr-ativo').checked
+            });
+            parentWin.__gvFecharModal();
+        };
+
+        // ---- Helpers & Save Handlers: Marmoraria (MRM), Iluminação (ILU) e Ar-Condicionado (HVC) ----
+        parentWin.__gvRotInput = function(idInput, delta) {
+            const inp = parentDoc.getElementById(idInput);
+            if (!inp) return;
+            let v = parseFloat(String(inp.value || '0').replace(',', '.'));
+            if (isNaN(v)) v = 0;
+            v = ((v + delta) % 360 + 360) % 360;
+            inp.value = v.toFixed(0);
+        };
+
+        parentWin.__gvSetVal = function(idInput, val) {
+            const inp = parentDoc.getElementById(idInput);
+            if (inp) inp.value = Number(val).toFixed(2);
+        };
+
+        parentWin.__gvSyncSelToInput = function(selId, inpId) {
+            const s = parentDoc.getElementById(selId);
+            const i = parentDoc.getElementById(inpId);
+            if (s && i) i.value = s.value;
+        };
+
+        parentWin.__gvSyncIluModelo = function() {
+            const sel = parentDoc.getElementById('gv-ilu-modelo');
+            const specs = (parentWin.__gvCatIlu && parentWin.__gvCatIlu.specs) || {};
+            if (!sel || !specs[sel.value]) return;
+            const sp = specs[sel.value];
+            const iPot = parentDoc.getElementById('gv-ilu-pot');
+            const iFlx = parentDoc.getElementById('gv-ilu-fluxo');
+            const sCor = parentDoc.getElementById('gv-ilu-cor');
+            const sTen = parentDoc.getElementById('gv-ilu-tensao');
+            const wLin = parentDoc.getElementById('gv-ilu-wrap-lin');
+            const wQtd = parentDoc.getElementById('gv-ilu-wrap-qtd');
+            if (iPot) iPot.value = Number(sp.potencia_w).toFixed(1);
+            if (iFlx) iFlx.value = Number(sp.fluxo_lm).toFixed(0);
+            if (sCor && sp.temp_cor) sCor.value = sp.temp_cor;
+            if (sTen && sp.tensao) sTen.value = sp.tensao;
+            if (wLin) wLin.style.display = sp.linear ? 'block' : 'none';
+            if (wQtd) wQtd.style.display = sp.linear ? 'none' : 'block';
+        };
+
+        parentWin.__gvSyncHvcModelo = function() {
+            const sel = parentDoc.getElementById('gv-hvc-modelo');
+            const specs = (parentWin.__gvCatHvc && parentWin.__gvCatHvc.specs) || {};
+            if (!sel || !specs[sel.value]) return;
+            const sp = specs[sel.value];
+            const sTipo = parentDoc.getElementById('gv-hvc-tipo');
+            const iBtu = parentDoc.getElementById('gv-hvc-btu');
+            const iPot = parentDoc.getElementById('gv-hvc-pot');
+            const iDisj = parentDoc.getElementById('gv-hvc-disj');
+            const sTen = parentDoc.getElementById('gv-hvc-tensao');
+            if (sTipo) sTipo.value = sp.tipo;
+            if (iBtu) iBtu.value = String(sp.btu);
+            if (iPot) iPot.value = String(sp.potencia_w);
+            if (iDisj) iDisj.value = String(sp.disjuntor_a);
+            if (sTen) sTen.value = String(sp.tensao).includes('127') ? '127' : '220';
+        };
+
+        parentWin.__gvSalvarMrm = function(pid) {
+            enviarParaStreamlit({
+                action: 'EDIT_MRM',
+                id: pid,
+                nome: parentDoc.getElementById('gv-mrm-nome').value,
+                pedra: parentDoc.getElementById('gv-mrm-pedra').value,
+                acabamento_sup: parentDoc.getElementById('gv-mrm-sup').value,
+                borda: parentDoc.getElementById('gv-mrm-borda').value,
+                comprimento: lerNum('gv-mrm-comp', 1.50),
+                profundidade: lerNum('gv-mrm-prof', 0.60),
+                espessura_mm: Math.round(lerNum('gv-mrm-esp', 20)),
+                z_topo: lerNum('gv-mrm-z', 0.90),
+                alt_saia: lerNum('gv-mrm-saia', 0.06),
+                alt_frontao: lerNum('gv-mrm-front', 0.10),
+                frontao_esq: parentDoc.getElementById('gv-mrm-fe') ? parentDoc.getElementById('gv-mrm-fe').checked : false,
+                frontao_dir: parentDoc.getElementById('gv-mrm-fd') ? parentDoc.getElementById('gv-mrm-fd').checked : false,
+                ilharga: parentDoc.getElementById('gv-mrm-ilh') ? parentDoc.getElementById('gv-mrm-ilh').value : 'Sem Ilharga',
+                alt_ilharga: lerNum('gv-mrm-ailh', 0.90),
+                tipo_cuba: parentDoc.getElementById('gv-mrm-cuba') ? parentDoc.getElementById('gv-mrm-cuba').value : 'Sem Cuba',
+                pos_cuba_x: lerNum('gv-mrm-cubax', 0.70),
+                tipo_cooktop: parentDoc.getElementById('gv-mrm-cook') ? parentDoc.getElementById('gv-mrm-cook').value : 'Sem Cooktop',
+                pos_cooktop_x: lerNum('gv-mrm-cookx', 1.50),
+                ambiente_sel: parentDoc.getElementById('gv-mrm-amb-sel').value,
+                novo_nome_amb: parentDoc.getElementById('gv-mrm-amb-rename').value,
+                cx: lerNum('gv-mrm-cx', 2.0),
+                cy: lerNum('gv-mrm-cy', 2.0),
+                rotacao_graus: lerNum('gv-mrm-rot', 0.0),
+                obs_manual: parentDoc.getElementById('gv-mrm-obs').value,
+                ativo: parentDoc.getElementById('gv-mrm-ativo').checked
+            });
+            parentWin.__gvFecharModal();
+        };
+
+        parentWin.__gvSalvarIlu = function(iid) {
+            const selMod = parentDoc.getElementById('gv-ilu-modelo');
+            const specs = (parentWin.__gvCatIlu && parentWin.__gvCatIlu.specs) || {};
+            const ehLin = Boolean(selMod && specs[selMod.value] ? specs[selMod.value].linear : false);
+            enviarParaStreamlit({
+                action: 'EDIT_ILU',
+                id: iid,
+                modelo: selMod ? selMod.value : 'Spot Embutido DICROICA 7W',
+                quadro_id: parentDoc.getElementById('gv-ilu-quadro').value,
+                circuito: parentDoc.getElementById('gv-ilu-circ').value,
+                potencia_w: lerNum('gv-ilu-pot', 7.0),
+                fluxo_lm: lerNum('gv-ilu-fluxo', 560.0),
+                temp_cor: parentDoc.getElementById('gv-ilu-cor').value,
+                tensao: parentDoc.getElementById('gv-ilu-tensao').value,
+                linear: ehLin,
+                comprimento_m: lerNum('gv-ilu-comp', 1.50),
+                qtd_no_ponto: Math.max(1, Math.round(lerNum('gv-ilu-qtd', 1))),
+                ambiente_sel: parentDoc.getElementById('gv-ilu-amb-sel').value,
+                novo_nome_amb: parentDoc.getElementById('gv-ilu-amb-rename').value,
+                cx: lerNum('gv-ilu-cx', 2.0),
+                cy: lerNum('gv-ilu-cy', 2.0),
+                altura_z: lerNum('gv-ilu-z', 2.70),
+                rotacao_graus: lerNum('gv-ilu-rot', 0.0),
+                ativo: parentDoc.getElementById('gv-ilu-ativo').checked
+            });
+            parentWin.__gvFecharModal();
+        };
+
+        parentWin.__gvSalvarHvc = function(hid) {
+            enviarParaStreamlit({
+                action: 'EDIT_HVC',
+                id: hid,
+                modelo: parentDoc.getElementById('gv-hvc-modelo').value,
+                tipo: parentDoc.getElementById('gv-hvc-tipo').value,
+                quadro_id: parentDoc.getElementById('gv-hvc-quadro').value,
+                circuito: parentDoc.getElementById('gv-hvc-circ').value,
+                btu: Math.round(lerNum('gv-hvc-btu', 12000)),
+                potencia_w: Math.round(lerNum('gv-hvc-pot', 1080)),
+                tensao_v: Math.round(lerNum('gv-hvc-tensao', 220)),
+                disjuntor_a: Math.round(lerNum('gv-hvc-disj', 16)),
+                ambiente_sel: parentDoc.getElementById('gv-hvc-amb-sel').value,
+                novo_nome_amb: parentDoc.getElementById('gv-hvc-amb-rename').value,
+                cx: lerNum('gv-hvc-cx', 2.0),
+                cy: lerNum('gv-hvc-cy', 2.0),
+                z_inst: lerNum('gv-hvc-z', 2.30),
+                rotacao_graus: lerNum('gv-hvc-rot', 0.0),
+                dreno_embutido: parentDoc.getElementById('gv-hvc-dreno').checked,
+                obs: parentDoc.getElementById('gv-hvc-obs').value,
+                ativo: parentDoc.getElementById('gv-hvc-ativo').checked
             });
             parentWin.__gvFecharModal();
         };
@@ -1101,12 +1402,429 @@ _TEMPLATE_HTML_MODAL_3D = """
             modal.style.display = 'block';
         }
 
+        // ---- Modal 6: Marmoraria / Pedras Ornamentais (MRM:) ----
+        function abrirModalMrm(pid) {
+            const info = parentWin.__gvMetaMrm && parentWin.__gvMetaMrm[pid];
+            if (!info) return;
+            const modal = garantirModal();
+            const cat = parentWin.__gvCatMrm || {};
+            const optsAmb = '<option value="">(Sem ambiente)</option>' + montarOpts(parentWin.__gvListaAmbs || [], info.ambiente);
+            const ehBanc = info.classe === 'bancada';
+
+            const blocoBanc = ehBanc ? `
+                <div style="background:#1e293b; padding:9px 11px; border-radius:8px; margin-bottom:10px; border:1px solid #334155;">
+                    <div style="font-size:11px; color:#38bdf8; font-weight:bold; margin-bottom:6px;">🪨 Ilharga, Saia, Frontão & Recortes:</div>
+                    <div style="display:grid; grid-template-columns:1.35fr 0.85fr; gap:8px; margin-bottom:8px;">
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Ilharga Lateral (45°):</label>
+                            <select id="gv-mrm-ilh" style="width:100%; background:#0f172a; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:5px;">
+                                ${montarOpts(cat.ilhargas, info.ilharga)}
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Alt. Ilharga (m):</label>
+                            <input id="gv-mrm-ailh" type="number" step="0.02" value="${Number(info.alt_ilharga || 0.90).toFixed(2)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                        </div>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; margin-bottom:8px; align-items:center;">
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Saia (m):</label>
+                            <input id="gv-mrm-saia" type="number" step="0.01" value="${Number(info.alt_saia || 0).toFixed(2)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Frontão (m):</label>
+                            <input id="gv-mrm-front" type="number" step="0.02" value="${Number(info.alt_frontao || 0).toFixed(2)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                        </div>
+                        <div style="font-size:11px; color:#cbd5e1; display:flex; flex-direction:column; gap:3px;">
+                            <label style="cursor:pointer;"><input id="gv-mrm-fe" type="checkbox" ${info.frontao_esq ? 'checked' : ''} /> Front. Esq</label>
+                            <label style="cursor:pointer;"><input id="gv-mrm-fd" type="checkbox" ${info.frontao_dir ? 'checked' : ''} /> Front. Dir</label>
+                        </div>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1.5fr 0.7fr; gap:6px; margin-bottom:6px;">
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Cuba:</label>
+                            <select id="gv-mrm-cuba" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px;">
+                                ${montarOpts(cat.cubas, info.tipo_cuba)}
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Eixo X (m):</label>
+                            <input id="gv-mrm-cubax" type="number" step="0.02" value="${Number(info.pos_cuba_x || 0.70).toFixed(2)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                        </div>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1.5fr 0.7fr; gap:6px;">
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Cooktop:</label>
+                            <select id="gv-mrm-cook" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px;">
+                                ${montarOpts(cat.cooktops, info.tipo_cooktop)}
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Eixo X (m):</label>
+                            <input id="gv-mrm-cookx" type="number" step="0.02" value="${Number(info.pos_cooktop_x || 1.50).toFixed(2)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                        </div>
+                    </div>
+                </div>
+            ` : `
+                <input id="gv-mrm-saia" type="hidden" value="${Number(info.alt_saia || 0).toFixed(2)}" />
+                <input id="gv-mrm-front" type="hidden" value="0" />
+                <input id="gv-mrm-ailh" type="hidden" value="0" />
+                <input id="gv-mrm-cubax" type="hidden" value="0" />
+                <input id="gv-mrm-cookx" type="hidden" value="0" />
+            `;
+
+            modal.innerHTML = `
+                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:10px;">
+                    <span style="font-size:16px; font-weight:bold; color:#e2e8f0;">🪨 Editar ${escHtml(info.id)} — ${escHtml(info.nome)}</span>
+                    <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1.2fr; gap:8px; margin-bottom:8px;">
+                    <div>
+                        <label style="display:block; font-size:11.5px; color:#cbd5e1; margin-bottom:3px;">Nome da Peça:</label>
+                        <input id="gv-mrm-nome" type="text" value="${escHtml(info.nome)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:6px 8px;" />
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11.5px; color:#cbd5e1; margin-bottom:3px;">Pedra / Material:</label>
+                        <select id="gv-mrm-pedra" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
+                            ${montarOpts(cat.pedras, info.pedra)}
+                        </select>
+                    </div>
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Superfície:</label>
+                        <select id="gv-mrm-sup" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:5px;">
+                            ${montarOpts(cat.superficies, info.acabamento_sup)}
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Acabamento Borda:</label>
+                        <select id="gv-mrm-borda" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:5px;">
+                            ${montarOpts(cat.bordas, info.borda)}
+                        </select>
+                    </div>
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr 0.8fr 0.9fr; gap:6px; margin-bottom:10px;">
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Comp (m):</label>
+                        <input id="gv-mrm-comp" type="number" step="0.02" value="${Number(info.comprimento).toFixed(2)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:5px; padding:6px; text-align:center; font-weight:bold;" />
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Prof (m):</label>
+                        <input id="gv-mrm-prof" type="number" step="0.01" value="${Number(info.profundidade).toFixed(2)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:6px; text-align:center;" />
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Esp(mm):</label>
+                        <input id="gv-mrm-esp" type="number" step="5" value="${Number(info.espessura_mm || 20)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:6px; text-align:center;" />
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Topo Z:</label>
+                        <input id="gv-mrm-z" type="number" step="0.02" value="${Number(info.z_topo).toFixed(2)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:5px; padding:6px; text-align:center; font-weight:bold;" />
+                    </div>
+                </div>
+
+                ${blocoBanc}
+
+                <div style="display:grid; grid-template-columns:1fr 1fr 1.2fr; gap:6px; margin-bottom:8px;">
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Posição X (m):</label>
+                        <input id="gv-mrm-cx" type="number" step="0.05" value="${Number(info.cx).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Posição Y (m):</label>
+                        <input id="gv-mrm-cy" type="number" step="0.05" value="${Number(info.cy).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Rotação (°):</label>
+                        <div style="display:flex; gap:4px;">
+                            <input id="gv-mrm-rot" type="number" step="90" value="${Number(info.rotacao_graus).toFixed(0)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                            <button onclick="window.__gvRotInput('gv-mrm-rot', 90)" style="background:#334155; color:#fff; border:none; border-radius:5px; padding:0 8px; cursor:pointer; font-weight:bold;">+90°</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div style="background:#1e293b; padding:8px 10px; border-radius:8px; margin-bottom:8px;">
+                    <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Ambiente Associado:</label>
+                    <select id="gv-mrm-amb-sel" onchange="window.__gvSyncSelToInput('gv-mrm-amb-sel','gv-mrm-amb-rename')" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:5px; margin-bottom:5px;">
+                        ${optsAmb}
+                    </select>
+                    <input id="gv-mrm-amb-rename" type="text" value="${escHtml(info.ambiente)}" placeholder="Renomear ambiente (opcional)..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:5px 8px; font-size:12px;" />
+                </div>
+
+                <input id="gv-mrm-obs" type="text" value="${escHtml(info.obs_manual || '')}" placeholder="Obs. para marmorista (furo torneira, reforço...)" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px 8px; font-size:12px; margin-bottom:10px;" />
+
+                <div style="margin-bottom:12px; font-size:12px; color:#cbd5e1;">
+                    <label style="cursor:pointer;"><input id="gv-mrm-ativo" type="checkbox" ${info.ativo ? 'checked' : ''} /> Peça ativa no 3D, vistas e quadro de marmoraria</label>
+                </div>
+
+                <div style="display:flex; gap:8px;">
+                    <button onclick="window.__gvSalvarMrm('${escHtml(info.id)}')" style="flex:2; background:#475569; color:#fff; border:1px solid #94a3b8; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar Peça e Atualizar 3D</button>
+                    <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#334155; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
+                </div>
+            `;
+            modal.style.display = 'block';
+        }
+
+        // ---- Modal 7: Pontos de Iluminação & Fitas LED (ILU:) ----
+        function abrirModalIlu(iid) {
+            const info = parentWin.__gvMetaIlu && parentWin.__gvMetaIlu[iid];
+            if (!info) return;
+            const modal = garantirModal();
+            const cat = parentWin.__gvCatIlu || {};
+            const optsAmb = '<option value="">(Sem ambiente)</option>' + montarOpts(parentWin.__gvListaAmbs || [], info.ambiente);
+            const optsQuad = montarOpts(cat.quadros || ['QDG'], info.quadro_id || 'QDG');
+
+            modal.innerHTML = `
+                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:10px;">
+                    <span style="font-size:16px; font-weight:bold; color:#facc15;">💡 Editar ${escHtml(info.id)} — Iluminação</span>
+                    <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
+                </div>
+
+                <div style="margin-bottom:10px;">
+                    <label style="display:block; font-size:11.5px; color:#cbd5e1; margin-bottom:3px;">Modelo de Luminária / Fita LED (auto-preenche potência/fluxo):</label>
+                    <select id="gv-ilu-modelo" onchange="window.__gvSyncIluModelo()" style="width:100%; background:#1e293b; color:#fff; border:1px solid #facc15; border-radius:6px; padding:6px;">
+                        ${montarOpts(cat.modelos, info.modelo)}
+                    </select>
+                </div>
+
+                <div style="background:#1e293b; padding:9px 11px; border-radius:8px; margin-bottom:10px; border:1px solid #334155;">
+                    <div style="display:grid; grid-template-columns:1fr 0.9fr; gap:8px; margin-bottom:8px;">
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Quadro de Luz:</label>
+                            <select id="gv-ilu-quadro" style="width:100%; background:#0f172a; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:6px;">
+                                ${optsQuad}
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Circuito (ex: IL01):</label>
+                            <input id="gv-ilu-circ" type="text" value="${escHtml(info.circuito || 'IL01')}" style="width:100%; box-sizing:border-box; background:#020617; color:#fde047; border:1px solid #38bdf8; border-radius:6px; padding:6px; font-weight:bold; text-align:center;" />
+                        </div>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; margin-bottom:8px;">
+                        <div>
+                            <label style="display:block; font-size:11px; color:#4ade80; margin-bottom:2px;">Pot. (W ou W/m):</label>
+                            <input id="gv-ilu-pot" type="number" step="0.5" value="${Number(info.potencia_w).toFixed(1)}" style="width:100%; box-sizing:border-box; background:#020617; color:#4ade80; border:1px solid #22c55e; border-radius:5px; padding:5px; text-align:center; font-weight:bold;" />
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Fluxo (lm):</label>
+                            <input id="gv-ilu-fluxo" type="number" step="50" value="${Number(info.fluxo_lm).toFixed(0)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                        </div>
+                        <div id="gv-ilu-wrap-qtd" style="display:${info.linear ? 'none' : 'block'};">
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Qtd. Ponto:</label>
+                            <input id="gv-ilu-qtd" type="number" min="1" max="20" step="1" value="${Number(info.qtd_no_ponto || 1)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                        </div>
+                        <div id="gv-ilu-wrap-lin" style="display:${info.linear ? 'block' : 'none'};">
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Compr. (m):</label>
+                            <input id="gv-ilu-comp" type="number" min="0.2" max="30" step="0.1" value="${Number(info.comprimento_m || 1.50).toFixed(2)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                        </div>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1.35fr 0.65fr; gap:6px;">
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Temperatura de Cor:</label>
+                            <select id="gv-ilu-cor" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px;">
+                                ${montarOpts(cat.temp_cores, info.temp_cor)}
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Tensão:</label>
+                            <select id="gv-ilu-tensao" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px;">
+                                ${montarOpts(['Bivolt', '127V', '220V', '12V', '24V'], info.tensao)}
+                            </select>
+                        </div>
+                    </div>
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr 1.1fr; gap:6px; margin-bottom:8px;">
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Posição X (m):</label>
+                        <input id="gv-ilu-cx" type="number" step="0.05" value="${Number(info.cx).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Posição Y (m):</label>
+                        <input id="gv-ilu-cy" type="number" step="0.05" value="${Number(info.cy).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Rotação (°):</label>
+                        <div style="display:flex; gap:4px;">
+                            <input id="gv-ilu-rot" type="number" step="90" value="${Number(info.rotacao_graus).toFixed(0)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                            <button onclick="window.__gvRotInput('gv-ilu-rot', 90)" style="background:#334155; color:#fff; border:none; border-radius:5px; padding:0 8px; cursor:pointer; font-weight:bold;">+90°</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div style="margin-bottom:10px;">
+                    <label style="display:block; font-size:11.5px; font-weight:bold; color:#e2e8f0; margin-bottom:4px;">Altura Z da Luminária (m):</label>
+                    <div style="display:flex; gap:6px; margin-bottom:6px;">
+                        <button onclick="window.__gvStepInput('gv-ilu-z', -0.05, 0.20)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:6px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
+                        <input id="gv-ilu-z" type="number" step="0.05" value="${Number(info.altura_z).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #facc15; border-radius:6px; padding:6px; font-size:14px; font-weight:bold; text-align:center;" />
+                        <button onclick="window.__gvStepInput('gv-ilu-z', 0.05, 0.20)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:6px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                    </div>
+                    <div style="display:flex; gap:6px;">
+                        <button onclick="window.__gvSetVal('gv-ilu-z', 2.40)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">2.40m</button>
+                        <button onclick="window.__gvSetVal('gv-ilu-z', 2.60)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">2.60m</button>
+                        <button onclick="window.__gvSetVal('gv-ilu-z', 2.70)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Forro 2.70m</button>
+                        <button onclick="window.__gvSetVal('gv-ilu-z', 2.90)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Laje 2.90m</button>
+                    </div>
+                </div>
+
+                <div style="background:#1e293b; padding:8px 10px; border-radius:8px; margin-bottom:10px;">
+                    <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Ambiente Associado:</label>
+                    <select id="gv-ilu-amb-sel" onchange="window.__gvSyncSelToInput('gv-ilu-amb-sel','gv-ilu-amb-rename')" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:5px; margin-bottom:5px;">
+                        ${optsAmb}
+                    </select>
+                    <input id="gv-ilu-amb-rename" type="text" value="${escHtml(info.ambiente)}" placeholder="Renomear ambiente (opcional)..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:5px 8px; font-size:12px;" />
+                </div>
+
+                <div style="margin-bottom:12px; font-size:12px; color:#cbd5e1;">
+                    <label style="cursor:pointer;"><input id="gv-ilu-ativo" type="checkbox" ${info.ativo ? 'checked' : ''} /> Ponto de iluminação ativo no 3D, Lux e circuitos NBR 5410</label>
+                </div>
+
+                <div style="display:flex; gap:8px;">
+                    <button onclick="window.__gvSalvarIlu('${escHtml(info.id)}')" style="flex:2; background:#ca8a04; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar Iluminação e Atualizar 3D</button>
+                    <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
+                </div>
+            `;
+            modal.style.display = 'block';
+        }
+
+        // ---- Modal 8: Ar-Condicionado / HVAC (HVC:) ----
+        function abrirModalHvc(hid) {
+            const info = parentWin.__gvMetaHvc && parentWin.__gvMetaHvc[hid];
+            if (!info) return;
+            const modal = garantirModal();
+            const cat = parentWin.__gvCatHvc || {};
+            const optsAmb = '<option value="">(Externo / Sem ambiente)</option>' + montarOpts(parentWin.__gvListaAmbs || [], info.ambiente);
+            const optsQuad = montarOpts(cat.quadros || ['QDG'], info.quadro_id || 'QDG');
+            const tensStr = String(info.tensao_v || 220);
+
+            modal.innerHTML = `
+                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:10px;">
+                    <span style="font-size:16px; font-weight:bold; color:#22d3ee;">❄️ Editar ${escHtml(info.id)} — Ar-Condicionado</span>
+                    <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
+                </div>
+
+                <div style="display:grid; grid-template-columns:1.55fr 0.75fr; gap:8px; margin-bottom:10px;">
+                    <div>
+                        <label style="display:block; font-size:11.5px; color:#cbd5e1; margin-bottom:3px;">Modelo (auto-preenche BTU/Potência):</label>
+                        <select id="gv-hvc-modelo" onchange="window.__gvSyncHvcModelo()" style="width:100%; background:#1e293b; color:#fff; border:1px solid #22d3ee; border-radius:6px; padding:6px;">
+                            ${montarOpts(cat.modelos, info.modelo)}
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11.5px; color:#cbd5e1; margin-bottom:3px;">Unidade:</label>
+                        <select id="gv-hvc-tipo" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
+                            <option value="evaporadora"${info.tipo !== 'condensadora' ? ' selected' : ''}>Evaporadora</option>
+                            <option value="condensadora"${info.tipo === 'condensadora' ? ' selected' : ''}>Condensadora</option>
+                        </select>
+                    </div>
+                </div>
+
+                <div style="background:#1e293b; padding:9px 11px; border-radius:8px; margin-bottom:10px; border:1px solid #334155;">
+                    <div style="font-size:11px; color:#fde047; font-weight:bold; margin-bottom:6px;">⚡ Circuito Dedicado (NBR 5410) & Capacidade:</div>
+                    <div style="display:grid; grid-template-columns:1fr 0.9fr; gap:8px; margin-bottom:8px;">
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Quadro de Luz:</label>
+                            <select id="gv-hvc-quadro" style="width:100%; background:#0f172a; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:6px;">
+                                ${optsQuad}
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Circuito (ex: AC01):</label>
+                            <input id="gv-hvc-circ" type="text" value="${escHtml(info.circuito || 'AC01')}" style="width:100%; box-sizing:border-box; background:#020617; color:#fde047; border:1px solid #38bdf8; border-radius:6px; padding:6px; font-weight:bold; text-align:center;" />
+                        </div>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr 0.8fr 0.8fr; gap:6px;">
+                        <div>
+                            <label style="display:block; font-size:11px; color:#22d3ee; margin-bottom:2px;">BTU/h:</label>
+                            <input id="gv-hvc-btu" type="number" step="1000" value="${Number(info.btu || 12000)}" style="width:100%; box-sizing:border-box; background:#020617; color:#22d3ee; border:1px solid #06b6d4; border-radius:5px; padding:5px; text-align:center; font-weight:bold;" />
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#4ade80; margin-bottom:2px;">Pot. (W):</label>
+                            <input id="gv-hvc-pot" type="number" step="50" value="${Number(info.potencia_w || 1080)}" style="width:100%; box-sizing:border-box; background:#020617; color:#4ade80; border:1px solid #22c55e; border-radius:5px; padding:5px; text-align:center; font-weight:bold;" />
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Tensão:</label>
+                            <select id="gv-hvc-tensao" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px;">
+                                <option value="220"${tensStr === '220' ? ' selected' : ''}>220V</option>
+                                <option value="127"${tensStr === '127' ? ' selected' : ''}>127V</option>
+                                <option value="380"${tensStr === '380' ? ' selected' : ''}>380V</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Disj.(A):</label>
+                            <input id="gv-hvc-disj" type="number" step="2" value="${Number(info.disjuntor_a || 16)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                        </div>
+                    </div>
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr 1.1fr; gap:6px; margin-bottom:8px;">
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Posição X (m):</label>
+                        <input id="gv-hvc-cx" type="number" step="0.05" value="${Number(info.cx).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Posição Y (m):</label>
+                        <input id="gv-hvc-cy" type="number" step="0.05" value="${Number(info.cy).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Rotação (°):</label>
+                        <div style="display:flex; gap:4px;">
+                            <input id="gv-hvc-rot" type="number" step="90" value="${Number(info.rotacao_graus).toFixed(0)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                            <button onclick="window.__gvRotInput('gv-hvc-rot', 90)" style="background:#334155; color:#fff; border:none; border-radius:5px; padding:0 8px; cursor:pointer; font-weight:bold;">+90°</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div style="margin-bottom:10px;">
+                    <label style="display:block; font-size:11.5px; font-weight:bold; color:#e2e8f0; margin-bottom:4px;">Altura de Instalação Z (m):</label>
+                    <div style="display:flex; gap:6px; margin-bottom:6px;">
+                        <button onclick="window.__gvStepInput('gv-hvc-z', -0.05, 0.05)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:6px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
+                        <input id="gv-hvc-z" type="number" step="0.05" value="${Number(info.z_inst).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #22d3ee; border-radius:6px; padding:6px; font-size:14px; font-weight:bold; text-align:center;" />
+                        <button onclick="window.__gvStepInput('gv-hvc-z', 0.05, 0.05)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:6px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                    </div>
+                    <div style="display:flex; gap:6px;">
+                        <button onclick="window.__gvSetVal('gv-hvc-z', 0.50)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Cond. 0.50m</button>
+                        <button onclick="window.__gvSetVal('gv-hvc-z', 2.20)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Hi-Wall 2.20m</button>
+                        <button onclick="window.__gvSetVal('gv-hvc-z', 2.35)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Hi-Wall 2.35m</button>
+                        <button onclick="window.__gvSetVal('gv-hvc-z', 2.65)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Cassete 2.65m</button>
+                    </div>
+                </div>
+
+                <div style="background:#1e293b; padding:8px 10px; border-radius:8px; margin-bottom:8px;">
+                    <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Ambiente Associado:</label>
+                    <select id="gv-hvc-amb-sel" onchange="window.__gvSyncSelToInput('gv-hvc-amb-sel','gv-hvc-amb-rename')" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:5px; margin-bottom:5px;">
+                        ${optsAmb}
+                    </select>
+                    <input id="gv-hvc-amb-rename" type="text" value="${escHtml(info.ambiente)}" placeholder="Renomear ambiente (opcional)..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:5px 8px; font-size:12px;" />
+                </div>
+
+                <input id="gv-hvc-obs" type="text" value="${escHtml(info.obs || '')}" placeholder="Observações (ponto dreno, caixa passagem...)" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px 8px; font-size:12px; margin-bottom:8px;" />
+
+                <div style="margin-bottom:12px; display:flex; flex-direction:column; gap:5px; font-size:12px; color:#cbd5e1;">
+                    <label style="cursor:pointer;"><input id="gv-hvc-dreno" type="checkbox" ${info.dreno_embutido ? 'checked' : ''} /> Ponto de dreno embutido na parede</label>
+                    <label style="cursor:pointer;"><input id="gv-hvc-ativo" type="checkbox" ${info.ativo ? 'checked' : ''} /> Equipamento ativo no 3D, BTU e circuitos NBR 5410</label>
+                </div>
+
+                <div style="display:flex; gap:8px;">
+                    <button onclick="window.__gvSalvarHvc('${escHtml(info.id)}')" style="flex:2; background:#0891b2; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar Ar-Condicionado e Atualizar 3D</button>
+                    <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
+                </div>
+            `;
+            modal.style.display = 'block';
+        }
+
         // ---- Roteamento centralizado de cliques ----
         parentWin.__gvAbrirPorCodigo = function(cod) {
             if (!cod) return;
             try {
                 const s = String(cod);
                 if (s.startsWith('QDR:')) abrirModalQdr(s.slice(4));
+                else if (s.startsWith('MRM:')) abrirModalMrm(s.slice(4));
+                else if (s.startsWith('ILU:')) abrirModalIlu(s.slice(4));
+                else if (s.startsWith('HVC:')) abrirModalHvc(s.slice(4));
                 else if (s.startsWith('ESQ:')) abrirModalEsq(s.slice(4));
                 else if (s.startsWith('AMB:')) abrirModalAmb(s.slice(4));
                 else if (s.startsWith('ELE:')) abrirModalEle(s.slice(4));
@@ -1180,10 +1898,10 @@ _TEMPLATE_HTML_MODAL_3D = """
                 });
             }
 
-            setStatus('🟢 Edição 3D e trava de câmera ativas — clique em qualquer Quadro (QDG/QDS/Entrada), Porta, Janela, Caixa Elétrica, Móvel ou Ambiente.', '#4ade80');
+            setStatus('🟢 Edição 3D e trava de câmera ativas — clique em qualquer Quadro, Porta, Janela, Caixa Elétrica, Móvel, Marmoraria, Iluminação, Ar-Condicionado ou Ambiente.', '#4ade80');
 
-            if (plot3d.__gvClickBoundV7) return;
-            plot3d.__gvClickBoundV7 = true;
+            if (plot3d.__gvClickBoundV8) return;
+            plot3d.__gvClickBoundV8 = true;
 
             let ultimoHoverCod = null;
             let clearTimer = null;
@@ -1339,8 +2057,8 @@ def renderizar_ponte_edicao_3d(
     )
     st.text_input("BRIDGE_3D_EDIT_INPUT", key="bridge_3d_edit_input", label_visibility="collapsed")
 
-    meta_esq, meta_amb, meta_ele, meta_mov, meta_qdr, lista_ambs = _montar_metadados(dados)
-    cat_esq, cat_ele, cat_mov, cat_qdr = _montar_catalogos(dados, opcoes_ele_4x2, opcoes_ele_4x4)
+    meta_esq, meta_amb, meta_ele, meta_mov, meta_qdr, meta_mrm, meta_ilu, meta_hvc, lista_ambs = _montar_metadados(dados)
+    cat_esq, cat_ele, cat_mov, cat_qdr, cat_mrm, cat_ilu, cat_hvc = _montar_catalogos(dados, opcoes_ele_4x2, opcoes_ele_4x4)
 
     st.session_state["_gv3d_render_seq"] = st.session_state.get("_gv3d_render_seq", 0) + 1
     render_seq = st.session_state["_gv3d_render_seq"]
@@ -1357,6 +2075,12 @@ def renderizar_ponte_edicao_3d(
         .replace("__JSON_CAT_MOV__", _safe_json(cat_mov))
         .replace("__JSON_QDR__", _safe_json(meta_qdr))
         .replace("__JSON_CAT_QDR__", _safe_json(cat_qdr))
+        .replace("__JSON_MRM__", _safe_json(meta_mrm))
+        .replace("__JSON_CAT_MRM__", _safe_json(cat_mrm))
+        .replace("__JSON_ILU__", _safe_json(meta_ilu))
+        .replace("__JSON_CAT_ILU__", _safe_json(cat_ilu))
+        .replace("__JSON_HVC__", _safe_json(meta_hvc))
+        .replace("__JSON_CAT_HVC__", _safe_json(cat_hvc))
         .replace("__JSON_LISTA_AMBS__", _safe_json(lista_ambs))
     )
     components.html(html_final, height=34)

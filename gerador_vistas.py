@@ -22,7 +22,10 @@ import motor_vistas_cortes as mvc
 
 from core import projeto_schema as pschema
 from motores import motor_eletrica_nbr5410 as mel
+from motores import motor_gesso_iluminacao as mgl
+from motores import motor_infra_hvac as mhvac
 from motores import motor_lajes as mlaj
+from motores import motor_marmoraria as mmarm
 from motores import motor_planta_infra_2d as mpi2d
 from abas import aba_3d as ui_3d
 from abas import aba_eletrica_nbr5410 as ui_ele_nbr
@@ -761,6 +764,126 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         st.session_state.versao_editor_amb += 1
         _limpar_cache_lotes()
         st.toast(f"⚡ {qid} ({q_alvo['nome']}) atualizado no 3D e na análise NBR 5410!", icon="⚡")
+        return True
+
+    if acao == "EDIT_MRM":
+        pid = str(cmd.get("id", ""))
+        p_alvo = next((p for p in dados_atual.get("marmoraria", []) if p["id"] == pid), None)
+        if not p_alvo:
+            return False
+
+        amb_sel = str(cmd.get("ambiente_sel", "")).strip()
+        novo_nome_amb = str(cmd.get("novo_nome_amb", "")).strip()
+        amb_final = amb_sel
+        if amb_sel and novo_nome_amb and novo_nome_amb != amb_sel:
+            amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
+
+        p_alvo["nome"] = str(cmd.get("nome", p_alvo.get("nome", pid))).strip() or pid
+        p_alvo["pedra"] = str(cmd.get("pedra", p_alvo.get("pedra", "Granito Preto São Gabriel")))
+        p_alvo["acabamento_sup"] = str(cmd.get("acabamento_sup", p_alvo.get("acabamento_sup", "Polido")))
+        p_alvo["borda"] = str(cmd.get("borda", p_alvo.get("borda", "Meia-Esquadria 45°")))
+        p_alvo["comprimento"] = float(cmd.get("comprimento", p_alvo.get("comprimento", 1.50)))
+        p_alvo["profundidade"] = float(cmd.get("profundidade", p_alvo.get("profundidade", 0.60)))
+        p_alvo["espessura"] = round(max(15, min(100, int(cmd.get("espessura_mm", 20)))) / 1000.0, 4)
+        p_alvo["z_topo"] = float(cmd.get("z_topo", p_alvo.get("z_topo", 0.90)))
+        p_alvo["alt_saia"] = float(cmd.get("alt_saia", p_alvo.get("alt_saia", 0.0)))
+        p_alvo["alt_frontao"] = float(cmd.get("alt_frontao", p_alvo.get("alt_frontao", 0.0)))
+        p_alvo["frontao_esq"] = bool(cmd.get("frontao_esq", p_alvo.get("frontao_esq", False)))
+        p_alvo["frontao_dir"] = bool(cmd.get("frontao_dir", p_alvo.get("frontao_dir", False)))
+        p_alvo["ilharga"] = str(cmd.get("ilharga", p_alvo.get("ilharga", "Sem Ilharga")))
+        p_alvo["alt_ilharga"] = float(cmd.get("alt_ilharga", p_alvo.get("alt_ilharga", 0.90)))
+        p_alvo["tipo_cuba"] = str(cmd.get("tipo_cuba", p_alvo.get("tipo_cuba", "Sem Cuba")))
+        p_alvo["pos_cuba_x"] = float(cmd.get("pos_cuba_x", p_alvo.get("pos_cuba_x", 0.70)))
+        p_alvo["tipo_cooktop"] = str(cmd.get("tipo_cooktop", p_alvo.get("tipo_cooktop", "Sem Cooktop")))
+        p_alvo["pos_cooktop_x"] = float(cmd.get("pos_cooktop_x", p_alvo.get("pos_cooktop_x", 1.50)))
+        p_alvo["ambiente"] = amb_final
+        p_alvo["cx"] = float(cmd.get("cx", p_alvo.get("cx", 2.0)))
+        p_alvo["cy"] = float(cmd.get("cy", p_alvo.get("cy", 2.0)))
+        p_alvo["rotacao_graus"] = float(cmd.get("rotacao_graus", p_alvo.get("rotacao_graus", 0.0)))
+        p_alvo["obs_manual"] = str(cmd.get("obs_manual", p_alvo.get("obs_manual", ""))).strip()
+        p_alvo["ativo"] = bool(cmd.get("ativo", True))
+        mmarm.normalizar_peca_marmoraria(p_alvo)
+
+        st.session_state.versao_editor_marm += 1
+        st.session_state.versao_editor_amb += 1
+        _limpar_cache_lotes()
+        st.toast(f"🪨 {pid} ({p_alvo['nome']} • {p_alvo['pedra']}) atualizada no 3D!", icon="🪨")
+        return True
+
+    if acao == "EDIT_ILU":
+        iid = str(cmd.get("id", ""))
+        il_alvo = next((il for il in dados_atual.get("iluminacao", []) if il["id"] == iid), None)
+        if not il_alvo:
+            return False
+
+        amb_sel = str(cmd.get("ambiente_sel", "")).strip()
+        novo_nome_amb = str(cmd.get("novo_nome_amb", "")).strip()
+        amb_final = amb_sel
+        if amb_sel and novo_nome_amb and novo_nome_amb != amb_sel:
+            amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
+
+        il_alvo["modelo"] = str(cmd.get("modelo", il_alvo.get("modelo", "Spot Embutido DICROICA 7W")))
+        il_alvo["quadro_id"] = str(cmd.get("quadro_id", il_alvo.get("quadro_id", "QDG"))).strip() or "QDG"
+        il_alvo["circuito"] = str(cmd.get("circuito", il_alvo.get("circuito", "IL01"))).strip().upper() or "IL01"
+        il_alvo["potencia_w"] = float(cmd.get("potencia_w", il_alvo.get("potencia_w", 7.0)))
+        il_alvo["fluxo_lm"] = float(cmd.get("fluxo_lm", il_alvo.get("fluxo_lm", 560.0)))
+        il_alvo["temp_cor"] = str(cmd.get("temp_cor", il_alvo.get("temp_cor", "3000K (Branco Quente)")))
+        il_alvo["tensao"] = str(cmd.get("tensao", il_alvo.get("tensao", "Bivolt")))
+        il_alvo["linear"] = bool(cmd.get("linear", il_alvo.get("linear", False)))
+        il_alvo["comprimento_m"] = float(cmd.get("comprimento_m", il_alvo.get("comprimento_m", 1.50)))
+        il_alvo["qtd_no_ponto"] = int(cmd.get("qtd_no_ponto", il_alvo.get("qtd_no_ponto", 1)))
+        il_alvo["ambiente"] = amb_final
+        il_alvo["cx"] = float(cmd.get("cx", il_alvo.get("cx", 2.0)))
+        il_alvo["cy"] = float(cmd.get("cy", il_alvo.get("cy", 2.0)))
+        il_alvo["altura_z"] = float(cmd.get("altura_z", il_alvo.get("altura_z", 2.70)))
+        il_alvo["rotacao_graus"] = float(cmd.get("rotacao_graus", il_alvo.get("rotacao_graus", 0.0)))
+        il_alvo["ativo"] = bool(cmd.get("ativo", True))
+        mgl.normalizar_ponto_iluminacao(il_alvo)
+        mel.normalizar_pontos_eletricos_projeto(dados_atual, st.session_state.cfg_global)
+
+        st.session_state.versao_editor_ilum += 1
+        st.session_state.versao_editor_amb += 1
+        _limpar_cache_lotes()
+        st.toast(f"💡 {iid} ({il_alvo['quadro_id']}/{il_alvo['circuito']} • {il_alvo['potencia_w']:.1f}W) atualizado!", icon="💡")
+        return True
+
+    if acao == "EDIT_HVC":
+        hid = str(cmd.get("id", ""))
+        hv_alvo = next((eq for eq in dados_atual.get("hvac", []) if eq["id"] == hid), None)
+        if not hv_alvo:
+            return False
+
+        amb_sel = str(cmd.get("ambiente_sel", "")).strip()
+        novo_nome_amb = str(cmd.get("novo_nome_amb", "")).strip()
+        amb_final = amb_sel
+        if amb_sel and novo_nome_amb and novo_nome_amb != amb_sel:
+            amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
+
+        tens_v = int(cmd.get("tensao_v", hv_alvo.get("tensao_v", 220)))
+        hv_alvo["modelo"] = str(cmd.get("modelo", hv_alvo.get("modelo", "Split Hi-Wall 12.000 BTU/h Inverter")))
+        hv_alvo["tipo"] = "condensadora" if cmd.get("tipo") == "condensadora" else "evaporadora"
+        hv_alvo["quadro_id"] = str(cmd.get("quadro_id", hv_alvo.get("quadro_id", "QDG"))).strip() or "QDG"
+        hv_alvo["circuito"] = str(cmd.get("circuito", hv_alvo.get("circuito", f"AC_{hid}"))).strip().upper() or f"AC_{hid}"
+        hv_alvo["btu"] = int(cmd.get("btu", hv_alvo.get("btu", 12000)))
+        hv_alvo["potencia_w"] = int(cmd.get("potencia_w", hv_alvo.get("potencia_w", 1080)))
+        hv_alvo["tensao_v"] = tens_v
+        hv_alvo["tensao"] = f"{tens_v}V"
+        hv_alvo["disjuntor_a"] = int(cmd.get("disjuntor_a", hv_alvo.get("disjuntor_a", 16)))
+        hv_alvo["ambiente"] = amb_final
+        hv_alvo["cx"] = float(cmd.get("cx", hv_alvo.get("cx", 2.0)))
+        hv_alvo["cy"] = float(cmd.get("cy", hv_alvo.get("cy", 2.0)))
+        hv_alvo["z_inst"] = float(cmd.get("z_inst", hv_alvo.get("z_inst", 2.30)))
+        hv_alvo["rotacao_graus"] = float(cmd.get("rotacao_graus", hv_alvo.get("rotacao_graus", 0.0)))
+        hv_alvo["dreno_embutido"] = bool(cmd.get("dreno_embutido", hv_alvo.get("dreno_embutido", True)))
+        hv_alvo["obs"] = str(cmd.get("obs", hv_alvo.get("obs", ""))).strip()
+        hv_alvo["ativo"] = bool(cmd.get("ativo", True))
+        mhvac.normalizar_equipamento_hvac(hv_alvo)
+        mel.normalizar_pontos_eletricos_projeto(dados_atual, st.session_state.cfg_global)
+
+        st.session_state.versao_editor_hvac += 1
+        st.session_state.versao_editor_amb += 1
+        _limpar_cache_lotes()
+        st.toast(f"❄️ {hid} ({hv_alvo['btu']} BTU/h • {hv_alvo['quadro_id']}/{hv_alvo['circuito']}) atualizado!", icon="❄️")
         return True
 
     return False
