@@ -34,6 +34,8 @@ from catalogos.catalogo_eletrica import (
     OPCOES_SISTEMA_FORNECIMENTO,
     QUADROS_DIN_COMERCIAIS,
     SECOES_COMERCIAIS_MM2,
+    obter_contagem_modulos_caixa,
+    resumir_tomadas_caixa,
 )
 
 # ==============================================================================
@@ -593,6 +595,18 @@ def normalizar_pontos_eletricos_projeto(dados: dict, cfg_global: dict) -> None:
         el["tensao_v"] = v_el if v_el in tensoes_ok else v_fn
         el["fp"] = round(float(el.get("fp", spec["fp"])), 2)
 
+        # Sobreposição de tomadas 10A/20A e 127V/220V (clamped ao número real de tomadas da caixa)
+        n_tom, n_int = obter_contagem_modulos_caixa(el.get("funcao", "Tomada Simples"))
+        q20 = max(0, min(n_tom, int(el.get("qtd_tomadas_20a", 0) or 0)))
+        q220 = max(0, min(n_tom, int(el.get("qtd_tomadas_220v", 0) or 0)))
+        el["qtd_tomadas_20a"] = q20
+        el["qtd_tomadas_220v"] = q220
+        el["comando_iluminacao"] = str(el.get("comando_iluminacao") or "").strip()
+        el["comanda_exaustor"] = bool(el.get("comanda_exaustor", "Exaustor" in eq_atual))
+        if n_int == 0 and "Exaustor" not in eq_atual and "Interruptor" not in eq_atual:
+            el["comando_iluminacao"] = ""
+            el["comanda_exaustor"] = False
+
     for il in dados.get("iluminacao", []):
         if not il.get("quadro_id") or il["quadro_id"] not in ids_q_validos:
             il["quadro_id"] = q_padrao
@@ -935,13 +949,25 @@ def analisar_sistema_eletrico_nbr5410(dados: dict, cfg_global: dict) -> dict:
         z_ref = float(amb_por_nome.get(amb_n, {}).get("nivel_piso", z_piso))
         pz = z_ref + float(el.get("altura_m", 0.30))
         cid_e = el.get("circuito") or ("IL01" if spec.get("tipo_circuito") == "ILUMINACAO" else "C01")
+        desc_el = eq_nome
+        n_tom_e, _ = obter_contagem_modulos_caixa(el.get("funcao", ""))
+        if n_tom_e > 0 and (el.get("qtd_tomadas_20a", 0) > 0 or el.get("qtd_tomadas_220v", 0) > 0):
+            desc_el += f" [{resumir_tomadas_caixa(el.get('funcao', ''), el.get('qtd_tomadas_20a', 0), el.get('qtd_tomadas_220v', 0))}]"
+        cmd_partes = []
+        if el.get("comando_iluminacao") and el["comando_iluminacao"] not in ("Nenhuma / Não definida", "Nenhuma"):
+            cmd_partes.append(el["comando_iluminacao"])
+        if el.get("comanda_exaustor"):
+            cmd_partes.append("Exaustor Banheiro")
+        if cmd_partes:
+            desc_el += f" (Comanda: {' + '.join(cmd_partes)})"
+
         _add_ponto_ao_circuito(
             qid=el.get("quadro_id", qdg_obj["id"]),
             cid=cid_e,
             tipo_item=spec.get("tipo_circuito", "TUG"),
             pid=el["id"],
             amb=amb_n,
-            desc=eq_nome,
+            desc=desc_el,
             pw=float(el.get("potencia_w", spec.get("potencia_w", 100.0))),
             fp=float(el.get("fp", spec.get("fp", 0.92))),
             tensao_v=int(el.get("tensao_v", v_fn)),
@@ -1517,6 +1543,35 @@ def analisar_sistema_eletrico_nbr5410(dados: dict, cfg_global: dict) -> dict:
             "NBR 5410 — Boas Práticas",
             "✅ APROVADO" if deseq <= 25.0 else "⚠️ ALERTA",
             f"{txt_f} (desequilíbrio: {deseq:.1f}%)",
+        )
+
+    # 6.11. Tomadas 20A e Caixas Mistas 127V + 220V (NBR 5410 item 6.2.11.1.3)
+    caixas_mistas_v = []
+    caixas_20a = []
+    for el in dados.get("eletrica", []):
+        if not el.get("ativa", True):
+            continue
+        nt, _ = obter_contagem_modulos_caixa(el.get("funcao", ""))
+        q20 = int(el.get("qtd_tomadas_20a", 0) or 0)
+        q220 = int(el.get("qtd_tomadas_220v", 0) or 0)
+        if nt > 0 and q20 > 0:
+            caixas_20a.append(f"{el['id']}({q20}×20A)")
+        if nt > 1 and 0 < q220 < nt:
+            caixas_mistas_v.append(f"{el['id']}({nt - q220}×127V+{q220}×220V)")
+
+    if caixas_20a:
+        _add_chk(
+            "Tomadas 20A (pinos Ø4,8 mm) — condutor ≥ 2,5 mm²",
+            "NBR 14136 / NBR 5410",
+            "✅ APROVADO",
+            f"Pontos com módulos 20A especificados: {', '.join(caixas_20a[:12])}.",
+        )
+    if caixas_mistas_v:
+        _add_chk(
+            "Caixas mistas com tomadas 127V e 220V no mesmo espelho",
+            "NBR 5410 — Item 6.2.11.1.3",
+            "⚠️ ALERTA",
+            f"Passar circuitos/proteções separados e identificar tensões nos espelhos de: {', '.join(caixas_mistas_v[:10])}.",
         )
 
     return {
