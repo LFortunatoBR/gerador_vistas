@@ -1007,7 +1007,7 @@ def criar_figura_3d_plotly(
                 )
             )
 
-    # 8b. Marcadores dos Quadros Elétricos + Eletrodutos / Alimentadores 3D (NBR 5410)
+    # 8b. Marcadores clicáveis dos Quadros Elétricos (QDR:) + Eletrodutos / Alimentadores 3D (NBR 5410)
     if "quadros_eletricos" not in ocultas:
         pts_qd = modelo_3d.get("pontos_quadros", [])
         if pts_qd:
@@ -1020,10 +1020,12 @@ def criar_figura_3d_plotly(
                     text=[p["id"] for p in pts_qd],
                     textposition="top center",
                     textfont=dict(size=10, color="#1d4ed8"),
-                    marker=dict(size=9, color="#2563eb", symbol="square", line=dict(color="#fde047", width=2.0)),
-                    hovertext=[p["info"] for p in pts_qd],
+                    marker=dict(size=10, color="#2563eb", symbol="square", line=dict(color="#fde047", width=2.2)),
+                    customdata=[f"QDR:{p['id']}" for p in pts_qd],
+                    hovertext=[f"{p['info']}<br><i>Clique no marcador para editar quadro</i>" for p in pts_qd],
                     hoverinfo="text",
                     legendgroup="quadros_eletricos", showlegend=False,
+                    name="Quadros de Luz (Clique p/ Editar)",
                 )
             )
 
