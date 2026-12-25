@@ -229,19 +229,33 @@ def renderizar_aba_eletrica_nbr5410(
 
         with tp_tom:
             if dados.get("eletrica"):
+                op_ilum_proj = ["", "Iluminação Geral do Ambiente"]
+                for il_p in dados.get("iluminacao", []):
+                    if il_p.get("ativo", True):
+                        op_ilum_proj.append(f"{il_p['id']} ({il_p.get('circuito') or 'IL'}) — {il_p.get('ambiente') or 'Geral'}: {il_p.get('modelo', '')[:26]}")
+                for gs_p in dados.get("gesso_complexo", []):
+                    if gs_p.get("ativo", True) and gs_p.get("tem_led_indireto", False):
+                        op_ilum_proj.append(f"LED {gs_p['id']} — {gs_p.get('ambiente') or 'Geral'}: {gs_p.get('tipo_gesso', '')[:26]}")
+                op_ilum_proj = list(dict.fromkeys(op_ilum_proj + [str(el.get("comando_iluminacao") or "") for el in dados["eletrica"]]))
+
                 df_pe = pd.DataFrame(
                     [
                         {
                             "ativa": bool(el.get("ativa", True)),
                             "id": el["id"],
                             "ambiente": el.get("ambiente", ""),
+                            "caixa": el.get("caixa", "4x2"),
                             "funcao": el.get("funcao", "Tomada Simples"),
+                            "qtd_tomadas_20a": int(el.get("qtd_tomadas_20a", 0) or 0),
+                            "qtd_tomadas_220v": int(el.get("qtd_tomadas_220v", 0) or 0),
+                            "resumo_tomadas": cele.resumir_tomadas_caixa(el.get("funcao", ""), el.get("qtd_tomadas_20a", 0), el.get("qtd_tomadas_220v", 0)),
                             "quadro_id": el.get("quadro_id", ids_q_disp[0]),
                             "circuito": el.get("circuito", "C01"),
                             "equipamento": el.get("equipamento", cele.OPCOES_EQUIPAMENTOS_ELETRICOS[0]),
                             "potencia_w": float(el.get("potencia_w", 100.0)),
                             "tensao_v": int(el.get("tensao_v", tensoes_disp[0])),
-                            "altura_m": float(el.get("altura_m", 0.30)),
+                            "comando_iluminacao": str(el.get("comando_iluminacao") or ""),
+                            "comanda_exaustor": bool(el.get("comanda_exaustor", False)),
                         }
                         for el in dados["eletrica"]
                     ]
@@ -255,13 +269,18 @@ def renderizar_aba_eletrica_nbr5410(
                         "ativa": st.column_config.CheckboxColumn("Ativa"),
                         "id": st.column_config.TextColumn("ID", disabled=True),
                         "ambiente": st.column_config.TextColumn("Ambiente", disabled=True),
-                        "funcao": st.column_config.TextColumn("Função", disabled=True),
+                        "caixa": st.column_config.SelectboxColumn("Caixa", options=["4x2", "4x4"]),
+                        "funcao": st.column_config.SelectboxColumn("Função / Módulos", options=cele.OPCOES_FUNCAO_ELE_4X4),
+                        "qtd_tomadas_20a": st.column_config.NumberColumn("Tom. 20A", min_value=0, max_value=3, step=1, help="Sobrepostas às tomadas existentes (restante = 10A)"),
+                        "qtd_tomadas_220v": st.column_config.NumberColumn("Tom. 220V", min_value=0, max_value=3, step=1, help="Sobrepostas às tomadas existentes (restante = 127V)"),
+                        "resumo_tomadas": st.column_config.TextColumn("Resumo Tomadas", disabled=True),
                         "quadro_id": st.column_config.SelectboxColumn("Quadro", options=ids_q_disp),
                         "circuito": st.column_config.TextColumn("Circuito"),
                         "equipamento": st.column_config.SelectboxColumn("Equipamento Conectado", options=cele.OPCOES_EQUIPAMENTOS_ELETRICOS),
                         "potencia_w": st.column_config.NumberColumn("Carga Máx. (W)", min_value=0.0, max_value=20000.0, step=10.0, format="%.0f"),
                         "tensao_v": st.column_config.SelectboxColumn("Tensão (V)", options=tensoes_disp),
-                        "altura_m": st.column_config.NumberColumn("H (m)", disabled=True, format="%.2f"),
+                        "comando_iluminacao": st.column_config.SelectboxColumn("Comanda Iluminação", options=op_ilum_proj),
+                        "comanda_exaustor": st.column_config.CheckboxColumn("Exaustor?"),
                     },
                 )
                 houve_troca_eq = False
@@ -269,13 +288,30 @@ def renderizar_aba_eletrica_nbr5410(
                     el_i = dados["eletrica"][i]
                     eq_ant = el_i.get("equipamento", "")
                     pw_ant = float(el_i.get("potencia_w", 0.0))
+                    fn_ant = str(el_i.get("funcao", ""))
+                    q20_ant = int(el_i.get("qtd_tomadas_20a", 0) or 0)
+                    q220_ant = int(el_i.get("qtd_tomadas_220v", 0) or 0)
+
                     eq_nv = str(row["equipamento"])
                     pw_nv = float(row["potencia_w"])
+                    fn_nv = str(row["funcao"])
+                    n_tom_nv, _ = cele.obter_contagem_modulos_caixa(fn_nv)
+                    q20_nv = max(0, min(n_tom_nv, int(row["qtd_tomadas_20a"] or 0)))
+                    q220_nv = max(0, min(n_tom_nv, int(row["qtd_tomadas_220v"] or 0)))
 
                     el_i["ativa"] = bool(row["ativa"])
+                    el_i["caixa"] = "4x4" if row["caixa"] == "4x4" else "4x2"
+                    el_i["funcao"] = fn_nv
+                    el_i["qtd_tomadas_20a"] = q20_nv
+                    el_i["qtd_tomadas_220v"] = q220_nv
                     el_i["quadro_id"] = str(row["quadro_id"])
                     el_i["circuito"] = str(row["circuito"] or "C01").strip().upper()
                     el_i["equipamento"] = eq_nv
+                    el_i["comando_iluminacao"] = str(row["comando_iluminacao"] or "").strip()
+                    el_i["comanda_exaustor"] = bool(row["comanda_exaustor"])
+
+                    if (fn_nv != fn_ant) or (q20_nv != q20_ant) or (q220_nv != q220_ant):
+                        houve_troca_eq = True
 
                     # Se trocou de equipamento sem mexer na potência manualmente, preenche a potência/tensão do catálogo!
                     if eq_nv != eq_ant and abs(pw_nv - pw_ant) < 0.5 and eq_nv in cele.CATALOGO_EQUIPAMENTOS_ELETRICOS:
@@ -284,10 +320,15 @@ def renderizar_aba_eletrica_nbr5410(
                         el_i["fp"] = float(spec_nv["fp"])
                         v_pref = int(spec_nv["tensao_pref"])
                         el_i["tensao_v"] = v_pref if v_pref in tensoes_disp else tensoes_disp[0]
+                        if "Exaustor" in eq_nv:
+                            el_i["comanda_exaustor"] = True
                         houve_troca_eq = True
                     else:
                         el_i["potencia_w"] = round(pw_nv, 1)
-                        el_i["tensao_v"] = int(row["tensao_v"])
+                        if n_tom_nv > 0 and q220_nv != q220_ant:
+                            el_i["tensao_v"] = 220 if (q220_nv == n_tom_nv and 220 in tensoes_disp) else tensoes_disp[0]
+                        else:
+                            el_i["tensao_v"] = int(row["tensao_v"])
 
                 if houve_troca_eq:
                     st.session_state["versao_editor_ele"] = st.session_state.get("versao_editor_ele", 0) + 1
