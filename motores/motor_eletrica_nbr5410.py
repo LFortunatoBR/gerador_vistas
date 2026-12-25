@@ -193,6 +193,200 @@ def garantir_quadros_padrao(dados: dict) -> list[dict]:
     return qs
 
 
+_CODIGOS_BINARIOS_DXF = frozenset({310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 1004})
+_SECOES_IGNORAR_DXF = frozenset({"THUMBNAILIMAGE", "ACDSDATA"})
+
+
+def _decodificar_dxf_texto(dxf_bytes: bytes) -> str:
+    for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            return dxf_bytes.decode(enc)
+        except Exception:
+            continue
+    return dxf_bytes.decode("latin-1", errors="replace")
+
+
+def _sanitizar_dxf_ascii(dxf_bytes: bytes) -> str:
+    """
+    Remove seções binárias desnecessárias (THUMBNAILIMAGE, ACDSDATA) e neutraliza tags
+    binárias corrompidas (códigos 310..319 e 1004) que causam `Invalid binary data` no ezdxf.
+    """
+    texto = _decodificar_dxf_texto(dxf_bytes).replace("\r\n", "\n").replace("\r", "\n")
+    linhas = texto.split("\n")
+    n = len(linhas)
+    out: list[str] = []
+    i = 0
+    pulando_secao = False
+
+    while i + 1 < n:
+        cod_str = linhas[i].strip()
+        val_str = linhas[i + 1]
+        i += 2
+
+        try:
+            cod = int(cod_str)
+        except ValueError:
+            if not pulando_secao:
+                out.append(cod_str)
+                out.append(val_str)
+            continue
+
+        val_up = val_str.strip().upper()
+        if pulando_secao:
+            if cod == 0 and val_up == "ENDSEC":
+                pulando_secao = False
+            continue
+
+        if cod == 0 and val_up == "SECTION" and (i + 1 < n):
+            prox_cod = linhas[i].strip()
+            prox_val = linhas[i + 1].strip().upper()
+            if prox_cod == "2" and prox_val in _SECOES_IGNORAR_DXF:
+                pulando_secao = True
+                i += 2
+                continue
+
+        if cod in _CODIGOS_BINARIOS_DXF:
+            v_hex = val_str.strip()
+            if not v_hex or (len(v_hex) % 2 != 0) or any(ch not in "0123456789abcdefABCDEF" for ch in v_hex):
+                val_str = ""
+
+        out.append(cod_str)
+        out.append(val_str)
+
+    return "\n".join(out) + "\n"
+
+
+def _ler_dxf_resiliente(dxf_bytes: bytes):
+    """
+    Abre bytes de um arquivo DXF de forma resiliente (tolerando dados binários/proxy corrompidos):
+    1) `ezdxf.recover.read(BytesIO)` (leitor tolerante oficial)
+    2) `ezdxf.read(StringIO)` padrão
+    3) Sanitização de chunks binários (310..319 / 1004 / THUMBNAILIMAGE / ACDSDATA) + recover/read
+    """
+    if not dxf_bytes:
+        return None
+    import ezdxf
+
+    # 1. Tenta ezdxf.recover.read diretamente nos bytes
+    try:
+        from ezdxf import recover as _ez_recover
+        doc, _ = _ez_recover.read(io.BytesIO(dxf_bytes))
+        if doc is not None:
+            return doc
+    except Exception:
+        pass
+
+    # 2. Tenta leitura padrão ASCII
+    try:
+        texto_raw = _decodificar_dxf_texto(dxf_bytes)
+        return ezdxf.read(io.StringIO(texto_raw))
+    except Exception:
+        pass
+
+    # 3. Sanitiza chunks binários / THUMBNAILIMAGE / ACDSDATA e re-tenta
+    try:
+        texto_limpo = _sanitizar_dxf_ascii(dxf_bytes)
+        try:
+            from ezdxf import recover as _ez_recover
+            doc, _ = _ez_recover.read(io.BytesIO(texto_limpo.encode("utf-8", errors="ignore")))
+            if doc is not None:
+                return doc
+        except Exception:
+            pass
+        return ezdxf.read(io.StringIO(texto_limpo))
+    except Exception:
+        return None
+
+
+def _extrair_candidatos_quadros_fallback_ascii(dxf_bytes: bytes, alvo_norm: set[str], escala: float):
+    """Fallback em Python puro caso o DXF esteja muito corrompido para o ezdxf."""
+    texto = _decodificar_dxf_texto(dxf_bytes).replace("\r\n", "\n").replace("\r", "\n")
+    linhas = texto.split("\n")
+    n = len(linhas)
+    i = 0
+    em_entities = False
+    ent_tipo = None
+    ent_layer = ""
+    ent_name = ""
+    ent_text = ""
+    x_val = y_val = None
+    pts_lw: list[tuple[float, float]] = []
+    cur_x = None
+
+    textos_ref: list[tuple[float, float, str]] = []
+    candidatos: list[tuple[float, float, str]] = []
+
+    def _flush():
+        if not ent_tipo:
+            return
+        ly_n = _norm(ent_layer)
+        if ent_tipo in ("TEXT", "MTEXT") and x_val is not None and y_val is not None and ent_text:
+            tx, ty = x_val * escala, y_val * escala
+            tu = _norm(ent_text)
+            if any(k in tu for k in ("QDG", "QDS", "QDL", "QDC", "QD ", "QD-", "QUADRO", "MEDIDOR", "ENTRADA", "PADRAO")):
+                textos_ref.append((tx, ty, ent_text.strip()))
+                if ly_n in alvo_norm:
+                    candidatos.append((tx, ty, ent_text.strip()))
+        elif ly_n in alvo_norm:
+            if ent_tipo == "INSERT" and x_val is not None and y_val is not None:
+                candidatos.append((x_val * escala, y_val * escala, ent_name))
+            elif ent_tipo == "LWPOLYLINE" and len(pts_lw) >= 3:
+                xs, ys = [p[0] for p in pts_lw], [p[1] for p in pts_lw]
+                if 0.08 <= max(max(xs) - min(xs), max(ys) - min(ys)) <= 2.20:
+                    candidatos.append((0.5 * (min(xs) + max(xs)), 0.5 * (min(ys) + max(ys)), ent_layer))
+
+    while i + 1 < n:
+        c_s = linhas[i].strip()
+        v_s = linhas[i + 1].strip()
+        i += 2
+        if not em_entities:
+            if c_s == "2" and v_s.upper() == "ENTITIES":
+                em_entities = True
+            continue
+        if c_s == "0":
+            _flush()
+            if v_s.upper() == "ENDSEC":
+                break
+            ent_tipo = v_s.upper()
+            ent_layer = ""
+            ent_name = ""
+            ent_text = ""
+            x_val = y_val = None
+            pts_lw = []
+            cur_x = None
+        elif c_s == "8":
+            ent_layer = v_s
+        elif c_s == "2":
+            ent_name = v_s
+        elif c_s in ("1", "3"):
+            ent_text += v_s
+        elif ent_tipo == "LWPOLYLINE":
+            if c_s == "10":
+                try:
+                    cur_x = float(v_s) * escala
+                except ValueError:
+                    cur_x = None
+            elif c_s == "20" and cur_x is not None:
+                try:
+                    pts_lw.append((cur_x, float(v_s) * escala))
+                except ValueError:
+                    pass
+                cur_x = None
+        else:
+            if c_s == "10":
+                try:
+                    x_val = float(v_s)
+                except ValueError:
+                    pass
+            elif c_s == "20":
+                try:
+                    y_val = float(v_s)
+                except ValueError:
+                    pass
+    _flush()
+    return textos_ref, candidatos
+
+
 def extrair_quadros_dxf(
     dxf_bytes: bytes,
     layers_quadros: list[str],
@@ -206,29 +400,23 @@ def extrair_quadros_dxf(
     if not dxf_bytes or not layers_quadros:
         return []
 
-    import ezdxf
     from shapely.geometry import Point, Polygon
 
     alvo_norm = {_norm(ly) for ly in layers_quadros if ly}
     if not alvo_norm:
         return []
 
-    texto = None
-    for enc in ("utf-8", "latin-1", "cp1252"):
-        try:
-            texto = dxf_bytes.decode(enc)
-            break
-        except Exception:
-            continue
-    if texto is None:
-        return []
-
-    doc = ezdxf.read(io.StringIO(texto))
-    msp = doc.modelspace()
-
-    # Coleta rótulos de texto relevantes (em qualquer layer ou nas layers de quadros) para classificar QDG/QDS/ENTRADA
+    doc = _ler_dxf_resiliente(dxf_bytes)
     textos_ref: list[tuple[float, float, str]] = []
     candidatos: list[tuple[float, float, str]] = []
+
+    if doc is None:
+        textos_ref, candidatos = _extrair_candidatos_quadros_fallback_ascii(dxf_bytes, alvo_norm, escala)
+        msp = []
+    else:
+        msp = doc.modelspace()
+
+    # Coleta rótulos de texto relevantes (em qualquer layer ou nas layers de quadros) para classificar QDG/QDS/ENTRADA
 
     for ent in msp:
         et = ent.dxftype()
