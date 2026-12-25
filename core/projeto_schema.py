@@ -21,6 +21,7 @@ CHAVES_ELEMENTOS_PAVIMENTO = (
     "lajes_piso",
     "lajes_sup",
     "quadros_eletricos",
+    "marmoraria",
     "vazios_laje",
 )
 
