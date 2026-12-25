@@ -92,7 +92,25 @@ def _montar_catalogos(dados: dict, opcoes_ele_4x2=None, opcoes_ele_4x4=None) -> 
         "mat_caixa": list(getattr(mmov, "OPCOES_MATERIAL_CAIXA", ["MDF Tapuã", "MDF Branco TX"])),
         "mat_tampo": list(getattr(mmov, "OPCOES_MATERIAL_TAMPO", ["Sem Tampo", "Granito Preto São Gabriel"])),
     }
-    return cat_esq, cat_ele, cat_mov
+    sistemas_q = list(getattr(cele, "OPCOES_SISTEMA_FORNECIMENTO", [
+        "Monofásico 127V (F+N+T)",
+        "Monofásico 220V (F+N+T)",
+        "Bifásico 127/220V (2F+N+T)",
+        "Trifásico 127/220V (3F+N+T)",
+        "Trifásico 220/380V (3F+N+T)",
+    ]))
+    disjs_ent = [int(x) for x in getattr(cele, "DISJUNTORES_ENTRADA_A", [32, 40, 50, 63, 70, 80, 100, 125, 150, 175, 200])]
+    ce_atual = (st.session_state.get("cfg_global") or {}).get("eletrica_nbr5410") or {}
+    todos_ids_q = [q["id"] for q in dados.get("quadros_eletricos", [])] or ["ENTRADA", "QDG"]
+    cat_qdr = {
+        "tipos": ["ENTRADA", "QDG", "QDS"],
+        "pais": [""] + todos_ids_q,
+        "sistemas": sistemas_q,
+        "disjuntores_entrada": disjs_ent,
+        "sistema_atual": str(ce_atual.get("sistema_fornecimento") or "Bifásico 127/220V (2F+N+T)"),
+        "disjuntor_entrada_atual": int(ce_atual.get("disjuntor_entrada_a", 63)),
+    }
+    return cat_esq, cat_ele, cat_mov, cat_qdr
 
 
 def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
@@ -174,8 +192,28 @@ def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
         for m in dados.get("moveis", [])
     }
 
+    meta_qdr = {
+        q["id"]: {
+            "id": q["id"],
+            "tipo": str(q.get("tipo") or "QDS").upper(),
+            "nome": str(q.get("nome") or q["id"]),
+            "pai_id": str(q.get("pai_id") or ""),
+            "ambiente": str(q.get("ambiente") or ""),
+            "cx": round(float(q.get("cx", 2.0)), 4),
+            "cy": round(float(q.get("cy", 2.0)), 4),
+            "z_inst": round(float(q.get("z_inst", 1.50)), 3),
+            "distancia_pai_manual_m": round(float(q.get("distancia_pai_manual_m", 0.0)), 2),
+            "tem_dps": bool(q.get("tem_dps", True)),
+            "tem_idr": bool(q.get("tem_idr", True)),
+            "reserva_pct": round(float(q.get("reserva_pct", 25.0)), 1),
+            "obs": str(q.get("obs") or ""),
+            "ativo": bool(q.get("ativo", True)),
+        }
+        for q in dados.get("quadros_eletricos", [])
+    }
+
     lista_ambs = [a["nome"] for a in dados.get("ambientes", [])]
-    return meta_esq, meta_amb, meta_ele, meta_mov, lista_ambs
+    return meta_esq, meta_amb, meta_ele, meta_mov, meta_qdr, lista_ambs
 
 
 _TEMPLATE_HTML_MODAL_3D = """
@@ -197,7 +235,8 @@ _TEMPLATE_HTML_MODAL_3D = """
         const parentWin = window.parent;
         const parentDoc = parentWin.document;
 
-        const PREFIXOS_EDITAVEIS = ['ESQ:', 'AMB:', 'ELE:', 'MOV:'];
+        // Prioridade de seleção quando marcadores ficam próximos em 3D: Quadros > Elétrica > Móveis > Esquadrias > Ambientes
+        const PREFIXOS_EDITAVEIS = ['QDR:', 'ELE:', 'MOV:', 'ESQ:', 'AMB:'];
 
         parentWin.__gvMetaEsq = __JSON_ESQ__;
         parentWin.__gvCatEsq = __JSON_CAT_ESQ__;
@@ -206,6 +245,8 @@ _TEMPLATE_HTML_MODAL_3D = """
         parentWin.__gvCatEle = __JSON_CAT_ELE__;
         parentWin.__gvMetaMov = __JSON_MOV__;
         parentWin.__gvCatMov = __JSON_CAT_MOV__;
+        parentWin.__gvMetaQdr = __JSON_QDR__;
+        parentWin.__gvCatQdr = __JSON_CAT_QDR__;
         parentWin.__gvListaAmbs = __JSON_LISTA_AMBS__;
         parentWin.__gvSetStatus = setStatus;
 
@@ -423,6 +464,53 @@ _TEMPLATE_HTML_MODAL_3D = """
             if (isNaN(v)) v = 0;
             v = ((v + delta) % 360 + 360) % 360;
             inp.value = v.toFixed(0);
+        };
+
+        parentWin.__gvSyncQdrAmbInput = function() {
+            const sel = parentDoc.getElementById('gv-qdr-amb-sel');
+            const inp = parentDoc.getElementById('gv-qdr-amb-rename');
+            if (sel && inp) inp.value = sel.value;
+        };
+
+        parentWin.__gvSetQdrAlt = function(val) {
+            const inp = parentDoc.getElementById('gv-qdr-z');
+            if (inp) inp.value = Number(val).toFixed(2);
+        };
+
+        parentWin.__gvSyncQdrTipo = function() {
+            const selT = parentDoc.getElementById('gv-qdr-tipo');
+            const blEnt = parentDoc.getElementById('gv-qdr-bloco-entrada');
+            const blDist = parentDoc.getElementById('gv-qdr-bloco-dist');
+            if (!selT) return;
+            const ehEnt = selT.value === 'ENTRADA';
+            if (blEnt) blEnt.style.display = ehEnt ? 'block' : 'none';
+            if (blDist) blDist.style.display = ehEnt ? 'none' : 'block';
+        };
+
+        parentWin.__gvSalvarQdr = function(qid) {
+            const tipoEl = parentDoc.getElementById('gv-qdr-tipo');
+            const ehEnt = tipoEl && tipoEl.value === 'ENTRADA';
+            enviarParaStreamlit({
+                action: 'EDIT_QDR',
+                id: qid,
+                tipo: tipoEl ? tipoEl.value : 'QDS',
+                nome: parentDoc.getElementById('gv-qdr-nome').value,
+                pai_id: ehEnt ? '' : (parentDoc.getElementById('gv-qdr-pai') ? parentDoc.getElementById('gv-qdr-pai').value : 'QDG'),
+                ambiente_sel: parentDoc.getElementById('gv-qdr-amb-sel').value,
+                novo_nome_amb: parentDoc.getElementById('gv-qdr-amb-rename').value,
+                cx: lerNum('gv-qdr-cx', 2.0),
+                cy: lerNum('gv-qdr-cy', 2.0),
+                z_inst: lerNum('gv-qdr-z', 1.50),
+                distancia_pai_manual_m: ehEnt ? 0.0 : lerNum('gv-qdr-dist', 0.0),
+                tem_dps: parentDoc.getElementById('gv-qdr-dps') ? parentDoc.getElementById('gv-qdr-dps').checked : true,
+                tem_idr: parentDoc.getElementById('gv-qdr-idr') ? parentDoc.getElementById('gv-qdr-idr').checked : true,
+                reserva_pct: lerNum('gv-qdr-res', 25.0),
+                sistema_fornecimento: parentDoc.getElementById('gv-qdr-sys') ? parentDoc.getElementById('gv-qdr-sys').value : '',
+                disjuntor_entrada_a: Math.round(lerNum('gv-qdr-disj-ent', 63)),
+                obs: parentDoc.getElementById('gv-qdr-obs').value,
+                ativo: parentDoc.getElementById('gv-qdr-ativo').checked
+            });
+            parentWin.__gvFecharModal();
         };
 
         // ---- Handlers de salvamento ----
@@ -895,12 +983,131 @@ _TEMPLATE_HTML_MODAL_3D = """
             modal.style.display = 'block';
         }
 
+        // ---- Modal 5: Quadros de Luz (ENTRADA / QDG / QDS 01, QDS 02...) ----
+        function abrirModalQdr(qid) {
+            const info = parentWin.__gvMetaQdr && parentWin.__gvMetaQdr[qid];
+            if (!info) return;
+            const modal = garantirModal();
+            const catQ = parentWin.__gvCatQdr || {};
+            const ehEnt = info.tipo === 'ENTRADA';
+            const optsAmb = '<option value="">(Sem ambiente)</option>' + montarOpts(parentWin.__gvListaAmbs || [], info.ambiente);
+            const paisLista = (catQ.pais || ['', 'ENTRADA', 'QDG']).filter(function(p) { return p !== info.id; });
+            const optsPai = montarOpts(paisLista, info.pai_id || '');
+            const optsSys = montarOpts(catQ.sistemas || ['Bifásico 127/220V (2F+N+T)'], catQ.sistema_atual || 'Bifásico 127/220V (2F+N+T)');
+            const optsDisjEnt = montarOpts((catQ.disjuntores_entrada || [40, 50, 63, 80, 100]).map(String), String(catQ.disjuntor_entrada_atual || 63));
+
+            modal.innerHTML = `
+                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:10px;">
+                    <span style="font-size:16px; font-weight:bold; color:#60a5fa;">⚡ Editar ${escHtml(info.id)} (${escHtml(info.tipo)})</span>
+                    <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
+                </div>
+
+                <div style="display:grid; grid-template-columns:0.75fr 1.65fr; gap:8px; margin-bottom:10px;">
+                    <div>
+                        <label style="display:block; font-size:11.5px; color:#cbd5e1; margin-bottom:3px;">Tipo:</label>
+                        <select id="gv-qdr-tipo" onchange="window.__gvSyncQdrTipo()" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
+                            <option value="ENTRADA"${info.tipo === 'ENTRADA' ? ' selected' : ''}>ENTRADA</option>
+                            <option value="QDG"${info.tipo === 'QDG' ? ' selected' : ''}>QDG</option>
+                            <option value="QDS"${info.tipo === 'QDS' ? ' selected' : ''}>QDS</option>
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11.5px; color:#cbd5e1; margin-bottom:3px;">Nome / Identificação:</label>
+                        <input id="gv-qdr-nome" type="text" value="${escHtml(info.nome)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:6px 8px;" />
+                    </div>
+                </div>
+
+                <div id="gv-qdr-bloco-entrada" style="display:${ehEnt ? 'block' : 'none'}; background:#1e293b; padding:9px 11px; border-radius:8px; margin-bottom:10px; border:1px solid #3b82f6;">
+                    <div style="font-size:11px; color:#fde047; font-weight:bold; margin-bottom:6px;">⚡ Padrão de Entrada da Concessionária:</div>
+                    <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Sistema de Fornecimento:</label>
+                    <select id="gv-qdr-sys" style="width:100%; background:#0f172a; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:6px; margin-bottom:8px;">
+                        ${optsSys}
+                    </select>
+                    <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Disjuntor de Entrada (A):</label>
+                    <select id="gv-qdr-disj-ent" style="width:100%; background:#0f172a; color:#4ade80; border:1px solid #22c55e; border-radius:6px; padding:6px; font-weight:bold;">
+                        ${optsDisjEnt}
+                    </select>
+                </div>
+
+                <div id="gv-qdr-bloco-dist" style="display:${ehEnt ? 'none' : 'block'}; background:#1e293b; padding:9px 11px; border-radius:8px; margin-bottom:10px; border:1px solid #334155;">
+                    <div style="font-size:11px; color:#38bdf8; font-weight:bold; margin-bottom:6px;">🔌 Alimentação, Proteções (NBR 5410) e Reserva:</div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr 0.8fr; gap:8px; margin-bottom:8px;">
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Alimentado por:</label>
+                            <select id="gv-qdr-pai" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
+                                ${optsPai}
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Dist. Manual (m):</label>
+                            <input id="gv-qdr-dist" type="number" min="0" max="300" step="0.5" value="${Number(info.distancia_pai_manual_m || 0).toFixed(1)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px; text-align:center;" />
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Reserva (%):</label>
+                            <input id="gv-qdr-res" type="number" min="0" max="100" step="5" value="${Number(info.reserva_pct || 25).toFixed(0)}" style="width:100%; box-sizing:border-box; background:#020617; color:#4ade80; border:1px solid #475569; border-radius:6px; padding:6px; text-align:center; font-weight:bold;" />
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:16px; font-size:12px; color:#e2e8f0;">
+                        <label style="cursor:pointer;"><input id="gv-qdr-dps" type="checkbox" ${info.tem_dps ? 'checked' : ''} /> Proteção Surtos (DPS)</label>
+                        <label style="cursor:pointer;"><input id="gv-qdr-idr" type="checkbox" ${info.tem_idr ? 'checked' : ''} /> Proteção Choques (IDR 30mA)</label>
+                    </div>
+                </div>
+
+                <div style="background:#1e293b; padding:9px 11px; border-radius:8px; margin-bottom:10px;">
+                    <label style="display:block; font-size:11.5px; color:#cbd5e1; margin-bottom:3px;">Ambiente Associado:</label>
+                    <select id="gv-qdr-amb-sel" onchange="window.__gvSyncQdrAmbInput()" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:5px; margin-bottom:6px;">
+                        ${optsAmb}
+                    </select>
+                    <input id="gv-qdr-amb-rename" type="text" value="${escHtml(info.ambiente)}" placeholder="Renomear ambiente (opcional)..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:6px 8px; font-size:12px;" />
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Posição X (m):</label>
+                        <input id="gv-qdr-cx" type="number" step="0.05" value="${Number(info.cx).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:6px; text-align:center;" />
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Posição Y (m):</label>
+                        <input id="gv-qdr-cy" type="number" step="0.05" value="${Number(info.cy).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:6px; text-align:center;" />
+                    </div>
+                </div>
+
+                <div style="margin-bottom:10px;">
+                    <label style="display:block; font-size:11.5px; font-weight:bold; color:#e2e8f0; margin-bottom:4px;">Altura de Instalação Z (m):</label>
+                    <div style="display:flex; gap:6px; margin-bottom:6px;">
+                        <button onclick="window.__gvStepInput('gv-qdr-z', -0.05, 0.20)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:6px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
+                        <input id="gv-qdr-z" type="number" step="0.05" value="${Number(info.z_inst).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #60a5fa; border-radius:6px; padding:6px; font-size:14px; font-weight:bold; text-align:center;" />
+                        <button onclick="window.__gvStepInput('gv-qdr-z', 0.05, 0.20)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:6px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                    </div>
+                    <div style="display:flex; gap:6px;">
+                        <button onclick="window.__gvSetQdrAlt(1.20)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">1.20m</button>
+                        <button onclick="window.__gvSetQdrAlt(1.40)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">1.40m</button>
+                        <button onclick="window.__gvSetQdrAlt(1.50)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">Padrão 1.50m</button>
+                        <button onclick="window.__gvSetQdrAlt(1.60)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px; cursor:pointer;">1.60m</button>
+                    </div>
+                </div>
+
+                <input id="gv-qdr-obs" type="text" value="${escHtml(info.obs || '')}" placeholder="Observações técnicas do quadro (opcional)..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px 8px; font-size:12px; margin-bottom:10px;" />
+
+                <div style="margin-bottom:12px; font-size:12px; color:#cbd5e1;">
+                    <label style="cursor:pointer;"><input id="gv-qdr-ativo" type="checkbox" ${info.ativo ? 'checked' : ''} /> Quadro ativo no 3D e no cálculo NBR 5410</label>
+                </div>
+
+                <div style="display:flex; gap:8px;">
+                    <button onclick="window.__gvSalvarQdr('${escHtml(info.id)}')" style="flex:2; background:#2563eb; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar Quadro e Atualizar 3D</button>
+                    <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
+                </div>
+            `;
+            modal.style.display = 'block';
+        }
+
         // ---- Roteamento centralizado de cliques ----
         parentWin.__gvAbrirPorCodigo = function(cod) {
             if (!cod) return;
             try {
                 const s = String(cod);
-                if (s.startsWith('ESQ:')) abrirModalEsq(s.slice(4));
+                if (s.startsWith('QDR:')) abrirModalQdr(s.slice(4));
+                else if (s.startsWith('ESQ:')) abrirModalEsq(s.slice(4));
                 else if (s.startsWith('AMB:')) abrirModalAmb(s.slice(4));
                 else if (s.startsWith('ELE:')) abrirModalEle(s.slice(4));
                 else if (s.startsWith('MOV:')) abrirModalMov(s.slice(4));
@@ -914,6 +1121,8 @@ _TEMPLATE_HTML_MODAL_3D = """
 
         function extrairCodDePontos(points) {
             if (!Array.isArray(points)) return null;
+            let melhorCod = null;
+            let melhorPrio = 999;
             for (const pt of points) {
                 if (!pt) continue;
                 let raw = pt.customdata;
@@ -926,12 +1135,19 @@ _TEMPLATE_HTML_MODAL_3D = """
                 }
                 if (raw === undefined || raw === null) continue;
                 const cd = Array.isArray(raw) ? String(raw[0]) : String(raw);
-                if (PREFIXOS_EDITAVEIS.some(function(pref) { return cd.startsWith(pref); })) {
-                    return cd;
+                for (let idxP = 0; idxP < PREFIXOS_EDITAVEIS.length; idxP++) {
+                    if (cd.startsWith(PREFIXOS_EDITAVEIS[idxP])) {
+                        if (idxP < melhorPrio) {
+                            melhorPrio = idxP;
+                            melhorCod = cd;
+                        }
+                        break;
+                    }
                 }
             }
-            return null;
+            return melhorCod;
         }
+        parentWin.__gvExtrairCod3D = extrairCodDePontos;
 
         if (!parentWin.__gvEscListener) {
             parentWin.__gvEscListener = true;
@@ -964,10 +1180,10 @@ _TEMPLATE_HTML_MODAL_3D = """
                 });
             }
 
-            setStatus('🟢 Edição 3D e trava de câmera ativas — passe o mouse e clique em qualquer Porta, Janela, Caixa Elétrica, Móvel ou Ambiente.', '#4ade80');
+            setStatus('🟢 Edição 3D e trava de câmera ativas — clique em qualquer Quadro (QDG/QDS/Entrada), Porta, Janela, Caixa Elétrica, Móvel ou Ambiente.', '#4ade80');
 
-            if (plot3d.__gvClickBoundV6) return;
-            plot3d.__gvClickBoundV6 = true;
+            if (plot3d.__gvClickBoundV7) return;
+            plot3d.__gvClickBoundV7 = true;
 
             let ultimoHoverCod = null;
             let clearTimer = null;
@@ -1008,23 +1224,31 @@ _TEMPLATE_HTML_MODAL_3D = """
 
             plot3d.on('plotly_hover', function(data) {
                 if (data && data.points && data.points.length > 0) {
-                    const cod = extrairCodDePontos(data.points);
+                    const extrair = parentWin.__gvExtrairCod3D || extrairCodDePontos;
+                    const cod = extrair(data.points);
+                    if (clearTimer) { clearTimeout(clearTimer); clearTimer = null; }
                     if (cod) {
-                        if (clearTimer) { clearTimeout(clearTimer); clearTimer = null; }
                         ultimoHoverCod = cod;
                         if (typeof parentWin.__gvSetStatus === 'function') {
                             parentWin.__gvSetStatus('🟢 Em foco: ' + cod + ' — clique agora para abrir a edição.', '#38bdf8');
+                        }
+                    } else {
+                        // Limpa o foco anterior imediatamente ao passar por cima de itens somente informativos!
+                        ultimoHoverCod = null;
+                        if (typeof parentWin.__gvSetStatus === 'function') {
+                            parentWin.__gvSetStatus('🟢 Edição 3D ativa — passe o mouse sobre um Quadro, Porta, Janela, Caixa Elétrica, Móvel ou Ambiente.', '#4ade80');
                         }
                     }
                 }
             });
             plot3d.on('plotly_unhover', function() {
                 if (clearTimer) clearTimeout(clearTimer);
-                clearTimer = setTimeout(function() { ultimoHoverCod = null; }, 260);
+                clearTimer = setTimeout(function() { ultimoHoverCod = null; }, 160);
             });
             plot3d.on('plotly_click', function(data) {
                 if (data && data.points && data.points.length > 0) {
-                    const cod = extrairCodDePontos(data.points) || ultimoHoverCod;
+                    const extrair = parentWin.__gvExtrairCod3D || extrairCodDePontos;
+                    const cod = extrair(data.points);
                     if (cod && (Date.now() - ultimoCliqueTs > 220)) {
                         ultimoCliqueTs = Date.now();
                         salvarCamAtual();
@@ -1115,8 +1339,8 @@ def renderizar_ponte_edicao_3d(
     )
     st.text_input("BRIDGE_3D_EDIT_INPUT", key="bridge_3d_edit_input", label_visibility="collapsed")
 
-    meta_esq, meta_amb, meta_ele, meta_mov, lista_ambs = _montar_metadados(dados)
-    cat_esq, cat_ele, cat_mov = _montar_catalogos(dados, opcoes_ele_4x2, opcoes_ele_4x4)
+    meta_esq, meta_amb, meta_ele, meta_mov, meta_qdr, lista_ambs = _montar_metadados(dados)
+    cat_esq, cat_ele, cat_mov, cat_qdr = _montar_catalogos(dados, opcoes_ele_4x2, opcoes_ele_4x4)
 
     st.session_state["_gv3d_render_seq"] = st.session_state.get("_gv3d_render_seq", 0) + 1
     render_seq = st.session_state["_gv3d_render_seq"]
@@ -1131,6 +1355,8 @@ def renderizar_ponte_edicao_3d(
         .replace("__JSON_CAT_ELE__", _safe_json(cat_ele))
         .replace("__JSON_MOV__", _safe_json(meta_mov))
         .replace("__JSON_CAT_MOV__", _safe_json(cat_mov))
+        .replace("__JSON_QDR__", _safe_json(meta_qdr))
+        .replace("__JSON_CAT_QDR__", _safe_json(cat_qdr))
         .replace("__JSON_LISTA_AMBS__", _safe_json(lista_ambs))
     )
     components.html(html_final, height=34)

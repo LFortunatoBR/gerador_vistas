@@ -716,6 +716,53 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         )
         return True
 
+    if acao == "EDIT_QDR":
+        qid = str(cmd.get("id", ""))
+        q_alvo = next((q for q in dados_atual.get("quadros_eletricos", []) if q["id"] == qid), None)
+        if not q_alvo:
+            return False
+
+        amb_sel = str(cmd.get("ambiente_sel", "")).strip()
+        novo_nome_amb = str(cmd.get("novo_nome_amb", "")).strip()
+        amb_final = amb_sel
+        if amb_sel and novo_nome_amb and novo_nome_amb != amb_sel:
+            amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
+
+        tipo_n = str(cmd.get("tipo", q_alvo.get("tipo", "QDS"))).upper()
+        if tipo_n not in ("ENTRADA", "QDG", "QDS"):
+            tipo_n = q_alvo.get("tipo", "QDS")
+
+        q_alvo["tipo"] = tipo_n
+        q_alvo["nome"] = str(cmd.get("nome", q_alvo.get("nome", qid))).strip() or qid
+        q_alvo["pai_id"] = "" if tipo_n == "ENTRADA" else str(cmd.get("pai_id", q_alvo.get("pai_id", "QDG"))).strip()
+        q_alvo["ambiente"] = amb_final
+        q_alvo["cx"] = round(float(cmd.get("cx", q_alvo.get("cx", 2.0))), 4)
+        q_alvo["cy"] = round(float(cmd.get("cy", q_alvo.get("cy", 2.0))), 4)
+        q_alvo["z_inst"] = round(max(0.20, min(3.50, float(cmd.get("z_inst", q_alvo.get("z_inst", 1.50))))), 3)
+        q_alvo["distancia_pai_manual_m"] = round(max(0.0, min(300.0, float(cmd.get("distancia_pai_manual_m", q_alvo.get("distancia_pai_manual_m", 0.0))))), 2)
+        q_alvo["tem_dps"] = bool(cmd.get("tem_dps", q_alvo.get("tem_dps", True)))
+        q_alvo["tem_idr"] = bool(cmd.get("tem_idr", q_alvo.get("tem_idr", True)))
+        q_alvo["reserva_pct"] = round(max(0.0, min(100.0, float(cmd.get("reserva_pct", q_alvo.get("reserva_pct", 25.0))))), 1)
+        q_alvo["obs"] = str(cmd.get("obs", q_alvo.get("obs", ""))).strip()
+        q_alvo["ativo"] = bool(cmd.get("ativo", True))
+
+        if tipo_n == "ENTRADA":
+            ce_g = mel._obter_cfg_eletrica(st.session_state.cfg_global)
+            sys_n = str(cmd.get("sistema_fornecimento", "")).strip()
+            if sys_n:
+                ce_g["sistema_fornecimento"] = sys_n
+            disj_e = int(cmd.get("disjuntor_entrada_a", ce_g.get("disjuntor_entrada_a", 63)))
+            if disj_e >= 20:
+                ce_g["disjuntor_entrada_a"] = disj_e
+
+        mel.normalizar_quadro_dict(q_alvo)
+        mel.normalizar_pontos_eletricos_projeto(dados_atual, st.session_state.cfg_global)
+        st.session_state.versao_editor_quadros += 1
+        st.session_state.versao_editor_amb += 1
+        _limpar_cache_lotes()
+        st.toast(f"⚡ {qid} ({q_alvo['nome']}) atualizado no 3D e na análise NBR 5410!", icon="⚡")
+        return True
+
     return False
 
 
