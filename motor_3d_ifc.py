@@ -651,7 +651,18 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         caixa = el.get("caixa", "4x2")
         funcao = el.get("funcao", "Tomada Simples")
         hw_e = 0.06 if caixa == "4x4" else 0.0375
-        ve, qe = _prisma_eixo_alinhado(float(el["x"]) - hw_e, float(el["y"]) - 0.025, float(el["x"]) + hw_e, float(el["y"]) + 0.025, zc - 0.06, zc + 0.06)
+        rot_el = float(el.get("rotacao_graus", 0.0)) % 360.0
+        if abs(rot_el) < 1e-3:
+            ve, qe = _prisma_eixo_alinhado(float(el["x"]) - hw_e, float(el["y"]) - 0.025, float(el["x"]) + hw_e, float(el["y"]) + 0.025, zc - 0.06, zc + 0.06)
+        else:
+            rad_e = math.radians(rot_el)
+            ce_r, se_r = math.cos(rad_e), math.sin(rad_e)
+            ex_c, ey_c = float(el["x"]), float(el["y"])
+            pts_e = [
+                (ex_c + ux * ce_r - uy * se_r, ey_c + ux * se_r + uy * ce_r)
+                for ux, uy in [(-hw_e, -0.025), (hw_e, -0.025), (hw_e, 0.025), (-hw_e, 0.025)]
+            ]
+            ve, qe = _prisma_quad_base(pts_e[0], pts_e[1], pts_e[2], pts_e[3], zc - 0.06, zc + 0.06)
         if ve:
             malhas["eletrica"].append((ve, qe))
         pontos_eletrica.append(

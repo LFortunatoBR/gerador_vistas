@@ -230,6 +230,7 @@ def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
             "equipamento": str(el.get("equipamento") or "Tomada de Uso Geral (TUG 100 VA)"),
             "potencia_w": round(float(el.get("potencia_w", 100.0)), 1),
             "tensao_v": int(el.get("tensao_v", 127)),
+            "rotacao_graus": round(float(el.get("rotacao_graus", 0.0)) % 360.0, 1),
             "ativa": bool(el.get("ativa", True)),
         }
         for el in dados.get("eletrica", [])
@@ -272,6 +273,7 @@ def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
             "cx": round(float(q.get("cx", 2.0)), 4),
             "cy": round(float(q.get("cy", 2.0)), 4),
             "z_inst": round(float(q.get("z_inst", 1.50)), 3),
+            "rotacao_graus": round(float(q.get("rotacao_graus", 0.0)) % 360.0, 1),
             "distancia_pai_manual_m": round(float(q.get("distancia_pai_manual_m", 0.0)), 2),
             "tem_dps": bool(q.get("tem_dps", True)),
             "tem_idr": bool(q.get("tem_idr", True)),
@@ -659,6 +661,7 @@ _TEMPLATE_HTML_MODAL_3D = """
                 cx: lerNum('gv-qdr-cx', 2.0),
                 cy: lerNum('gv-qdr-cy', 2.0),
                 z_inst: lerNum('gv-qdr-z', 1.50),
+                rotacao_graus: lerNum('gv-qdr-rot', 0.0),
                 distancia_pai_manual_m: ehEnt ? 0.0 : lerNum('gv-qdr-dist', 0.0),
                 tem_dps: parentDoc.getElementById('gv-qdr-dps') ? parentDoc.getElementById('gv-qdr-dps').checked : true,
                 tem_idr: parentDoc.getElementById('gv-qdr-idr') ? parentDoc.getElementById('gv-qdr-idr').checked : true,
@@ -683,7 +686,9 @@ _TEMPLATE_HTML_MODAL_3D = """
 
         parentWin.__gvSetVal = function(idInput, val) {
             const inp = parentDoc.getElementById(idInput);
-            if (inp) inp.value = Number(val).toFixed(2);
+            if (!inp) return;
+            const n = Number(val);
+            inp.value = (String(idInput).indexOf('-rot') >= 0) ? n.toFixed(0) : n.toFixed(2);
         };
 
         parentWin.__gvSyncSelToInput = function(selId, inpId) {
@@ -863,6 +868,7 @@ _TEMPLATE_HTML_MODAL_3D = """
                 ambiente_sel: parentDoc.getElementById('gv-ele-amb-sel').value,
                 novo_nome_amb: parentDoc.getElementById('gv-ele-amb-rename').value,
                 altura_m: lerNum('gv-ele-alt', 0.30),
+                rotacao_graus: lerNum('gv-ele-rot', 0.0),
                 ativa: parentDoc.getElementById('gv-ele-ativa').checked,
                 aplicar_ambiente: parentDoc.getElementById('gv-ele-all-amb').checked
             });
@@ -1143,6 +1149,16 @@ _TEMPLATE_HTML_MODAL_3D = """
                     </div>
                 </div>
 
+                <div style="margin-bottom:10px;">
+                    <label style="display:block; font-size:11px; color:#fde047; margin-bottom:3px;">Rotação Eixo Z (°) da Caixa 4x2/4x4:</label>
+                    <div style="display:flex; gap:6px;">
+                        <input id="gv-ele-rot" type="number" step="15" value="${Number(info.rotacao_graus || 0).toFixed(0)}" style="flex:1; background:#020617; color:#fde047; border:1px solid #475569; border-radius:6px; padding:5px; text-align:center; font-weight:bold;" />
+                        <button onclick="window.__gvRotInput('gv-ele-rot', 90)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:5px 12px; cursor:pointer; font-weight:bold;">+90°</button>
+                        <button onclick="window.__gvSetVal('gv-ele-rot', 0)" style="background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:6px; padding:5px 10px; font-size:11px; cursor:pointer;">0°</button>
+                        <button onclick="window.__gvSetVal('gv-ele-rot', 90)" style="background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:6px; padding:5px 10px; font-size:11px; cursor:pointer;">90°</button>
+                    </div>
+                </div>
+
                 <div style="margin-bottom:12px; display:flex; flex-direction:column; gap:5px; font-size:12px; color:#cbd5e1;">
                     <label style="cursor:pointer;"><input id="gv-ele-all-amb" type="checkbox" /> Aplicar altura a todos os pontos desta mesma função neste ambiente</label>
                     <label style="cursor:pointer;"><input id="gv-ele-ativa" type="checkbox" ${info.ativa ? 'checked' : ''} /> Ponto elétrico ativo no 3D, vistas e circuitos (desmarque para remover)</label>
@@ -1362,7 +1378,7 @@ _TEMPLATE_HTML_MODAL_3D = """
                     <input id="gv-qdr-amb-rename" type="text" value="${escHtml(info.ambiente)}" placeholder="Renomear ambiente (opcional)..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:6px 8px; font-size:12px;" />
                 </div>
 
-                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:8px;">
+                <div style="display:grid; grid-template-columns:1fr 1fr 1.25fr; gap:6px; margin-bottom:8px;">
                     <div>
                         <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Posição X (m):</label>
                         <input id="gv-qdr-cx" type="number" step="0.05" value="${Number(info.cx).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:6px; text-align:center;" />
@@ -1371,6 +1387,19 @@ _TEMPLATE_HTML_MODAL_3D = """
                         <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Posição Y (m):</label>
                         <input id="gv-qdr-cy" type="number" step="0.05" value="${Number(info.cy).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:6px; text-align:center;" />
                     </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#fde047; margin-bottom:3px;">Rotação Eixo Z (°):</label>
+                        <div style="display:flex; gap:4px;">
+                            <input id="gv-qdr-rot" type="number" step="15" value="${Number(info.rotacao_graus || 0).toFixed(0)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fde047; border:1px solid #38bdf8; border-radius:5px; padding:6px; text-align:center; font-weight:bold;" />
+                            <button onclick="window.__gvRotInput('gv-qdr-rot', 90)" style="background:#334155; color:#fff; border:none; border-radius:5px; padding:0 8px; cursor:pointer; font-weight:bold;" title="Girar +90° no eixo Z">+90°</button>
+                        </div>
+                    </div>
+                </div>
+                <div style="display:flex; gap:5px; margin-bottom:10px;">
+                    <button onclick="window.__gvSetVal('gv-qdr-rot', 0)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:3px; font-size:11px; cursor:pointer;">0° (Eixo X)</button>
+                    <button onclick="window.__gvSetVal('gv-qdr-rot', 90)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:3px; font-size:11px; cursor:pointer;">90° (Eixo Y)</button>
+                    <button onclick="window.__gvSetVal('gv-qdr-rot', 180)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:3px; font-size:11px; cursor:pointer;">180°</button>
+                    <button onclick="window.__gvSetVal('gv-qdr-rot', 270)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:3px; font-size:11px; cursor:pointer;">270°</button>
                 </div>
 
                 <div style="margin-bottom:10px;">

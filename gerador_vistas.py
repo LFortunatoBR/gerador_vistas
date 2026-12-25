@@ -663,6 +663,7 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         el_alvo["tensao_v"] = tens_n
         el_alvo["ambiente"] = amb_final
         el_alvo["altura_m"] = round(altura_n, 3)
+        el_alvo["rotacao_graus"] = round(float(cmd.get("rotacao_graus", el_alvo.get("rotacao_graus", 0.0))) % 360.0, 1)
         el_alvo["ativa"] = ativa_n
 
         if aplicar_amb and amb_final:
@@ -742,6 +743,7 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         q_alvo["cx"] = round(float(cmd.get("cx", q_alvo.get("cx", 2.0))), 4)
         q_alvo["cy"] = round(float(cmd.get("cy", q_alvo.get("cy", 2.0))), 4)
         q_alvo["z_inst"] = round(max(0.20, min(3.50, float(cmd.get("z_inst", q_alvo.get("z_inst", 1.50))))), 3)
+        q_alvo["rotacao_graus"] = round(float(cmd.get("rotacao_graus", q_alvo.get("rotacao_graus", 0.0))) % 360.0, 1)
         q_alvo["distancia_pai_manual_m"] = round(max(0.0, min(300.0, float(cmd.get("distancia_pai_manual_m", q_alvo.get("distancia_pai_manual_m", 0.0))))), 2)
         q_alvo["tem_dps"] = bool(cmd.get("tem_dps", q_alvo.get("tem_dps", True)))
         q_alvo["tem_idr"] = bool(cmd.get("tem_idr", q_alvo.get("tem_idr", True)))
