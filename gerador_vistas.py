@@ -120,32 +120,10 @@ OPCOES_MODO_ALTURA_TEL = [
     "Por Cumeeira e Pontas (Z)",
 ]
 
-OPCOES_FUNCAO_ELE_4X2 = [
-    "Tomada Simples",
-    "Tomada Dupla",
-    "Tomada Tripla",
-    "Tomada + USB",
-    "2 Tomadas + USB Central",
-    "Interruptor Simples",
-    "Interruptor Duplo",
-    "Interruptor Triplo",
-    "Interruptor + Tomada",
-    "Interruptor Duplo + Tomada",
-    "Campainha",
-    "Caixa Cega",
-    "Rede",
-    "Telefone",
-    "Antena TV",
-]
+from catalogos import catalogo_eletrica as _cele_mod
 
-OPCOES_FUNCAO_ELE_4X4 = OPCOES_FUNCAO_ELE_4X2 + [
-    "4 Interruptores + Tomada",
-    "4 Interruptores + 2 Tomadas",
-    "5 Interruptores",
-    "6 Interruptores",
-    "Dados + Interfone",
-    "Rede + Antena TV",
-]
+OPCOES_FUNCAO_ELE_4X2 = list(_cele_mod.OPCOES_FUNCAO_ELE_4X2)
+OPCOES_FUNCAO_ELE_4X4 = list(_cele_mod.OPCOES_FUNCAO_ELE_4X4)
 
 
 def _garantir_estrutura_cfg():
@@ -653,8 +631,18 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         pot_n = max(0.0, min(20000.0, float(cmd.get("potencia_w", el_alvo.get("potencia_w", 100.0)))))
         tens_n = int(cmd.get("tensao_v", el_alvo.get("tensao_v", 127)))
 
+        n_tom_e, _ = _cele_mod.obter_contagem_modulos_caixa(funcao_n)
+        q20_n = max(0, min(n_tom_e, int(cmd.get("qtd_tomadas_20a", el_alvo.get("qtd_tomadas_20a", 0)) or 0)))
+        q220_n = max(0, min(n_tom_e, int(cmd.get("qtd_tomadas_220v", el_alvo.get("qtd_tomadas_220v", 0)) or 0)))
+        cmd_ilum_n = str(cmd.get("comando_iluminacao", el_alvo.get("comando_iluminacao", ""))).strip()
+        cmd_ex_n = bool(cmd.get("comanda_exaustor", el_alvo.get("comanda_exaustor", False)))
+
         el_alvo["caixa"] = caixa_n
         el_alvo["funcao"] = funcao_n
+        el_alvo["qtd_tomadas_20a"] = q20_n
+        el_alvo["qtd_tomadas_220v"] = q220_n
+        el_alvo["comando_iluminacao"] = cmd_ilum_n
+        el_alvo["comanda_exaustor"] = cmd_ex_n
         el_alvo["quadro_id"] = quadro_n
         el_alvo["circuito"] = circ_n
         if equip_n:
@@ -674,7 +662,8 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         st.session_state.versao_editor_ele += 1
         st.session_state.versao_editor_amb += 1
         _limpar_cache_lotes()
-        st.toast(f"{elid} atualizado ({quadro_n}/{circ_n} • {pot_n:.0f}W/{tens_n}V • h={altura_n:.2f}m)!", icon="⚡")
+        res_t_str = f" • {_cele_mod.resumir_tomadas_caixa(funcao_n, q20_n, q220_n)}" if n_tom_e > 0 else ""
+        st.toast(f"{elid} atualizado ({funcao_n}{res_t_str} • {quadro_n}/{circ_n} • {pot_n:.0f}W)!", icon="⚡")
         return True
 
     if acao == "EDIT_MOV":

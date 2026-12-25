@@ -28,32 +28,50 @@ except Exception:
     cmarm = None
 
 
-OPCOES_FUNCAO_ELE_4X2_PADRAO = [
-    "Tomada Simples",
-    "Tomada Dupla",
-    "Tomada Tripla",
-    "Tomada + USB",
-    "2 Tomadas + USB Central",
-    "Interruptor Simples",
-    "Interruptor Duplo",
-    "Interruptor Triplo",
-    "Interruptor + Tomada",
-    "Interruptor Duplo + Tomada",
-    "Campainha",
-    "Caixa Cega",
-    "Rede",
-    "Telefone",
-    "Antena TV",
-]
+OPCOES_FUNCAO_ELE_4X2_PADRAO = list(
+    getattr(
+        cele,
+        "OPCOES_FUNCAO_ELE_4X2",
+        [
+            "Tomada Simples",
+            "Tomada Dupla",
+            "Tomada Tripla",
+            "Tomada + USB",
+            "2 Tomadas + USB Central",
+            "Interruptor Simples",
+            "Interruptor Duplo",
+            "Interruptor Triplo",
+            "Interruptor + Tomada",
+            "1 Interruptor + 2 Tomadas",
+            "Interruptor Duplo + Tomada",
+            "Campainha",
+            "Caixa Cega",
+            "Rede",
+            "Telefone",
+            "Antena TV",
+        ],
+    )
+)
 
-OPCOES_FUNCAO_ELE_4X4_PADRAO = OPCOES_FUNCAO_ELE_4X2_PADRAO + [
-    "4 Interruptores + Tomada",
-    "4 Interruptores + 2 Tomadas",
-    "5 Interruptores",
-    "6 Interruptores",
-    "Dados + Interfone",
-    "Rede + Antena TV",
-]
+OPCOES_FUNCAO_ELE_4X4_PADRAO = list(
+    getattr(
+        cele,
+        "OPCOES_FUNCAO_ELE_4X4",
+        OPCOES_FUNCAO_ELE_4X2_PADRAO
+        + [
+            "3 Interruptores + Tomada",
+            "3 Interruptores + 2 Tomadas",
+            "3 Interruptores + 3 Tomadas",
+            "4 Interruptores + Tomada",
+            "4 Interruptores + 2 Tomadas",
+            "5 Interruptores",
+            "5 Interruptores + Tomada",
+            "6 Interruptores",
+            "Dados + Interfone",
+            "Rede + Antena TV",
+        ],
+    )
+)
 
 
 def _safe_json(obj) -> str:
@@ -89,12 +107,25 @@ def _montar_catalogos(dados: dict, opcoes_ele_4x2=None, opcoes_ele_4x4=None) -> 
             "Chuveiro Elétrico 6.800W": {"potencia_w": 6800.0, "tensao_pref": 220},
         }
 
+    # Opções de iluminação do projeto para associar a interruptores
+    opcoes_ilum_proj = ["Nenhuma / Não definida", "Iluminação Geral do Ambiente"]
+    for il_p in dados.get("iluminacao", []):
+        if il_p.get("ativo", True):
+            opcoes_ilum_proj.append(f"{il_p['id']} ({il_p.get('circuito') or 'IL'}) — {il_p.get('ambiente') or 'Geral'}: {il_p.get('modelo', '')[:28]}")
+    for gs_p in dados.get("gesso_complexo", []):
+        if gs_p.get("ativo", True) and gs_p.get("tem_led_indireto", False):
+            opcoes_ilum_proj.append(f"LED {gs_p['id']} — {gs_p.get('ambiente') or 'Geral'}: {gs_p.get('tipo_gesso', '')[:28]}")
+    opcoes_ilum_proj = list(dict.fromkeys(opcoes_ilum_proj))
+
+    espec_mods = dict(getattr(cele, "ESPEC_MODULOS_CAIXA", {}))
     cat_ele = {
         "f_4x2": list(opcoes_ele_4x2 or OPCOES_FUNCAO_ELE_4X2_PADRAO),
         "f_4x4": list(opcoes_ele_4x4 or OPCOES_FUNCAO_ELE_4X4_PADRAO),
+        "espec_modulos": espec_mods,
         "quadros": quadros_disp,
         "equipamentos": list(equips_map.keys()),
         "equip_specs": equips_map,
+        "opcoes_ilum_proj": opcoes_ilum_proj,
     }
     cat_mov = {
         "categorias": list(getattr(mmov, "OPCOES_CATEGORIA_MOVEL", ["Armário Baixo / Balcão", "Guarda-Roupa / Closet"])),
@@ -230,6 +261,10 @@ def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
             "equipamento": str(el.get("equipamento") or "Tomada de Uso Geral (TUG 100 VA)"),
             "potencia_w": round(float(el.get("potencia_w", 100.0)), 1),
             "tensao_v": int(el.get("tensao_v", 127)),
+            "qtd_tomadas_20a": int(el.get("qtd_tomadas_20a", 0) or 0),
+            "qtd_tomadas_220v": int(el.get("qtd_tomadas_220v", 0) or 0),
+            "comando_iluminacao": str(el.get("comando_iluminacao") or ""),
+            "comanda_exaustor": bool(el.get("comanda_exaustor", False)),
             "rotacao_graus": round(float(el.get("rotacao_graus", 0.0)) % 360.0, 1),
             "ativa": bool(el.get("ativa", True)),
         }
@@ -584,6 +619,99 @@ _TEMPLATE_HTML_MODAL_3D = """
             if (inp) inp.value = Number(val).toFixed(2);
         };
 
+        function contarModulosEle(funcao) {
+            const catE = parentWin.__gvCatEle || {};
+            const espec = catE.espec_modulos || {};
+            if (funcao && espec[funcao]) {
+                return { tomadas: Number(espec[funcao].tomadas || 0), interruptores: Number(espec[funcao].interruptores || 0) };
+            }
+            const fu = String(funcao || '').toUpperCase();
+            let nt = 0;
+            if (fu.includes('TOMADA')) {
+                if (fu.includes('TRIPL') || fu.includes('3 TOMAD')) nt = 3;
+                else if (fu.includes('2 TOMAD') || (fu.includes('DUPL') && !fu.includes('INTERRUPT'))) nt = 2;
+                else nt = 1;
+            }
+            let ni = 0;
+            if (fu.includes('INTERRUPT')) {
+                if (fu.includes('6 ')) ni = 6;
+                else if (fu.includes('5 ')) ni = 5;
+                else if (fu.includes('4 ')) ni = 4;
+                else if (fu.includes('3 ') || fu.includes('TRIPL')) ni = 3;
+                else if (fu.includes('2 ') || fu.includes('DUPL')) ni = 2;
+                else ni = 1;
+            }
+            return { tomadas: nt, interruptores: ni };
+        }
+
+        function preencherQtdTomSelect(selEl, maxN, valAtual) {
+            if (!selEl) return;
+            const nMax = Math.max(1, Number(maxN || 1));
+            const clamped = Math.max(1, Math.min(nMax, Number(valAtual || 1)));
+            let opts = '';
+            for (let k = 1; k <= nMax; k++) {
+                opts += '<option value="' + k + '"' + (k === clamped ? ' selected' : '') + '>' + k + (k === 1 ? ' tomada' : ' tomadas') + '</option>';
+            }
+            selEl.innerHTML = opts;
+        }
+
+        parentWin.__gvAtualizarResumoTomadasEle = function(syncTensao) {
+            const selFunc = parentDoc.getElementById('gv-ele-funcao');
+            const selEq = parentDoc.getElementById('gv-ele-equip');
+            const blTom = parentDoc.getElementById('gv-ele-bloco-tomadas');
+            const blInt = parentDoc.getElementById('gv-ele-bloco-interr');
+            const chk20 = parentDoc.getElementById('gv-ele-chk-20a');
+            const sel20 = parentDoc.getElementById('gv-ele-qtd-20a');
+            const chk220 = parentDoc.getElementById('gv-ele-chk-220v');
+            const sel220 = parentDoc.getElementById('gv-ele-qtd-220v');
+            const resEl = parentDoc.getElementById('gv-ele-resumo-tomadas');
+            const titTom = parentDoc.getElementById('gv-ele-tit-tomadas');
+            const selTens = parentDoc.getElementById('gv-ele-tensao');
+            if (!selFunc) return;
+
+            const cnt = contarModulosEle(selFunc.value);
+            const nt = cnt.tomadas;
+            const ni = cnt.interruptores;
+
+            if (blTom) blTom.style.display = nt > 0 ? 'block' : 'none';
+            if (titTom) titTom.textContent = '🔌 Tomadas da Caixa (Total fixo: ' + nt + (nt === 1 ? ' tomada' : ' tomadas') + ' — Padrão 10A / 127V):';
+
+            if (nt > 0 && chk20 && sel20 && chk220 && sel220) {
+                const cur20 = Math.max(1, Math.min(nt, parseInt(sel20.value || '1', 10) || 1));
+                const cur220 = Math.max(1, Math.min(nt, parseInt(sel220.value || '1', 10) || 1));
+                preencherQtdTomSelect(sel20, nt, cur20);
+                preencherQtdTomSelect(sel220, nt, cur220);
+                sel20.disabled = !chk20.checked;
+                sel20.style.opacity = chk20.checked ? '1' : '0.45';
+                sel220.disabled = !chk220.checked;
+                sel220.style.opacity = chk220.checked ? '1' : '0.45';
+
+                const q20 = chk20.checked ? Math.min(nt, parseInt(sel20.value || '1', 10)) : 0;
+                const q10 = nt - q20;
+                const q220 = chk220.checked ? Math.min(nt, parseInt(sel220.value || '1', 10)) : 0;
+                const q127 = nt - q220;
+
+                const pA = [];
+                if (q10 > 0) pA.push(q10 + '×10A');
+                if (q20 > 0) pA.push(q20 + '×20A');
+                const pV = [];
+                if (q127 > 0) pV.push(q127 + '×127V');
+                if (q220 > 0) pV.push(q220 + '×220V');
+
+                if (resEl) {
+                    resEl.textContent = 'Resultado (' + nt + ' total, sem somar): ' + pA.join(' + ') + '  |  ' + pV.join(' + ');
+                }
+                if (syncTensao && selTens) {
+                    if (q220 === nt) selTens.value = '220';
+                    else if (q220 === 0) selTens.value = '127';
+                }
+            }
+
+            const eqVal = selEq ? String(selEq.value || '') : '';
+            const mostraInt = (ni > 0) || eqVal.includes('Interruptor') || eqVal.includes('Exaustor') || eqVal.includes('Iluminação');
+            if (blInt) blInt.style.display = mostraInt ? 'block' : 'none';
+        };
+
         parentWin.__gvSyncEleCaixaOpcoes = function(elid) {
             const selCaixa = parentDoc.getElementById('gv-ele-caixa');
             const selFunc = parentDoc.getElementById('gv-ele-funcao');
@@ -596,18 +724,33 @@ _TEMPLATE_HTML_MODAL_3D = """
             if (tit && elid) {
                 tit.textContent = '⚡ Editar ' + elid + ' (Caixa ' + caixaAtual + ')';
             }
+            parentWin.__gvAtualizarResumoTomadasEle(false);
         };
 
         parentWin.__gvSyncEleEquip = function() {
             const selEq = parentDoc.getElementById('gv-ele-equip');
             const inpPot = parentDoc.getElementById('gv-ele-pot');
             const selTens = parentDoc.getElementById('gv-ele-tensao');
+            const chkEx = parentDoc.getElementById('gv-ele-cmd-exaustor');
             const catE = parentWin.__gvCatEle || {};
             const specs = catE.equip_specs || {};
             if (selEq && specs[selEq.value]) {
                 const sp = specs[selEq.value];
                 if (inpPot) inpPot.value = Number(sp.potencia_w).toFixed(0);
                 if (selTens) selTens.value = String(sp.tensao_pref);
+                if (chkEx && String(selEq.value).includes('Exaustor')) {
+                    chkEx.checked = true;
+                }
+            }
+            parentWin.__gvAtualizarResumoTomadasEle(false);
+        };
+
+        parentWin.__gvToggleExaustorEle = function() {
+            const chkEx = parentDoc.getElementById('gv-ele-cmd-exaustor');
+            const inpPot = parentDoc.getElementById('gv-ele-pot');
+            if (chkEx && inpPot && chkEx.checked) {
+                const vAtual = parseFloat(String(inpPot.value || '0').replace(',', '.')) || 0;
+                if (vAtual < 10) inpPot.value = '40';
             }
         };
 
@@ -855,11 +998,27 @@ _TEMPLATE_HTML_MODAL_3D = """
         };
 
         parentWin.__gvSalvarEle = function(elid) {
+            const funcVal = parentDoc.getElementById('gv-ele-funcao').value;
+            const cnt = contarModulosEle(funcVal);
+            const chk20 = parentDoc.getElementById('gv-ele-chk-20a');
+            const sel20 = parentDoc.getElementById('gv-ele-qtd-20a');
+            const chk220 = parentDoc.getElementById('gv-ele-chk-220v');
+            const sel220 = parentDoc.getElementById('gv-ele-qtd-220v');
+            const selCmdIl = parentDoc.getElementById('gv-ele-cmd-ilum');
+            const chkEx = parentDoc.getElementById('gv-ele-cmd-exaustor');
+            const q20 = (cnt.tomadas > 0 && chk20 && chk20.checked && sel20) ? Math.min(cnt.tomadas, parseInt(sel20.value || '1', 10) || 1) : 0;
+            const q220 = (cnt.tomadas > 0 && chk220 && chk220.checked && sel220) ? Math.min(cnt.tomadas, parseInt(sel220.value || '1', 10) || 1) : 0;
+            const cmdIl = (selCmdIl && selCmdIl.value && selCmdIl.value !== 'Nenhuma / Não definida') ? selCmdIl.value : '';
+
             enviarParaStreamlit({
                 action: 'EDIT_ELE',
                 id: elid,
                 caixa: parentDoc.getElementById('gv-ele-caixa').value,
-                funcao: parentDoc.getElementById('gv-ele-funcao').value,
+                funcao: funcVal,
+                qtd_tomadas_20a: q20,
+                qtd_tomadas_220v: q220,
+                comando_iluminacao: cmdIl,
+                comanda_exaustor: Boolean(chkEx && chkEx.checked),
                 quadro_id: parentDoc.getElementById('gv-ele-quadro').value,
                 circuito: parentDoc.getElementById('gv-ele-circuito').value,
                 equipamento: parentDoc.getElementById('gv-ele-equip').value,
@@ -1057,7 +1216,7 @@ _TEMPLATE_HTML_MODAL_3D = """
             modal.style.display = 'block';
         }
 
-        // ---- Modal 3: Caixas Elétricas (4x2 / 4x4 + Quadro + Circuito + Equipamento + Carga W) ----
+        // ---- Modal 3: Caixas Elétricas (4x2 / 4x4 + Módulos 10A/20A & 127V/220V + Comando Luz/Exaustor + Circuito) ----
         function abrirModalEle(elid) {
             const info = parentWin.__gvMetaEle && parentWin.__gvMetaEle[elid];
             if (!info) return;
@@ -1068,7 +1227,15 @@ _TEMPLATE_HTML_MODAL_3D = """
             const optsFunc = montarOpts(listaF, info.funcao);
             const optsQuadro = montarOpts(catE.quadros || ['QDG'], info.quadro_id || 'QDG');
             const optsEquip = montarOpts(catE.equipamentos || ['Tomada de Uso Geral (TUG 100 VA)'], info.equipamento || 'Tomada de Uso Geral (TUG 100 VA)');
+            const optsIlum = montarOpts(catE.opcoes_ilum_proj || ['Nenhuma / Não definida', 'Iluminação Geral do Ambiente'], info.comando_iluminacao || 'Nenhuma / Não definida');
             const tensAtual = String(info.tensao_v || 127);
+
+            const cntIni = contarModulosEle(info.funcao);
+            const ntIni = cntIni.tomadas;
+            const q20Ini = Math.min(ntIni, Math.max(0, Number(info.qtd_tomadas_20a || 0)));
+            const q220Ini = Math.min(ntIni, Math.max(0, Number(info.qtd_tomadas_220v || 0)));
+            const tem20Ini = q20Ini > 0;
+            const tem220Ini = q220Ini > 0;
 
             modal.innerHTML = `
                 <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:10px;">
@@ -1076,7 +1243,7 @@ _TEMPLATE_HTML_MODAL_3D = """
                     <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
                 </div>
 
-                <div style="display:grid; grid-template-columns:0.75fr 1.65fr; gap:8px; margin-bottom:10px;">
+                <div style="display:grid; grid-template-columns:0.70fr 1.70fr; gap:8px; margin-bottom:10px;">
                     <div>
                         <label style="display:block; font-size:11.5px; color:#cbd5e1; margin-bottom:3px;">Caixa:</label>
                         <select id="gv-ele-caixa" onchange="window.__gvSyncEleCaixaOpcoes('${escHtml(info.id)}')" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
@@ -1086,10 +1253,42 @@ _TEMPLATE_HTML_MODAL_3D = """
                     </div>
                     <div>
                         <label style="display:block; font-size:11.5px; color:#cbd5e1; margin-bottom:3px;">Função / Módulos:</label>
-                        <select id="gv-ele-funcao" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
+                        <select id="gv-ele-funcao" onchange="window.__gvAtualizarResumoTomadasEle(false)" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
                             ${optsFunc}
                         </select>
                     </div>
+                </div>
+
+                <div id="gv-ele-bloco-tomadas" style="display:${ntIni > 0 ? 'block' : 'none'}; background:#172554; padding:9px 11px; border-radius:8px; margin-bottom:10px; border:1px solid #3b82f6;">
+                    <div id="gv-ele-tit-tomadas" style="font-size:11px; color:#93c5fd; font-weight:bold; margin-bottom:6px;">🔌 Tomadas da Caixa (Padrão 10A / 127V):</div>
+                    <div style="display:grid; grid-template-columns:1.15fr 0.85fr; gap:6px; align-items:center; margin-bottom:6px;">
+                        <label style="font-size:12px; color:#f8fafc; cursor:pointer;">
+                            <input id="gv-ele-chk-20a" type="checkbox" ${tem20Ini ? 'checked' : ''} onchange="window.__gvAtualizarResumoTomadasEle(false)" /> Possui tomada(s) 20A?
+                        </label>
+                        <select id="gv-ele-qtd-20a" onchange="window.__gvAtualizarResumoTomadasEle(false)" style="width:100%; background:#0f172a; color:#fde047; border:1px solid #475569; border-radius:5px; padding:4px 6px; font-weight:bold;">
+                            <option value="${Math.max(1, q20Ini)}" selected>${Math.max(1, q20Ini)}</option>
+                        </select>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1.15fr 0.85fr; gap:6px; align-items:center; margin-bottom:7px;">
+                        <label style="font-size:12px; color:#f8fafc; cursor:pointer;">
+                            <input id="gv-ele-chk-220v" type="checkbox" ${tem220Ini ? 'checked' : ''} onchange="window.__gvAtualizarResumoTomadasEle(true)" /> Possui tomada(s) 220V?
+                        </label>
+                        <select id="gv-ele-qtd-220v" onchange="window.__gvAtualizarResumoTomadasEle(true)" style="width:100%; background:#0f172a; color:#38bdf8; border:1px solid #475569; border-radius:5px; padding:4px 6px; font-weight:bold;">
+                            <option value="${Math.max(1, q220Ini)}" selected>${Math.max(1, q220Ini)}</option>
+                        </select>
+                    </div>
+                    <div id="gv-ele-resumo-tomadas" style="font-size:11px; color:#4ade80; background:#0f172a; border-radius:5px; padding:5px 8px; font-weight:bold;"></div>
+                </div>
+
+                <div id="gv-ele-bloco-interr" style="display:none; background:#1e293b; padding:9px 11px; border-radius:8px; margin-bottom:10px; border:1px solid #ca8a04;">
+                    <div style="font-size:11px; color:#facc15; font-weight:bold; margin-bottom:6px;">💡 Comando dos Interruptores (Iluminação do Projeto / Exaustor):</div>
+                    <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Iluminação / LED do Projeto Comandada:</label>
+                    <select id="gv-ele-cmd-ilum" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:5px; margin-bottom:7px;">
+                        ${optsIlum}
+                    </select>
+                    <label style="font-size:12px; color:#fef08a; cursor:pointer;">
+                        <input id="gv-ele-cmd-exaustor" type="checkbox" ${info.comanda_exaustor ? 'checked' : ''} onchange="window.__gvToggleExaustorEle()" /> Aciona Exaustor de Banheiro (+40W)
+                    </label>
                 </div>
 
                 <div style="background:#1e293b; padding:9px 11px; border-radius:8px; margin-bottom:10px; border:1px solid #334155;">
@@ -1170,6 +1369,7 @@ _TEMPLATE_HTML_MODAL_3D = """
                 </div>
             `;
             modal.style.display = 'block';
+            parentWin.__gvAtualizarResumoTomadasEle(false);
         }
 
         // ---- Modal 4: Móveis & Marcenaria ----

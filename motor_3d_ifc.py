@@ -677,11 +677,17 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
                 "ambiente": el.get("ambiente", ""),
                 "info": (
                     f"<b>⚡ {el['id']} ({caixa})</b><br>"
-                    f"Função: {funcao}<br>"
-                    f"Quadro: {el.get('quadro_id') or 'QDG'} | Circuito: {el.get('circuito') or '-'}<br>"
+                    f"Função: {funcao}"
+                    + (f"<br>Tomadas: {mel.resumir_tomadas_caixa(funcao, el.get('qtd_tomadas_20a', 0), el.get('qtd_tomadas_220v', 0))}" if (mel is not None and mel.obter_contagem_modulos_caixa(funcao)[0] > 0) else "")
+                    + (
+                        f"<br>Comanda: {' + '.join([x for x in [str(el.get('comando_iluminacao') or '').strip(), 'Exaustor de Banheiro' if el.get('comanda_exaustor') else ''] if x and x != 'Nenhuma / Não definida'])}"
+                        if (str(el.get("comando_iluminacao") or "").strip() not in ("", "Nenhuma / Não definida") or el.get("comanda_exaustor"))
+                        else ""
+                    )
+                    + f"<br>Quadro: {el.get('quadro_id') or 'QDG'} | Circuito: {el.get('circuito') or '-'}<br>"
                     f"Carga: {el.get('equipamento') or 'TUG'} ({float(el.get('potencia_w', 100)):.0f}W / {int(el.get('tensao_v', 127))}V)<br>"
                     f"Ambiente: {el.get('ambiente') or '(Sem ambiente)'} | H: {alt_m:.2f}m<br>"
-                    f"<i>Clique na caixa para editar circuito, carga e altura</i>"
+                    f"<i>Clique na caixa para editar módulos, 20A/220V, comando e carga</i>"
                 ),
             }
         )
