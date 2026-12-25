@@ -94,41 +94,229 @@ def _limpar_coords_anel(coords) -> list[tuple[float, float]]:
     return out
 
 
+_CODIGOS_BINARIOS_DXF = frozenset({310, 311, 312, 313, 314, 315, 316, 317, 318, 319, 1004})
+_SECOES_IGNORAR_DXF = frozenset({"THUMBNAILIMAGE", "ACDSDATA"})
+
+
+def _decodificar_dxf_texto(dxf_bytes: bytes) -> str:
+    for enc in ("utf-8-sig", "utf-8", "cp1252", "latin-1"):
+        try:
+            return dxf_bytes.decode(enc)
+        except Exception:
+            continue
+    return dxf_bytes.decode("latin-1", errors="replace")
+
+
+def _sanitizar_dxf_ascii(dxf_bytes: bytes) -> str:
+    """
+    Remove seções binárias desnecessárias (THUMBNAILIMAGE, ACDSDATA) e neutraliza tags
+    binárias corrompidas (códigos 310..319 e 1004) que causam `Invalid binary data` no ezdxf.
+    """
+    texto = _decodificar_dxf_texto(dxf_bytes).replace("\r\n", "\n").replace("\r", "\n")
+    linhas = texto.split("\n")
+    n = len(linhas)
+    out: list[str] = []
+    i = 0
+    pulando_secao = False
+
+    while i + 1 < n:
+        cod_str = linhas[i].strip()
+        val_str = linhas[i + 1]
+        i += 2
+
+        try:
+            cod = int(cod_str)
+        except ValueError:
+            if not pulando_secao:
+                out.append(cod_str)
+                out.append(val_str)
+            continue
+
+        val_up = val_str.strip().upper()
+        if pulando_secao:
+            if cod == 0 and val_up == "ENDSEC":
+                pulando_secao = False
+            continue
+
+        if cod == 0 and val_up == "SECTION" and (i + 1 < n):
+            prox_cod = linhas[i].strip()
+            prox_val = linhas[i + 1].strip().upper()
+            if prox_cod == "2" and prox_val in _SECOES_IGNORAR_DXF:
+                pulando_secao = True
+                i += 2
+                continue
+
+        if cod in _CODIGOS_BINARIOS_DXF:
+            v_hex = val_str.strip()
+            if not v_hex or (len(v_hex) % 2 != 0) or any(ch not in "0123456789abcdefABCDEF" for ch in v_hex):
+                val_str = ""
+
+        out.append(cod_str)
+        out.append(val_str)
+
+    return "\n".join(out) + "\n"
+
+
+def _ler_dxf_resiliente(dxf_bytes: bytes):
+    """
+    Abre bytes de um arquivo DXF de forma resiliente (tolerando dados binários/proxy corrompidos):
+    1) `ezdxf.recover.read(BytesIO)` (leitor tolerante oficial)
+    2) `ezdxf.read(StringIO)` padrão
+    3) Sanitização de chunks binários (310..319 / 1004 / THUMBNAILIMAGE / ACDSDATA) + recover/read
+    """
+    if not dxf_bytes:
+        return None
+    import ezdxf
+
+    # 1. Tenta ezdxf.recover.read diretamente nos bytes
+    try:
+        from ezdxf import recover as _ez_recover
+        doc, _ = _ez_recover.read(io.BytesIO(dxf_bytes))
+        if doc is not None:
+            return doc
+    except Exception:
+        pass
+
+    # 2. Tenta leitura padrão ASCII
+    try:
+        texto_raw = _decodificar_dxf_texto(dxf_bytes)
+        return ezdxf.read(io.StringIO(texto_raw))
+    except Exception:
+        pass
+
+    # 3. Sanitiza chunks binários / THUMBNAILIMAGE / ACDSDATA e re-tenta
+    try:
+        texto_limpo = _sanitizar_dxf_ascii(dxf_bytes)
+        try:
+            from ezdxf import recover as _ez_recover
+            doc, _ = _ez_recover.read(io.BytesIO(texto_limpo.encode("utf-8", errors="ignore")))
+            if doc is not None:
+                return doc
+        except Exception:
+            pass
+        return ezdxf.read(io.StringIO(texto_limpo))
+    except Exception:
+        return None
+
+
+def _extrair_entidades_laje_fallback_ascii(dxf_bytes: bytes, alvo_norm: set[str], escala: float):
+    """Fallback em Python puro caso um DXF muito corrompido falhe no ezdxf."""
+    texto = _decodificar_dxf_texto(dxf_bytes).replace("\r\n", "\n").replace("\r", "\n")
+    linhas = texto.split("\n")
+    n = len(linhas)
+    i = 0
+    em_entities = False
+    ent_tipo = None
+    ent_layer = ""
+    pts_lw: list[tuple[float, float]] = []
+    cur_x = None
+    flag_70 = 0
+    ln_x1 = ln_y1 = ln_x2 = ln_y2 = None
+
+    polys_fb: list[tuple[Polygon, str]] = []
+    segs_fb: list[LineString] = []
+
+    def _flush():
+        if not ent_tipo or _norm_txt(ent_layer) not in alvo_norm:
+            return
+        if ent_tipo == "LWPOLYLINE" and len(pts_lw) >= 2:
+            fech = bool(flag_70 & 1) or (len(pts_lw) >= 3 and math.hypot(pts_lw[0][0] - pts_lw[-1][0], pts_lw[0][1] - pts_lw[-1][1]) < 0.03)
+            if fech and len(pts_lw) >= 3:
+                try:
+                    p = Polygon(pts_lw).buffer(0)
+                    for sp in _iterar_poligonos_sh(p):
+                        if sp.area >= 0.05:
+                            polys_fb.append((sp, ent_layer))
+                except Exception:
+                    pass
+            else:
+                for k in range(len(pts_lw) - 1):
+                    if math.hypot(pts_lw[k + 1][0] - pts_lw[k][0], pts_lw[k + 1][1] - pts_lw[k][1]) >= 0.01:
+                        segs_fb.append(LineString([pts_lw[k], pts_lw[k + 1]]))
+        elif ent_tipo == "LINE" and None not in (ln_x1, ln_y1, ln_x2, ln_y2):
+            p1, p2 = (ln_x1 * escala, ln_y1 * escala), (ln_x2 * escala, ln_y2 * escala)
+            if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) >= 0.01:
+                segs_fb.append(LineString([p1, p2]))
+
+    while i + 1 < n:
+        c_s = linhas[i].strip()
+        v_s = linhas[i + 1].strip()
+        i += 2
+        if not em_entities:
+            if c_s == "2" and v_s.upper() == "ENTITIES":
+                em_entities = True
+            continue
+        if c_s == "0":
+            _flush()
+            if v_s.upper() == "ENDSEC":
+                break
+            ent_tipo = v_s.upper()
+            ent_layer = ""
+            pts_lw = []
+            cur_x = None
+            flag_70 = 0
+            ln_x1 = ln_y1 = ln_x2 = ln_y2 = None
+        elif c_s == "8":
+            ent_layer = v_s
+        elif ent_tipo == "LWPOLYLINE":
+            if c_s == "70":
+                try:
+                    flag_70 = int(v_s)
+                except ValueError:
+                    pass
+            elif c_s == "10":
+                try:
+                    cur_x = float(v_s) * escala
+                except ValueError:
+                    cur_x = None
+            elif c_s == "20" and cur_x is not None:
+                try:
+                    pts_lw.append((cur_x, float(v_s) * escala))
+                except ValueError:
+                    pass
+                cur_x = None
+        elif ent_tipo == "LINE":
+            try:
+                if c_s == "10": ln_x1 = float(v_s)
+                elif c_s == "20": ln_y1 = float(v_s)
+                elif c_s == "11": ln_x2 = float(v_s)
+                elif c_s == "21": ln_y2 = float(v_s)
+            except ValueError:
+                pass
+    _flush()
+    return polys_fb, segs_fb
+
+
 def extrair_poligonos_laje_dxf(
     dxf_bytes: bytes,
     layers_alvo: list[str],
     escala: float = 1.0,
     prefixo_id: str = "LP",
+    doc_precarregado=None,
 ) -> list[dict]:
     """
     Lê todas as polilinhas fechadas (e contornos fechados formados por LINEs) nas layers especificadas
     do DXF e retorna a lista normalizada de lajes com suas dimensões reais.
     """
-    if not dxf_bytes or not layers_alvo:
+    if (not dxf_bytes and doc_precarregado is None) or not layers_alvo:
         return []
-
-    import ezdxf
 
     alvo_norm = {_norm_txt(ly) for ly in layers_alvo if ly}
     if not alvo_norm:
         return []
 
-    texto = None
-    for enc in ("utf-8", "latin-1", "cp1252"):
-        try:
-            texto = dxf_bytes.decode(enc)
-            break
-        except Exception:
-            continue
-    if texto is None:
-        return []
-
-    doc = ezdxf.read(io.StringIO(texto))
-    msp = doc.modelspace()
-
+    doc = doc_precarregado if doc_precarregado is not None else _ler_dxf_resiliente(dxf_bytes)
     polys_brutos: list[tuple[Polygon, str]] = []
     segs_abertos: list[LineString] = []
     layer_abertos = layers_alvo[0]
+
+    if doc is None:
+        polys_brutos, segs_abertos = _extrair_entidades_laje_fallback_ascii(dxf_bytes, alvo_norm, escala)
+        msp = []
+    else:
+        msp = doc.modelspace()
+
+
 
     def _coletar_entidade(ent, layer_herdado: str | None = None):
         nonlocal layer_abertos
@@ -223,9 +411,12 @@ def extrair_lajes_do_dxf(
     layers_sup: list[str],
     escala: float = 1.0,
 ) -> tuple[list[dict], list[dict]]:
-    """Extrai simultaneamente as lajes de piso e lajes superiores a partir das layers escolhidas."""
-    lp = extrair_poligonos_laje_dxf(dxf_bytes, layers_piso, escala=escala, prefixo_id="LP")
-    ls = extrair_poligonos_laje_dxf(dxf_bytes, layers_sup, escala=escala, prefixo_id="LS")
+    """Extrai simultaneamente as lajes de piso e lajes superiores lendo o DXF apenas uma vez."""
+    if not dxf_bytes or (not layers_piso and not layers_sup):
+        return [], []
+    doc = _ler_dxf_resiliente(dxf_bytes)
+    lp = extrair_poligonos_laje_dxf(dxf_bytes, layers_piso, escala=escala, prefixo_id="LP", doc_precarregado=doc) if layers_piso else []
+    ls = extrair_poligonos_laje_dxf(dxf_bytes, layers_sup, escala=escala, prefixo_id="LS", doc_precarregado=doc) if layers_sup else []
     return lp, ls
 
 
