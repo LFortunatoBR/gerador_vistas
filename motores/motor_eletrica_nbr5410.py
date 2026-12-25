@@ -66,6 +66,23 @@ def _prisma_eixo(xmin, ymin, xmax, ymax, z0, z1):
     return v, q
 
 
+def _prisma_rotacionado_z(cx: float, cy: float, larg: float, prof: float, z0: float, z1: float, rotacao_graus: float = 0.0):
+    """Cria prisma 3D centrado em (cx, cy) rotacionado em torno do eixo Z (rotacao_graus em graus)."""
+    if larg <= 1e-4 or prof <= 1e-4 or z1 <= z0 + 1e-4:
+        return [], []
+    rad = math.radians(float(rotacao_graus) % 360.0)
+    c, s = math.cos(rad), math.sin(rad)
+    hw, hp = larg / 2.0, prof / 2.0
+    cantos_loc = [(-hw, -hp), (hw, -hp), (hw, hp), (-hw, hp)]
+    xy = [(cx + ux * c - uy * s, cy + ux * s + uy * c) for ux, uy in cantos_loc]
+    v = [(p[0], p[1], z0) for p in xy] + [(p[0], p[1], z1) for p in xy]
+    q = [
+        (0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
+        (2, 3, 7, 6), (1, 2, 6, 5), (3, 0, 4, 7),
+    ]
+    return v, q
+
+
 def _obter_cfg_eletrica(cfg_global: dict) -> dict:
     ce = cfg_global.setdefault("eletrica_nbr5410", {})
     ce.setdefault("sistema_fornecimento", "Bifásico 127/220V (2F+N+T)")
@@ -109,6 +126,7 @@ def criar_quadro_padrao(
     pai_id: str = "",
     nome: str = "",
     ambiente: str = "",
+    rotacao_graus: float = 0.0,
 ) -> dict:
     tipo_u = str(tipo or "QDS").upper()
     if tipo_u == "ENTRADA":
@@ -135,6 +153,7 @@ def criar_quadro_padrao(
         "cx": round(float(cx), 4),
         "cy": round(float(cy), 4),
         "z_inst": round(float(z_inst), 3),
+        "rotacao_graus": round(float(rotacao_graus) % 360.0, 1),
         "distancia_pai_manual_m": 0.0,
         "tem_dps": True,
         "tem_idr": True,
@@ -164,6 +183,7 @@ def normalizar_quadro_dict(q: dict, idx: int = 1) -> dict:
     q["cx"] = round(float(q.get("cx", 2.0)), 4)
     q["cy"] = round(float(q.get("cy", 2.0)), 4)
     q["z_inst"] = round(max(0.20, min(3.50, float(q.get("z_inst", 1.50)))), 3)
+    q["rotacao_graus"] = round(float(q.get("rotacao_graus", 0.0)) % 360.0, 1)
     q["distancia_pai_manual_m"] = round(max(0.0, min(300.0, float(q.get("distancia_pai_manual_m", 0.0)))), 2)
     q["tem_dps"] = bool(q.get("tem_dps", True))
     q["tem_idr"] = bool(q.get("tem_idr", True))
@@ -1740,7 +1760,8 @@ def gerar_malhas_3d_eletrica_redes(dados: dict, cfg_global: dict) -> dict:
         else:
             larg, prof, alt = 0.34, 0.11, 0.42
 
-        v, qu = _prisma_eixo(cx - larg / 2.0, cy - prof / 2.0, cx + larg / 2.0, cy + prof / 2.0, z0, z0 + alt)
+        rot_z = float(q.get("rotacao_graus", 0.0))
+        v, qu = _prisma_rotacionado_z(cx, cy, larg, prof, z0, z0 + alt, rotacao_graus=rot_z)
         if v:
             malhas_q.append((v, qu))
 
@@ -1758,7 +1779,7 @@ def gerar_malhas_3d_eletrica_redes(dados: dict, cfg_global: dict) -> dict:
                 "x": cx,
                 "y": cy,
                 "z": round(z0 + alt + 0.08, 4),
-                "info": f"<b>⚡ {q['id']} — {q['nome']}</b><br>{extra_info}",
+                "info": f"<b>⚡ {q['id']} — {q['nome']}</b> (Rot. Z: {rot_z:.0f}°)<br>{extra_info}",
             }
         )
 
