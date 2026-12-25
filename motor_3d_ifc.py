@@ -40,6 +40,11 @@ try:
 except Exception:
     mel = None
 
+try:
+    from motores import motor_marmoraria as mmarm
+except Exception:
+    mmarm = None
+
 
 # ==============================================================================
 # UTILITÁRIOS GEOMÉTRICOS 3D (VÉRTICES MÍNIMOS / PRISMAS QUADRILÁTEROS)
@@ -452,6 +457,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "iluminacao": [],
         "hvac": [],
         "quadros_eletricos": [],
+        "marmoraria": [],
         "telhado": [],
         "telhado_oitoes": [],
     }
@@ -706,6 +712,13 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         except Exception:
             pass
 
+    # 10c. Marmoraria / Pedras Ornamentais (motores/motor_marmoraria.py)
+    pontos_marmoraria = []
+    if mmarm is not None and dados.get("marmoraria"):
+        marm_3d = mmarm.gerar_malhas_3d_marmoraria(dados.get("marmoraria", []))
+        malhas["marmoraria"] = marm_3d.get("malhas", [])
+        pontos_marmoraria = marm_3d.get("pontos_marmoraria", [])
+
     # 11. Múltiplos Telhados
     telhado_info = gerar_geometria_telhados(dados, cfg_global, z_base_padrao=z_topo_laje)
     malhas["telhado"] = telhado_info["faces"]
@@ -723,6 +736,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "pontos_iluminacao": pontos_iluminacao,
         "pontos_hvac": pontos_hvac,
         "pontos_quadros": pontos_quadros,
+        "pontos_marmoraria": pontos_marmoraria,
         "eletrodutos_3d": eletrodutos_3d,
     }
 
@@ -880,6 +894,7 @@ def criar_figura_3d_plotly(
         ("iluminacao", "Luminárias (Spots / Plafons)", "#fef08a", 0.88, "#ca8a04", 1.6, True),
         ("hvac", "Ar-Condicionado (Evap. / Cond.)", "#22d3ee", 0.82, "#0891b2", 1.8, True),
         ("quadros_eletricos", "Quadros de Luz (Entrada / QDG / QDS)", "#2563eb", 0.90, "#1e3a8a", 2.2, True),
+        ("marmoraria", "Marmoraria / Pedras (Bancadas, Ilhargas, Soleiras)", "#334155", 0.88, "#0f172a", 2.0, True),
     ]
 
     for chave, nome_leg, cor, opac, cor_borda, larg_borda, vis in camadas_extras:
@@ -973,6 +988,22 @@ def criar_figura_3d_plotly(
                     hovertext=[p["info"] for p in pts_hvac],
                     hoverinfo="text",
                     legendgroup="hvac", showlegend=False,
+                )
+            )
+
+    if "marmoraria" not in ocultas:
+        pts_marm = modelo_3d.get("pontos_marmoraria", [])
+        if pts_marm:
+            fig.add_trace(
+                go.Scatter3d(
+                    x=[p["x"] for p in pts_marm],
+                    y=[p["y"] for p in pts_marm],
+                    z=[p["z"] for p in pts_marm],
+                    mode="markers",
+                    marker=dict(size=6, color="#cbd5e1", symbol="diamond", line=dict(color="#0f172a", width=1.4)),
+                    hovertext=[p["info"] for p in pts_marm],
+                    hoverinfo="text",
+                    legendgroup="marmoraria", showlegend=False,
                 )
             )
 
@@ -1149,6 +1180,7 @@ def exportar_maquete_3d_dxf(modelo_3d: dict) -> bytes:
         "iluminacao": ("3D_ILUMINACAO", 50),
         "hvac": ("3D_HVAC", 4),
         "quadros_eletricos": ("3D_QUADROS_ELETRICOS", 5),
+        "marmoraria": ("3D_MARMORARIA", 250),
     }
 
     for layer, cor in list(mapa_layers.values()) + [("3D_TELHADO", 14), ("3D_TELHADO_OITOES", 8)]:
@@ -1379,6 +1411,14 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
             if pl_m and pds_m:
                 nome_m = normalizar_texto(mov_n.get("nome", mov_n["id"]))
                 elementos.append(add(f"IFCFURNISHINGELEMENT('{_ifc_guid()}',#{owner},'{nome_m}',$,$,#{pl_m},#{pds_m},$)"))
+
+    # Marmoraria (IFCFURNISHINGELEMENT — Bancadas, Ilhargas, Soleiras, Peitoris)
+    faces_mr = []
+    for vm, qm in malhas.get("marmoraria", []):
+        faces_mr.extend(_malha_para_faces_3d(vm, qm))
+    pl_mr, pds_mr = criar_superficie_faces(faces_mr)
+    if pl_mr and pds_mr:
+        elementos.append(add(f"IFCFURNISHINGELEMENT('{_ifc_guid()}',#{owner},'Marmoraria_Pedras',$,$,#{pl_mr},#{pds_mr},$)"))
 
     # Quadros Elétricos (IFCELECTRICDISTRIBUTIONBOARD)
     faces_qd = []

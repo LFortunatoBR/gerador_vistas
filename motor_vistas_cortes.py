@@ -41,6 +41,11 @@ try:
 except Exception:
     mlaj = None
 
+try:
+    from motores import motor_marmoraria as mmarm
+except Exception:
+    mmarm = None
+
 
 # ==============================================================================
 # CONFIGURAÇÕES DE LAYERS, CORES E OPÇÕES DE SAÍDA (2D PLOTLY & DXF)
@@ -72,6 +77,7 @@ LAYERS_PADRAO_SAIDA = {
     "led_indireto": ("ARQ_LED_INDIRETO", 2),
     "iluminacao": ("ARQ_ILUMINACAO", 50),
     "hvac": ("ARQ_HVAC_VISTA", 4),
+    "marmoraria": ("ARQ_MARMORARIA_VISTA", 250),
 }
 
 CORES_PLOTLY_CAMADA = {
@@ -97,6 +103,7 @@ CORES_PLOTLY_CAMADA = {
     "led_indireto": "#facc15",
     "iluminacao": "#fef08a",
     "hvac": "#22d3ee",
+    "marmoraria": "#cbd5e1",
 }
 
 OPCOES_DXF_PADRAO = {
@@ -1077,6 +1084,19 @@ def gerar_vista_ou_corte(
                 amb_alvo=amb_alvo,
             )
         )
+
+    if mmarm is not None and dados.get("marmoraria"):
+        itens_mr, segs_corte_mr = mmarm.projetar_marmoraria_para_vista_2d(
+            dados.get("marmoraria", []),
+            proj_fn=proj,
+            L_plano=L_plano,
+            profundidade=profundidade,
+            eh_vista_interna=eh_vista_interna,
+            eh_fachada=eh_fachada,
+            amb_alvo=amb_alvo,
+        )
+        itens_vista.extend(itens_mr)
+        segmentos.extend(segs_corte_mr)
 
     for obj in dados.get("objetos_vista", []):
         if eh_fachada and not bool(obj.get("visivel_fachada", False)):

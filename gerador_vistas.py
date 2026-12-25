@@ -29,6 +29,7 @@ from abas import aba_eletrica_nbr5410 as ui_ele_nbr
 from abas import aba_esquadrias as ui_esq
 from abas import aba_gesso_luz as ui_gesso
 from abas import aba_hvac_analises as ui_hvac
+from abas import aba_marmoraria as ui_marm
 from abas import aba_moveis as ui_moveis
 from abas import aba_pavimentos as ui_pav
 
@@ -69,6 +70,8 @@ if "versao_editor_hvac" not in st.session_state:
     st.session_state.versao_editor_hvac = 0
 if "versao_editor_quadros" not in st.session_state:
     st.session_state.versao_editor_quadros = 0
+if "versao_editor_marm" not in st.session_state:
+    st.session_state.versao_editor_marm = 0
 if "versao_widgets_dxf" not in st.session_state:
     st.session_state.versao_widgets_dxf = 0
 if "historico_ambientes" not in st.session_state:
@@ -512,7 +515,7 @@ def _renomear_ambiente_em_todo_projeto(dados_atual: dict, nome_antigo: str, nome
     for el in dados_atual.get("eletrica", []):
         if el.get("ambiente") == nome_antigo:
             el["ambiente"] = novo
-    for ch_extra in ("moveis", "gesso_complexo", "iluminacao", "hvac", "quadros_eletricos"):
+    for ch_extra in ("moveis", "gesso_complexo", "iluminacao", "hvac", "quadros_eletricos", "marmoraria"):
         for it in dados_atual.get(ch_extra, []):
             if it.get("ambiente") == nome_antigo:
                 it["ambiente"] = novo
@@ -1169,11 +1172,12 @@ m5.metric("Pilares / Vigas", f"{len(dados['pilares'])} / {len(dados['vigas'])}")
 m6.metric("Pontos Elétricos", sum(1 for el in dados.get("eletrica", []) if el.get("ativa", True)))
 m7.metric("Móveis Ativos", len(mov_ativos))
 
-aba_3d, aba_esq, aba_moveis, aba_gesso, aba_hvac, aba_ele_nbr, aba_param, aba_cortes, aba_export = st.tabs(
+aba_3d, aba_esq, aba_moveis, aba_marm, aba_gesso, aba_hvac, aba_ele_nbr, aba_param, aba_cortes, aba_export = st.tabs(
     [
         "🧊 Maquete 3D (Raio-X BIM)",
         "🚪🪟 Portas & Janelas",
         "🪑 Móveis & Marcenaria",
+        "🪨 Marmoraria (Pedras)",
         "💡 Gesso Complexo & Iluminação",
         "❄️ AC & Análises (Lux / BTU)",
         "⚡ Elétrica & NBR 5410",
@@ -1207,6 +1211,16 @@ with aba_moveis:
         cfg,
         mmov,
         mp2d,
+        _limpar_cache_lotes,
+    )
+
+with aba_marm:
+    pschema.executar_aba_segura(
+        st,
+        "Marmoraria",
+        ui_marm.renderizar_aba_marmoraria,
+        dados,
+        cfg,
         _limpar_cache_lotes,
     )
 
@@ -2062,6 +2076,7 @@ dados_ativos = {
     "gesso_complexo": [g for g in dados.get("gesso_complexo", []) if g.get("ativo", True)],
     "iluminacao": [il for il in dados.get("iluminacao", []) if il.get("ativo", True)],
     "hvac": [eq for eq in dados.get("hvac", []) if eq.get("ativo", True)],
+    "marmoraria": [mr for mr in dados.get("marmoraria", []) if mr.get("ativo", True)],
     "telhados": [t for t in dados.get("telhados", []) if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"],
 }
 
