@@ -1,6 +1,7 @@
 import re
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 from catalogos import catalogo_infra as cinfra
 from motores import motor_gesso_iluminacao as mgl
@@ -84,6 +85,8 @@ def renderizar_aba_gesso_luz(dados: dict, cfg: dict, limpar_cache_fn=None) -> No
                         "tensao_led": g["tensao_led"],
                         "lado_cortineiro": g["lado_cortineiro"],
                         "led_m": mgl.calcular_perimetro_led_gesso(g, mapa_amb.get(g["ambiente"]))[0],
+                        "acabamento": g.get("acabamento", "Chapa ST 12,5/15mm + Perfil F530 + Pintura PVA Branco Neve"),
+                        "obs": g.get("obs", ""),
                     }
                     for g in dados["gesso_complexo"]
                 ]
@@ -107,11 +110,13 @@ def renderizar_aba_gesso_luz(dados: dict, cfg: dict, limpar_cache_fn=None) -> No
                     "tensao_led": st.column_config.SelectboxColumn("Tensão", options=["12V", "24V"]),
                     "lado_cortineiro": st.column_config.SelectboxColumn("Lado Cort.", options=["Norte (+Y)", "Sul (-Y)", "Leste (+X)", "Oeste (-X)"]),
                     "led_m": st.column_config.NumberColumn("Perím. LED (m)", disabled=True, format="%.2f"),
+                    "acabamento": st.column_config.TextColumn("Acabamento / Cor"),
+                    "obs": st.column_config.TextColumn("Obs. p/ Gesseiro"),
                 },
             )
             for i, row in ed_g.iterrows():
                 gi = dados["gesso_complexo"][i]
-                for col in ("ativo", "ambiente", "tipo_gesso", "altura_forro_m", "largura_faixa", "altura_testeira", "tem_led_indireto", "potencia_led_wm", "fluxo_led_lmm", "tensao_led", "lado_cortineiro"):
+                for col in ("ativo", "ambiente", "tipo_gesso", "altura_forro_m", "largura_faixa", "altura_testeira", "tem_led_indireto", "potencia_led_wm", "fluxo_led_lmm", "tensao_led", "lado_cortineiro", "acabamento", "obs"):
                     gi[col] = row[col]
                 mgl.normalizar_gesso_complexo(gi, idx=i + 1)
 
@@ -263,3 +268,56 @@ def renderizar_aba_gesso_luz(dados: dict, cfg: dict, limpar_cache_fn=None) -> No
         type="primary",
         use_container_width=True,
     )
+
+
+    st.divider()
+    st.subheader("📐 4. Detalhamento Executivo de Gesso para Gesseiro (Quadro + Cortes Construtivos DXF 1:1)")
+    st.caption(
+        "Gere a **Tabela Executiva de Forros & Sancas** acompanhada dos **Cortes Construtivos Cotados em 1:1** "
+        "(laje, tirantes F530, placas de gesso, rebaixos, testeiras, posição da fita LED e cortineiros) para repassar diretamente ao gesseiro."
+    )
+
+    cg1, cg2, cg3, cg4 = st.columns([1.2, 1.0, 0.85, 0.85])
+    inc_simples_g = cg1.checkbox("Incluir forros lisos (1,5 cm) dos demais ambientes", value=True, key="chk_gesso_inc_simples")
+    inc_quadro_g = cg2.checkbox("Incluir Tabela na prancha DXF", value=True, key="chk_gesso_inc_quadro")
+    cols_dxf_g = cg3.number_input("Colunas DXF", 1, 4, 2, 1, key="num_cols_dxf_gesso")
+    esc_dxf_g = cg4.number_input("Escala DXF", 0.5, 5.0, 1.0, 0.25, key="num_esc_dxf_gesso")
+
+    cols_gt, rows_gt, itens_gt = mgl.montar_dados_quadro_gesso(dados, cfg, incluir_forros_simples=inc_simples_g)
+    if itens_gt:
+        df_qg = pd.DataFrame(rows_gt, columns=cols_gt)
+        st.dataframe(df_qg, use_container_width=True, hide_index=True)
+
+        bd1, bd2 = st.columns([1.5, 1.0])
+        bytes_dxf_ges = mgl.exportar_detalhes_gesso_dxf(
+            dados,
+            cfg,
+            incluir_forros_simples=inc_simples_g,
+            incluir_quadro=inc_quadro_g,
+            colunas=int(cols_dxf_g),
+            escala=float(esc_dxf_g),
+        )
+        bd1.download_button(
+            f"⬇️ Baixar Prancha Executiva p/ Gesseiro (.DXF 1:1 — {len(itens_gt)} itens)",
+            data=bytes_dxf_ges,
+            file_name="DETALHAMENTO_GESSO_GESSEIRO.dxf",
+            mime="application/dxf",
+            type="primary",
+            use_container_width=True,
+        )
+        bd2.download_button(
+            "⬇️ Baixar Quadro de Gesso (.CSV)",
+            data=df_qg.to_csv(index=False, sep=";").encode("utf-8-sig"),
+            file_name="QUADRO_EXECUTIVO_GESSO.csv",
+            mime="text/csv",
+            use_container_width=True,
+        )
+
+        tema_esc_g = st.toggle("Fundo Escuro nos Cortes Construtivos", value=True, key="tog_tema_svg_gesso")
+        cols_svg_g = st.columns(2)
+        for idx_sg, it_sg in enumerate(itens_gt):
+            svg_det = mgl.gerar_svg_detalhe_gesso(it_sg, largura_px=470, altura_px=290, tema_escuro=tema_esc_g)
+            with cols_svg_g[idx_sg % 2]:
+                components.html(f"<div style='text-align:center;'>{svg_det}</div>", height=300)
+    else:
+        st.info("Adicione um gesso complexo acima ou ative o forro de gesso nos ambientes para gerar o detalhamento do gesseiro.")
