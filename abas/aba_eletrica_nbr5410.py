@@ -157,6 +157,7 @@ def renderizar_aba_eletrica_nbr5410(
                     "cx": float(q["cx"]),
                     "cy": float(q["cy"]),
                     "z_inst": float(q["z_inst"]),
+                    "rotacao_graus": float(q.get("rotacao_graus", 0.0)),
                     "distancia_pai_manual_m": float(q.get("distancia_pai_manual_m", 0.0)),
                     "tem_dps": bool(q.get("tem_dps", True)),
                     "tem_idr": bool(q.get("tem_idr", True)),
@@ -180,6 +181,7 @@ def renderizar_aba_eletrica_nbr5410(
                 "cx": st.column_config.NumberColumn("X (m)", step=0.05, format="%.3f"),
                 "cy": st.column_config.NumberColumn("Y (m)", step=0.05, format="%.3f"),
                 "z_inst": st.column_config.NumberColumn("Alt. Z (m)", min_value=0.2, max_value=3.5, step=0.05, format="%.2f"),
+                "rotacao_graus": st.column_config.NumberColumn("Rot. Z (°)", min_value=0.0, max_value=360.0, step=15.0, format="%.0f"),
                 "distancia_pai_manual_m": st.column_config.NumberColumn("Dist. Manual Pai (m) [0=Auto]", min_value=0.0, max_value=300.0, step=0.5, format="%.1f"),
                 "tem_dps": st.column_config.CheckboxColumn("DPS"),
                 "tem_idr": st.column_config.CheckboxColumn("IDR 30mA"),
@@ -188,7 +190,7 @@ def renderizar_aba_eletrica_nbr5410(
         )
         for i, row in ed_q.iterrows():
             qi = dados["quadros_eletricos"][i]
-            for col in ("ativo", "tipo", "nome", "pai_id", "ambiente", "cx", "cy", "z_inst", "distancia_pai_manual_m", "tem_dps", "tem_idr", "reserva_pct"):
+            for col in ("ativo", "tipo", "nome", "pai_id", "ambiente", "cx", "cy", "z_inst", "rotacao_graus", "distancia_pai_manual_m", "tem_dps", "tem_idr", "reserva_pct"):
                 qi[col] = row[col]
             mel.normalizar_quadro_dict(qi, idx=i + 1)
 
