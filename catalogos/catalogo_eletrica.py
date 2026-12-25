@@ -168,6 +168,7 @@ CATALOGO_EQUIPAMENTOS_ELETRICOS = {
     "Ar-Condicionado Cassete 36.000 BTU/h": {"potencia_w": 3400, "fp": 0.92, "tensao_pref": 220, "tipo_circuito": "HVAC", "dedicado": True, "curva": "C", "categoria": "Climatização"},
 
     # --- ILUMINAÇÃO (SPOTS, PLAFONS, PERFIL LED, INTERRUPTORES) ---
+    "Interruptor / Comando Iluminação / Exaustor de Banheiro": {"potencia_w": 40, "fp": 0.85, "tensao_pref": 127, "tipo_circuito": "ILUMINACAO", "dedicado": False, "curva": "B", "categoria": "Iluminação"},
     "Interruptor / Comando Iluminação (Sem Carga Direta)": {"potencia_w": 0, "fp": 0.92, "tensao_pref": 127, "tipo_circuito": "ILUMINACAO", "dedicado": False, "curva": "B", "categoria": "Iluminação"},
     "Iluminação — Spots LED (Conjunto 60W)": {"potencia_w": 60, "fp": 0.92, "tensao_pref": 127, "tipo_circuito": "ILUMINACAO", "dedicado": False, "curva": "B", "categoria": "Iluminação"},
     "Iluminação — Plafon LED (18W a 36W)": {"potencia_w": 24, "fp": 0.92, "tensao_pref": 127, "tipo_circuito": "ILUMINACAO", "dedicado": False, "curva": "B", "categoria": "Iluminação"},
@@ -184,3 +185,132 @@ CATALOGO_EQUIPAMENTOS_ELETRICOS = {
 }
 
 OPCOES_EQUIPAMENTOS_ELETRICOS = list(CATALOGO_EQUIPAMENTOS_ELETRICOS.keys())
+
+
+# ==============================================================================
+# MÓDULOS DE CAIXAS ELÉTRICAS 4x2 E 4x4 (CONTAGEM EXATA DE TOMADAS E INTERRUPTORES)
+# Regra: todas as tomadas são 10A e 127V por padrão; marcar 20A e/ou 220V apenas
+# sobrepõe a especificação nas tomadas já existentes (nunca aumenta o total!).
+# ==============================================================================
+OPCOES_FUNCAO_ELE_4X2 = [
+    "Tomada Simples",
+    "Tomada Dupla",
+    "Tomada Tripla",
+    "Tomada + USB",
+    "2 Tomadas + USB Central",
+    "Interruptor Simples",
+    "Interruptor Duplo",
+    "Interruptor Triplo",
+    "Interruptor + Tomada",
+    "1 Interruptor + 2 Tomadas",
+    "Interruptor Duplo + Tomada",
+    "Campainha",
+    "Caixa Cega",
+    "Rede",
+    "Telefone",
+    "Antena TV",
+]
+
+OPCOES_FUNCAO_ELE_4X4 = OPCOES_FUNCAO_ELE_4X2 + [
+    "3 Interruptores + Tomada",
+    "3 Interruptores + 2 Tomadas",
+    "3 Interruptores + 3 Tomadas",
+    "4 Interruptores + Tomada",
+    "4 Interruptores + 2 Tomadas",
+    "5 Interruptores",
+    "5 Interruptores + Tomada",
+    "6 Interruptores",
+    "Dados + Interfone",
+    "Rede + Antena TV",
+]
+
+ESPEC_MODULOS_CAIXA = {
+    "Tomada Simples": {"tomadas": 1, "interruptores": 0},
+    "Tomada Dupla": {"tomadas": 2, "interruptores": 0},
+    "Tomada Tripla": {"tomadas": 3, "interruptores": 0},
+    "Tomada + USB": {"tomadas": 1, "interruptores": 0},
+    "2 Tomadas + USB Central": {"tomadas": 2, "interruptores": 0},
+    "Interruptor Simples": {"tomadas": 0, "interruptores": 1},
+    "Interruptor Duplo": {"tomadas": 0, "interruptores": 2},
+    "Interruptor Triplo": {"tomadas": 0, "interruptores": 3},
+    "Interruptor + Tomada": {"tomadas": 1, "interruptores": 1},
+    "1 Interruptor + 2 Tomadas": {"tomadas": 2, "interruptores": 1},
+    "Interruptor Duplo + Tomada": {"tomadas": 1, "interruptores": 2},
+    "Campainha": {"tomadas": 0, "interruptores": 1},
+    "Caixa Cega": {"tomadas": 0, "interruptores": 0},
+    "Rede": {"tomadas": 0, "interruptores": 0},
+    "Telefone": {"tomadas": 0, "interruptores": 0},
+    "Antena TV": {"tomadas": 0, "interruptores": 0},
+    "3 Interruptores + Tomada": {"tomadas": 1, "interruptores": 3},
+    "3 Interruptores + 2 Tomadas": {"tomadas": 2, "interruptores": 3},
+    "3 Interruptores + 3 Tomadas": {"tomadas": 3, "interruptores": 3},
+    "4 Interruptores + Tomada": {"tomadas": 1, "interruptores": 4},
+    "4 Interruptores + 2 Tomadas": {"tomadas": 2, "interruptores": 4},
+    "5 Interruptores": {"tomadas": 0, "interruptores": 5},
+    "5 Interruptores + Tomada": {"tomadas": 1, "interruptores": 5},
+    "6 Interruptores": {"tomadas": 0, "interruptores": 6},
+    "Dados + Interfone": {"tomadas": 0, "interruptores": 0},
+    "Rede + Antena TV": {"tomadas": 0, "interruptores": 0},
+}
+
+
+def obter_contagem_modulos_caixa(funcao: str) -> tuple[int, int]:
+    """Retorna `(qtd_tomadas, qtd_interruptores)` para a função/módulo da caixa 4x2 ou 4x4."""
+    f = str(funcao or "").strip()
+    if f in ESPEC_MODULOS_CAIXA:
+        sp = ESPEC_MODULOS_CAIXA[f]
+        return int(sp["tomadas"]), int(sp["interruptores"])
+    fu = f.upper()
+    n_tom = 0
+    if "TOMADA" in fu:
+        if "TRIPL" in fu or "3 TOMAD" in fu:
+            n_tom = 3
+        elif "DUPL" in fu and "INTERRUPT" not in fu:
+            n_tom = 2
+        elif "2 TOMAD" in fu:
+            n_tom = 2
+        else:
+            n_tom = 1
+    n_int = 0
+    if "INTERRUPT" in fu:
+        if "6 " in fu:
+            n_int = 6
+        elif "5 " in fu:
+            n_int = 5
+        elif "4 " in fu:
+            n_int = 4
+        elif "3 " in fu or "TRIPL" in fu:
+            n_int = 3
+        elif "2 " in fu or "DUPL" in fu:
+            n_int = 2
+        else:
+            n_int = 1
+    return n_tom, n_int
+
+
+def resumir_tomadas_caixa(funcao: str, qtd_20a: int = 0, qtd_220v: int = 0) -> str:
+    """
+    Gera o resumo exato das tomadas de uma caixa sem jamais aumentar o total de tomadas:
+    Ex.: '2 tom.: 1×10A + 1×20A | 1×127V + 1×220V'.
+    """
+    n_tom, _ = obter_contagem_modulos_caixa(funcao)
+    if n_tom <= 0:
+        return "Sem tomadas"
+    q20 = max(0, min(n_tom, int(qtd_20a or 0)))
+    q10 = n_tom - q20
+    q220 = max(0, min(n_tom, int(qtd_220v or 0)))
+    q127 = n_tom - q220
+
+    partes_a = []
+    if q10 > 0:
+        partes_a.append(f"{q10}×10A")
+    if q20 > 0:
+        partes_a.append(f"{q20}×20A")
+
+    partes_v = []
+    if q127 > 0:
+        partes_v.append(f"{q127}×127V")
+    if q220 > 0:
+        partes_v.append(f"{q220}×220V")
+
+    return f"{n_tom} tom.: {' + '.join(partes_a)} | {' + '.join(partes_v)}"
