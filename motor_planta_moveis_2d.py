@@ -1,126 +1,24 @@
+"""
+Planta 2D Interativa de Móveis (HTML5 Canvas) com Magnetismo de Precisão:
+- Snap magnético em faces de paredes (fundos e laterais, folga exata 0.000m)
+- Snap magnético em cantos de paredes (encontro simultâneo de X e Y)
+- Snap magnético módulo-a-módulo (colar móveis em sequência + alinhamento de fundo/frente)
+- Rotação 90°, ajuste fino, zoom/pan e salvamento automático no Streamlit
+"""
+
 import json
+import math
 import streamlit as st
 import streamlit.components.v1 as components
-
-try:
-    import motor_moveis as mmov
-except Exception:
-    mmov = None
 
 
 def _safe_json(obj) -> str:
     return json.dumps(obj, ensure_ascii=False).replace("</", "<\\/")
 
 
-def _montar_dados_planta_2d(dados: dict) -> dict:
-    paredes = [
-        [
-            round(float(w["x1"]), 4),
-            round(float(w["y1"]), 4),
-            round(float(w["x2"]), 4),
-            round(float(w["y2"]), 4),
-        ]
-        for w in dados.get("paredes", [])
-    ]
-
-    esquadrias = []
-    for e in dados.get("esquadrias", []):
-        if not e.get("ativa", True):
-            continue
-        p1 = e.get("p1_vao") or [e.get("cx", 0.0), e.get("cy", 0.0)]
-        p2 = e.get("p2_vao") or [e.get("cx", 0.0), e.get("cy", 0.0)]
-        esquadrias.append(
-            {
-                "id": str(e.get("id", "")),
-                "tipo": str(e.get("tipo", "Porta")),
-                "x1": round(float(p1[0]), 4),
-                "y1": round(float(p1[1]), 4),
-                "x2": round(float(p2[0]), 4),
-                "y2": round(float(p2[1]), 4),
-            }
-        )
-
-    pilares = [
-        {
-            "cx": round(float(p["cx"]), 4),
-            "cy": round(float(p["cy"]), 4),
-            "bx": round(float(p.get("bx", 0.20)), 4),
-            "by": round(float(p.get("by", 0.20)), 4),
-        }
-        for p in dados.get("pilares", [])
-    ]
-
-    eletrica = [
-        {
-            "id": str(el.get("id", "")),
-            "x": round(float(el["x"]), 4),
-            "y": round(float(el["y"]), 4),
-            "h": round(float(el.get("altura_m", 0.30)), 2),
-        }
-        for el in dados.get("eletrica", [])
-        if el.get("ativa", True)
-    ]
-
-    ambientes = []
-    for a in dados.get("ambientes", []):
-        poly = [[round(float(pt[0]), 4), round(float(pt[1]), 4)] for pt in a.get("poligono", [])]
-        ambientes.append(
-            {
-                "nome": str(a.get("nome", "")),
-                "cx": round(float(a.get("cx", 0.0)), 4),
-                "cy": round(float(a.get("cy", 0.0)), 4),
-                "area": round(float(a.get("area", 0.0)), 2),
-                "poly": poly,
-            }
-        )
-
-    moveis = []
-    for i, mv in enumerate(dados.get("moveis", []), start=1):
-        m = mmov.normalizar_movel_dict(dict(mv), idx=i) if mmov else dict(mv)
-        if not m.get("ativo", True):
-            continue
-        moveis.append(
-            {
-                "id": str(m["id"]),
-                "nome": str(m.get("nome", m["id"])),
-                "categoria": str(m.get("categoria", "")),
-                "ambiente": str(m.get("ambiente", "")),
-                "cx": round(float(m["cx"]), 4),
-                "cy": round(float(m["cy"]), 4),
-                "largura": round(float(m["largura"]), 4),
-                "profundidade": round(float(m["profundidade"]), 4),
-                "altura": round(float(m["altura"]), 4),
-                "z_base": round(float(m.get("z_base", 0.0)), 4),
-                "rotacao_graus": round(float(m.get("rotacao_graus", 0.0)), 1),
-                "tipo_frente": str(m.get("tipo_frente", "Portas de Abrir")),
-            }
-        )
-
-    b = dados.get("bounds_gerais")
-    if b and len(b) == 4:
-        bounds = [float(b[0]), float(b[1]), float(b[2]), float(b[3])]
-    else:
-        xs = [w[0] for w in paredes] + [w[2] for w in paredes] + [m["cx"] for m in moveis]
-        ys = [w[1] for w in paredes] + [w[3] for w in paredes] + [m["cy"] for m in moveis]
-        bounds = [min(xs), min(ys), max(xs), max(ys)] if (xs and ys) else [0.0, 0.0, 10.0, 8.0]
-
-    return {
-        "bounds": [round(v, 4) for v in bounds],
-        "paredes": paredes,
-        "esquadrias": esquadrias,
-        "pilares": pilares,
-        "eletrica": eletrica,
-        "ambientes": ambientes,
-        "moveis": moveis,
-    }
-
-
 def processar_comando_planta_moveis_2d(dados: dict, reassociar_fn=None) -> tuple[bool, str]:
-    """
-    Aplica o payload JSON enviado pelo editor interativo 2D (`BRIDGE_MOV_2D_INPUT`).
-    Retorna `(houve_alteracao, mensagem_toast)`.
-    """
-    raw = st.session_state.get("bridge_mov_2d_input", "")
+    """Processa o payload JSON enviado pela Planta 2D Interativa de Móveis."""
+    raw = st.session_state.get("bridge_planta_mov_2d_input", "")
     if not raw or raw == st.session_state.get("ultimo_cmd_mov_2d_proc", ""):
         return False, ""
 
@@ -133,656 +31,555 @@ def processar_comando_planta_moveis_2d(dados: dict, reassociar_fn=None) -> tuple
     if cmd.get("action") != "UPDATE_MOVEIS_2D":
         return False, ""
 
-    updates = cmd.get("moveis") or []
-    if not isinstance(updates, list) or not updates:
-        return False, ""
-
-    mapa_mov = {str(m.get("id", "")): m for m in dados.get("moveis", [])}
+    lista_upd = cmd.get("moveis") or []
+    mapa_mov = {m["id"]: m for m in dados.get("moveis", [])}
     alterados = 0
-    for u in updates:
-        mid = str(u.get("id", ""))
+    for it in lista_upd:
+        mid = str(it.get("id", ""))
         alvo = mapa_mov.get(mid)
         if not alvo:
             continue
-        if "cx" in u:
-            alvo["cx"] = round(float(u["cx"]), 4)
-        if "cy" in u:
-            alvo["cy"] = round(float(u["cy"]), 4)
-        if "rotacao_graus" in u:
-            alvo["rotacao_graus"] = round(float(u["rotacao_graus"]) % 360.0, 1)
-        if "largura" in u:
-            alvo["largura"] = round(max(0.25, min(12.0, float(u["largura"]))), 4)
-        if "profundidade" in u:
-            alvo["profundidade"] = round(max(0.15, min(4.0, float(u["profundidade"]))), 4)
-        if mmov:
-            mmov.normalizar_movel_dict(alvo)
+        alvo["cx"] = round(float(it.get("cx", alvo["cx"])), 4)
+        alvo["cy"] = round(float(it.get("cy", alvo["cy"])), 4)
+        alvo["rotacao_graus"] = round(float(it.get("rotacao_graus", alvo["rotacao_graus"])) % 360.0, 1)
         alterados += 1
 
-    if alterados == 0:
-        return False, ""
+    if alterados > 0:
+        if callable(reassociar_fn):
+            try:
+                reassociar_fn(dados)
+            except Exception:
+                pass
+        else:
+            from shapely.geometry import Point, Polygon
+            ambs_sh = []
+            for a in dados.get("ambientes", []):
+                if len(a.get("poligono", [])) >= 4:
+                    try:
+                        ambs_sh.append((a["nome"], Polygon(a["poligono"]).buffer(0.05)))
+                    except Exception:
+                        pass
+            for it in lista_upd:
+                alvo = mapa_mov.get(str(it.get("id", "")))
+                if not alvo:
+                    continue
+                pt = Point(float(alvo["cx"]), float(alvo["cy"]))
+                for an, ap in ambs_sh:
+                    if ap.contains(pt):
+                        alvo["ambiente"] = an
+                        break
+        st.session_state["versao_editor_mov"] = st.session_state.get("versao_editor_mov", 0) + 1
+        return True, f"Posição de {alterados} móvel(is) atualizada com precisão pela planta 2D!"
+    return False, ""
 
-    if callable(reassociar_fn):
-        try:
-            reassociar_fn(dados, preservar_validos=False)
-        except Exception:
-            pass
 
-    st.session_state["versao_editor_mov"] = st.session_state.get("versao_editor_mov", 0) + 1
-    msg = (
-        f"Posição de {alterados} móvel(is) atualizada na planta 2D (3D e vistas sincronizados)!"
-        if alterados > 1
-        else f"Móvel {updates[0].get('id', '')} reposicionado na planta 2D!"
-    )
-    return True, msg
+_TEMPLATE_HTML_PLANTA_2D = r"""
+<style>
+  .gvp-wrap {
+    font-family: system-ui, -apple-system, sans-serif;
+    background: #0f172a;
+    border: 1px solid #334155;
+    border-radius: 10px;
+    padding: 8px 10px 10px 10px;
+    color: #f8fafc;
+    user-select: none;
+  }
+  .gvp-bar {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 8px;
+    font-size: 12px;
+  }
+  .gvp-group { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+  .gvp-btn {
+    background: #1e293b; color: #e2e8f0; border: 1px solid #475569;
+    border-radius: 6px; padding: 5px 10px; font-size: 12px; cursor: pointer;
+  }
+  .gvp-btn:hover { background: #334155; }
+  .gvp-btn-pri {
+    background: #059669; color: #fff; border: 1px solid #10b981;
+    border-radius: 6px; padding: 5px 12px; font-size: 12px; font-weight: bold; cursor: pointer;
+  }
+  .gvp-btn-pri:hover { background: #047857; }
+  .gvp-chk { display: flex; align-items: center; gap: 4px; color: #cbd5e1; cursor: pointer; font-size: 11.5px; }
+  .gvp-canvas-box {
+    position: relative; width: 100%; height: 470px;
+    background: #1e293b; border: 1px solid #475569; border-radius: 8px; overflow: hidden;
+  }
+  #gvp-canvas { width: 100%; height: 100%; display: block; cursor: grab; }
+  #gvp-canvas.dragging { cursor: grabbing; }
+  .gvp-hud {
+    margin-top: 6px; font-size: 11.5px; color: #94a3b8;
+    display: flex; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+  }
+</style>
 
-
-_TEMPLATE_HTML_PLANTA_2D = """
-<div id="gv-m2d-root" style="font-family:sans-serif; color:#e2e8f0; background:#0f172a; border:1px solid #334155; border-radius:10px; overflow:hidden; user-select:none;">
-    <div style="display:flex; flex-wrap:wrap; align-items:center; justify-content:space-between; gap:8px; padding:8px 12px; background:#1e293b; border-bottom:1px solid #334155; font-size:12px;">
-        <div style="display:flex; flex-wrap:wrap; align-items:center; gap:6px;">
-            <span style="font-weight:bold; color:#34d399;">📐 Planta Interativa 2D</span>
-            <button id="m2d-rot-l" title="Girar -90° (Shift+R)" style="background:#334155; color:#fff; border:1px solid #475569; border-radius:6px; padding:4px 8px; cursor:pointer; font-size:12px;">↺ -90°</button>
-            <button id="m2d-rot-r" title="Girar +90° (Tecla R)" style="background:#334155; color:#fff; border:1px solid #475569; border-radius:6px; padding:4px 8px; cursor:pointer; font-size:12px;">↻ +90°</button>
-            <button id="m2d-fit" title="Enquadrar planta inteira" style="background:#334155; color:#fff; border:1px solid #475569; border-radius:6px; padding:4px 8px; cursor:pointer; font-size:12px;">🎯 Enquadrar</button>
-            <label style="display:inline-flex; align-items:center; gap:4px; margin-left:4px; cursor:pointer; color:#cbd5e1;">
-                <input id="m2d-snap-wall" type="checkbox" checked /> Encostar paredes
-            </label>
-            <label style="display:inline-flex; align-items:center; gap:4px; cursor:pointer; color:#cbd5e1;">
-                <input id="m2d-snap-grid" type="checkbox" checked /> Grade 5cm
-            </label>
-            <label style="display:inline-flex; align-items:center; gap:4px; cursor:pointer; color:#fde047;">
-                <input id="m2d-auto-save" type="checkbox" /> Auto-salvar ao soltar
-            </label>
-        </div>
-        <div style="display:flex; align-items:center; gap:8px;">
-            <button id="m2d-save-btn" style="background:#059669; color:#fff; border:none; border-radius:6px; padding:5px 12px; font-weight:bold; cursor:pointer; font-size:12px;">💾 Salvar Posições</button>
-        </div>
+<div class="gvp-wrap">
+  <div class="gvp-bar">
+    <div class="gvp-group">
+      <button class="gvp-btn" id="gvp-rot-l" title="Girar móvel selecionado -90°">↺ -90°</button>
+      <button class="gvp-btn" id="gvp-rot-r" title="Girar móvel selecionado +90°">↻ +90°</button>
+      <button class="gvp-btn" id="gvp-fit" title="Enquadrar planta">⛶ Enquadrar</button>
+      <label class="gvp-chk"><input type="checkbox" id="gvp-snap-wall" checked /> 🧲 Paredes / Cantos</label>
+      <label class="gvp-chk"><input type="checkbox" id="gvp-snap-mov" checked /> 🧲 Colar em Móveis</label>
+      <label class="gvp-chk"><input type="checkbox" id="gvp-snap-grid" /> Grade 5cm</label>
+      <label class="gvp-chk"><input type="checkbox" id="gvp-autosave" checked /> Auto-salvar</label>
     </div>
-
-    <div style="position:relative; width:100%; height:__CANVAS_H__px; background:#16202a;">
-        <canvas id="gv-m2d-canvas" tabindex="0" style="display:block; width:100%; height:100%; cursor:grab; outline:none;"></canvas>
-        <div id="m2d-hud" style="position:absolute; left:10px; bottom:10px; background:rgba(15,23,42,0.88); border:1px solid #334155; border-radius:6px; padding:5px 9px; font-size:11.5px; color:#cbd5e1; pointer-events:none;">
-            Arraste o móvel • Duplo-clique no piso = Mover selecionado para o ponto • Scroll = Zoom • Setas = Ajuste fino • Tecla R = Girar 90°
-        </div>
+    <div class="gvp-group">
+      <button class="gvp-btn-pri" id="gvp-save">💾 Salvar Posições</button>
     </div>
+  </div>
 
-    <div id="m2d-status" style="display:flex; justify-content:space-between; align-items:center; padding:5px 12px; background:#0b1220; border-top:1px solid #1e293b; font-size:11.5px; color:#94a3b8;">
-        <span id="m2d-status-txt">🟢 Pronto — clique e arraste qualquer móvel verde ou dê duplo-clique no piso para reposicionar o móvel selecionado.</span>
-        <span style="color:#64748b;">render #__RENDER_SEQ__</span>
-    </div>
+  <div class="gvp-canvas-box">
+    <canvas id="gvp-canvas"></canvas>
+  </div>
+
+  <div class="gvp-hud">
+    <span id="gvp-info">Arraste qualquer móvel verde — imã automático em paredes, cantos e outros móveis (sequência). Scroll = zoom | Botão direito = mover câmera.</span>
+    <span id="gvp-coords" style="color:#fde047; font-weight:bold;"></span>
+  </div>
 </div>
 
 <script>
 (function() {
-    const DATA = __JSON_PLANTA__;
-    const canvas = document.getElementById('gv-m2d-canvas');
-    const ctx = canvas.getContext('2d');
-    const statusTxt = document.getElementById('m2d-status-txt');
-    const hudEl = document.getElementById('m2d-hud');
-    const btnSave = document.getElementById('m2d-save-btn');
-    const chkWall = document.getElementById('m2d-snap-wall');
-    const chkGrid = document.getElementById('m2d-snap-grid');
-    const chkAuto = document.getElementById('m2d-auto-save');
+  const DATA = __JSON_PLANTA__;
+  const canvas = document.getElementById('gvp-canvas');
+  const ctx = canvas.getContext('2d');
+  const infoEl = document.getElementById('gvp-info');
+  const coordsEl = document.getElementById('gvp-coords');
+  const chkWall = document.getElementById('gvp-snap-wall');
+  const chkMov = document.getElementById('gvp-snap-mov');
+  const chkGrid = document.getElementById('gvp-snap-grid');
+  const chkAuto = document.getElementById('gvp-autosave');
 
-    const parentWin = window.parent;
-    const parentDoc = parentWin.document;
+  const walls = DATA.paredes || [];
+  const esqs = DATA.esquadrias || [];
+  const ambs = DATA.ambientes || [];
+  const moveis = (DATA.moveis || []).map(function(m) { return Object.assign({}, m); });
+  const bounds = DATA.bounds || [0, 0, 10, 8];
 
-    if (parentWin.__gvM2dPrefs) {
-        chkWall.checked = parentWin.__gvM2dPrefs.wall !== false;
-        chkGrid.checked = parentWin.__gvM2dPrefs.grid !== false;
-        chkAuto.checked = Boolean(parentWin.__gvM2dPrefs.auto);
-    }
-    function salvarPrefs() {
-        parentWin.__gvM2dPrefs = {
-            wall: chkWall.checked,
-            grid: chkGrid.checked,
-            auto: chkAuto.checked
-        };
-    }
-    chkWall.addEventListener('change', salvarPrefs);
-    chkGrid.addEventListener('change', salvarPrefs);
-    chkAuto.addEventListener('change', salvarPrefs);
+  let selectedId = moveis.length > 0 ? moveis[0].id : null;
+  let dragMov = null;
+  let dragOffsetW = { x: 0, y: 0 };
+  let isPanning = false;
+  let panStart = { x: 0, y: 0 };
+  let cam = { ox: 0, oy: 0, scale: 50 };
+  let snapGuides = [];
+  let snapCorners = [];
 
-    const moveis = (DATA.moveis || []).map(function(m) { return Object.assign({}, m); });
-    const modificados = new Set();
-    let selId = (parentWin.__gvM2dSelId && moveis.some(function(m) { return m.id === parentWin.__gvM2dSelId; }))
-        ? parentWin.__gvM2dSelId
-        : (moveis.length > 0 ? moveis[0].id : null);
+  function resize() {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    const dpr = window.devicePixelRatio || 1;
+    canvas.width = Math.max(300, Math.floor(rect.width * dpr));
+    canvas.height = Math.max(300, Math.floor(rect.height * dpr));
+    ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+    draw();
+  }
 
-    const b = DATA.bounds || [0, 0, 10, 8];
-    const minX = b[0], minY = b[1], maxX = b[2], maxY = b[3];
+  function fitView() {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    const w = Math.max(300, rect.width);
+    const h = Math.max(300, rect.height);
+    const dx = Math.max(2.0, bounds[2] - bounds[0]);
+    const dy = Math.max(2.0, bounds[3] - bounds[1]);
+    cam.scale = Math.min((w - 60) / dx, (h - 60) / dy);
+    const cxW = 0.5 * (bounds[0] + bounds[2]);
+    const cyW = 0.5 * (bounds[1] + bounds[3]);
+    cam.ox = w * 0.5 - cxW * cam.scale;
+    cam.oy = h * 0.5 + cyW * cam.scale;
+    draw();
+  }
 
-    let view = { scale: 45, panX: 40, panY: 40 };
-    let draggingMov = null;
-    let dragOff = { x: 0, y: 0 };
-    let panning = false;
-    let panStart = { sx: 0, sy: 0, px: 0, py: 0 };
-    let snapGuides = [];
+  function w2s(wx, wy) { return { x: cam.ox + wx * cam.scale, y: cam.oy - wy * cam.scale }; }
+  function s2w(sx, sy) { return { x: (sx - cam.ox) / cam.scale, y: (cam.oy - sy) / cam.scale }; }
 
-    function setStatus(msg, cor) {
-        if (statusTxt) {
-            statusTxt.textContent = msg;
-            statusTxt.style.color = cor || '#94a3b8';
-        }
-    }
+  function movHalfExtents(m) {
+    const rad = (m.rotacao_graus || 0) * Math.PI / 180;
+    const c = Math.abs(Math.cos(rad)), s = Math.abs(Math.sin(rad));
+    return {
+      hx: 0.5 * (m.largura * c + m.profundidade * s),
+      hy: 0.5 * (m.largura * s + m.profundidade * c)
+    };
+  }
 
-    function atualizarBotaoSalvar() {
-        const n = modificados.size;
-        if (n > 0) {
-            btnSave.textContent = '💾 Salvar Posições (' + n + ' pendente' + (n > 1 ? 's' : '') + ')';
-            btnSave.style.background = '#d97706';
-        } else {
-            btnSave.textContent = '💾 Salvar Posições';
-            btnSave.style.background = '#059669';
-        }
-    }
+  function movCornersWorld(m) {
+    const rad = (m.rotacao_graus || 0) * Math.PI / 180;
+    const c = Math.cos(rad), s = Math.sin(rad);
+    const ux = c, uy = s, dx = -s, dy = c;
+    const hw = m.largura * 0.5, hd = m.profundidade * 0.5;
+    const locs = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]];
+    return locs.map(function(p) {
+      return { x: m.cx + p[0] * ux + p[1] * dx, y: m.cy + p[0] * uy + p[1] * dy };
+    });
+  }
 
-    function resizeCanvas() {
-        const dpr = window.devicePixelRatio || 1;
-        const rect = canvas.getBoundingClientRect();
-        const cw = Math.max(300, Math.round(rect.width));
-        const ch = Math.max(260, Math.round(rect.height));
-        canvas.width = Math.round(cw * dpr);
-        canvas.height = Math.round(ch * dpr);
-        ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
-        return { cw: cw, ch: ch };
-    }
+  function pointInMov(wx, wy, m) {
+    const rad = (m.rotacao_graus || 0) * Math.PI / 180;
+    const c = Math.cos(rad), s = Math.sin(rad);
+    const rx = wx - m.cx, ry = wy - m.cy;
+    const u = rx * c + ry * s;
+    const d = -rx * s + ry * c;
+    return Math.abs(u) <= m.largura * 0.5 + 0.04 && Math.abs(d) <= m.profundidade * 0.5 + 0.04;
+  }
 
-    function fitView() {
-        const rect = canvas.getBoundingClientRect();
-        const cw = Math.max(300, rect.width);
-        const ch = Math.max(260, rect.height);
-        const pad = 36;
-        const dx = Math.max(1.0, maxX - minX);
-        const dy = Math.max(1.0, maxY - minY);
-        const sc = Math.min((cw - 2 * pad) / dx, (ch - 2 * pad) / dy);
-        view.scale = Math.max(8, Math.min(400, sc));
-        view.panX = 0.5 * (cw - dx * view.scale);
-        view.panY = 0.5 * (ch - dy * view.scale);
-        parentWin.__gvM2dView = Object.assign({}, view);
-    }
+  function aplicarSnapPrecisao(m, candX, candY) {
+    snapGuides = [];
+    snapCorners = [];
+    let nx = candX, ny = candY;
+    const he = movHalfExtents(m);
+    const tolWall = 0.24;
+    const tolMov = 0.22;
 
-    function w2s(wx, wy) {
-        return [view.panX + (wx - minX) * view.scale, view.panY + (maxY - wy) * view.scale];
-    }
+    let bestDx = null, bestDxAbs = 999, guideX = null;
+    let bestDy = null, bestDyAbs = 999, guideY = null;
 
-    function s2w(sx, sy) {
-        return [minX + (sx - view.panX) / view.scale, maxY - (sy - view.panY) / view.scale];
-    }
-
-    function eixosMovel(m) {
-        const rad = (Number(m.rotacao_graus || 0) * Math.PI) / 180.0;
-        const c = Math.cos(rad), s = Math.sin(rad);
-        return { ux: c, uy: s, dx: -s, dy: c };
-    }
-
-    function cantosMovel(m) {
-        const e = eixosMovel(m);
-        const hw = m.largura / 2.0, hd = m.profundidade / 2.0;
-        const pts = [[-hw, -hd], [hw, -hd], [hw, hd], [-hw, hd]];
-        return pts.map(function(p) {
-            return [m.cx + p[0] * e.ux + p[1] * e.dx, m.cy + p[0] * e.uy + p[1] * e.dy];
-        });
-    }
-
-    function pontoNoMovel(wx, wy, m) {
-        const e = eixosMovel(m);
-        const rx = wx - m.cx, ry = wy - m.cy;
-        const lu = rx * e.ux + ry * e.uy;
-        const ld = rx * e.dx + ry * e.dy;
-        const tol = Math.max(0.06, 8.0 / view.scale);
-        return Math.abs(lu) <= (m.largura / 2.0 + tol) && Math.abs(ld) <= (m.profundidade / 2.0 + tol);
-    }
-
-    function encontrarMovelEm(wx, wy) {
-        for (let i = moveis.length - 1; i >= 0; i--) {
-            if (pontoNoMovel(wx, wy, moveis[i])) return moveis[i];
-        }
-        return null;
-    }
-
-    function aplicarSnap(m, nx, ny) {
-        snapGuides = [];
-        let cx = nx, cy = ny;
-        if (chkGrid.checked) {
-            cx = Math.round(cx / 0.05) * 0.05;
-            cy = Math.round(cy / 0.05) * 0.05;
-        }
-
-        if (chkWall.checked && DATA.paredes && DATA.paredes.length > 0) {
-            const rad = (Number(m.rotacao_graus || 0) * Math.PI) / 180.0;
-            const c = Math.abs(Math.cos(rad)), s = Math.abs(Math.sin(rad));
-            const hx = 0.5 * (m.largura * c + m.profundidade * s);
-            const hy = 0.5 * (m.largura * s + m.profundidade * c);
-            const snapTol = 0.22;
-            const folga = 0.005;
-
-            let bestDx = snapTol, snapCx = null, guideX = null;
-            let bestDy = snapTol, snapCy = null, guideY = null;
-
-            for (const w of DATA.paredes) {
-                const x1 = w[0], y1 = w[1], x2 = w[2], y2 = w[3];
-                const dxs = Math.abs(x2 - x1), dys = Math.abs(y2 - y1);
-
-                if (dys < 0.05 && dxs > 0.15) {
-                    const yw = 0.5 * (y1 + y2);
-                    const xa = Math.min(x1, x2), xb = Math.max(x1, x2);
-                    if ((cx + hx) >= (xa - 0.15) && (cx - hx) <= (xb + 0.15)) {
-                        const dTop = Math.abs(yw - (cy + hy));
-                        if (dTop < bestDy) {
-                            bestDy = dTop;
-                            snapCy = yw - hy - folga;
-                            guideY = [xa, yw, xb, yw];
-                        }
-                        const dBot = Math.abs((cy - hy) - yw);
-                        if (dBot < bestDy) {
-                            bestDy = dBot;
-                            snapCy = yw + hy + folga;
-                            guideY = [xa, yw, xb, yw];
-                        }
-                    }
-                }
-                if (dxs < 0.05 && dys > 0.15) {
-                    const xw = 0.5 * (x1 + x2);
-                    const ya = Math.min(y1, y2), yb = Math.max(y1, y2);
-                    if ((cy + hy) >= (ya - 0.15) && (cy - hy) <= (yb + 0.15)) {
-                        const dDir = Math.abs(xw - (cx + hx));
-                        if (dDir < bestDx) {
-                            bestDx = dDir;
-                            snapCx = xw - hx - folga;
-                            guideX = [xw, ya, xw, yb];
-                        }
-                        const dEsq = Math.abs((cx - hx) - xw);
-                        if (dEsq < bestDx) {
-                            bestDx = dEsq;
-                            snapCx = xw + hx + folga;
-                            guideX = [xw, ya, xw, yb];
-                        }
-                    }
-                }
+    // 1. MAGNETISMO EM PAREDES E CANTOS (folga exata = 0.000m)
+    if (chkWall.checked) {
+      for (const w of walls) {
+        const isVert = Math.abs(w.x1 - w.x2) < 0.03;
+        const isHoriz = Math.abs(w.y1 - w.y2) < 0.03;
+        if (isVert) {
+          const xw = 0.5 * (w.x1 + w.x2);
+          const ymin = Math.min(w.y1, w.y2) - 0.18, ymax = Math.max(w.y1, w.y2) + 0.18;
+          if (ny + he.hy >= ymin && ny - he.hy <= ymax) {
+            const dLeft = xw - (nx - he.hx);
+            const dRight = xw - (nx + he.hx);
+            if (Math.abs(dLeft) < tolWall && Math.abs(dLeft) < bestDxAbs) {
+              bestDxAbs = Math.abs(dLeft); bestDx = dLeft;
+              guideX = { x1: xw, y1: w.y1, x2: xw, y2: w.y2, cor: '#22c55e', tipo: 'wall', val: xw };
             }
-
-            if (snapCx !== null) { cx = snapCx; if (guideX) snapGuides.push(guideX); }
-            if (snapCy !== null) { cy = snapCy; if (guideY) snapGuides.push(guideY); }
+            if (Math.abs(dRight) < tolWall && Math.abs(dRight) < bestDxAbs) {
+              bestDxAbs = Math.abs(dRight); bestDx = dRight;
+              guideX = { x1: xw, y1: w.y1, x2: xw, y2: w.y2, cor: '#22c55e', tipo: 'wall', val: xw };
+            }
+          }
+        } else if (isHoriz) {
+          const yw = 0.5 * (w.y1 + w.y2);
+          const xmin = Math.min(w.x1, w.x2) - 0.18, xmax = Math.max(w.x1, w.x2) + 0.18;
+          if (nx + he.hx >= xmin && nx - he.hx <= xmax) {
+            const dBot = yw - (ny - he.hy);
+            const dTop = yw - (ny + he.hy);
+            if (Math.abs(dBot) < tolWall && Math.abs(dBot) < bestDyAbs) {
+              bestDyAbs = Math.abs(dBot); bestDy = dBot;
+              guideY = { x1: w.x1, y1: yw, x2: w.x2, y2: yw, cor: '#22c55e', tipo: 'wall', val: yw };
+            }
+            if (Math.abs(dTop) < tolWall && Math.abs(dTop) < bestDyAbs) {
+              bestDyAbs = Math.abs(dTop); bestDy = dTop;
+              guideY = { x1: w.x1, y1: yw, x2: w.x2, y2: yw, cor: '#22c55e', tipo: 'wall', val: yw };
+            }
+          }
         }
-        return [Number(cx.toFixed(4)), Number(cy.toFixed(4))];
+      }
     }
 
-    function enviarAtualizacao(listaIds) {
-        const inputBridge = parentDoc.querySelector('input[aria-label="BRIDGE_MOV_2D_INPUT"]');
-        if (!inputBridge) {
-            setStatus('🔴 Campo ponte BRIDGE_MOV_2D_INPUT não encontrado.', '#f87171');
-            return;
+    // 2. MAGNETISMO MÓDULO-A-MÓDULO (colar móveis em sequência + alinhar fundo/frente!)
+    if (chkMov.checked) {
+      for (const o of moveis) {
+        if (o.id === m.id) continue;
+        const ohe = movHalfExtents(o);
+        const oxMin = o.cx - ohe.hx, oxMax = o.cx + ohe.hx;
+        const oyMin = o.cy - ohe.hy, oyMax = o.cy + ohe.hy;
+
+        // Candidatos em X: colar esquerda-na-direita, direita-na-esquerda, ou alinhar bordas
+        if (ny + he.hy >= oyMin - 0.35 && ny - he.hy <= oyMax + 0.35) {
+          const candsX = [
+            { delta: oxMax - (nx - he.hx), xline: oxMax },
+            { delta: oxMin - (nx + he.hx), xline: oxMin },
+            { delta: oxMin - (nx - he.hx), xline: oxMin },
+            { delta: oxMax - (nx + he.hx), xline: oxMax }
+          ];
+          for (const c of candsX) {
+            if (Math.abs(c.delta) < tolMov && Math.abs(c.delta) < bestDxAbs) {
+              bestDxAbs = Math.abs(c.delta); bestDx = c.delta;
+              guideX = { x1: c.xline, y1: Math.min(oyMin, ny - he.hy) - 0.25, x2: c.xline, y2: Math.max(oyMax, ny + he.hy) + 0.25, cor: '#38bdf8', tipo: 'mov', val: c.xline };
+            }
+          }
         }
-        const ids = listaIds && listaIds.length ? listaIds : Array.from(modificados);
-        if (ids.length === 0) {
-            setStatus('ℹ️ Nenhuma alteração pendente para salvar.', '#94a3b8');
-            return;
+
+        // Candidatos em Y: colar topo-na-base, base-no-topo, ou alinhar fundo/frente
+        if (nx + he.hx >= oxMin - 0.35 && nx - he.hx <= oxMax + 0.35) {
+          const candsY = [
+            { delta: oyMax - (ny - he.hy), yline: oyMax },
+            { delta: oyMin - (ny + he.hy), yline: oyMin },
+            { delta: oyMin - (ny - he.hy), yline: oyMin },
+            { delta: oyMax - (ny + he.hy), yline: oyMax }
+          ];
+          for (const c of candsY) {
+            if (Math.abs(c.delta) < tolMov && Math.abs(c.delta) < bestDyAbs) {
+              bestDyAbs = Math.abs(c.delta); bestDy = c.delta;
+              guideY = { x1: Math.min(oxMin, nx - he.hx) - 0.25, y1: c.yline, x2: Math.max(oxMax, nx + he.hx) + 0.25, y2: c.yline, cor: '#38bdf8', tipo: 'mov', val: c.yline };
+            }
+          }
         }
-        const payloadList = moveis
-            .filter(function(m) { return ids.includes(m.id); })
-            .map(function(m) {
-                return {
-                    id: m.id,
-                    cx: Number(m.cx.toFixed(4)),
-                    cy: Number(m.cy.toFixed(4)),
-                    rotacao_graus: Number(m.rotacao_graus)
-                };
-            });
-
-        parentWin.__gvM2dView = Object.assign({}, view);
-        parentWin.__gvM2dSelId = selId;
-
-        const payload = JSON.stringify({
-            action: 'UPDATE_MOVEIS_2D',
-            moveis: payloadList,
-            ts: Date.now()
-        });
-        const setter = Object.getOwnPropertyDescriptor(parentWin.HTMLInputElement.prototype, 'value').set;
-        inputBridge.focus();
-        setter.call(inputBridge, payload);
-        inputBridge.dispatchEvent(new parentWin.Event('input', { bubbles: true }));
-        inputBridge.dispatchEvent(new parentWin.Event('change', { bubbles: true }));
-        inputBridge.dispatchEvent(new parentWin.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
-        inputBridge.blur();
-
-        modificados.clear();
-        atualizarBotaoSalvar();
-        setStatus('✅ Enviando ' + payloadList.length + ' móvel(is) para atualizar o 3D e as vistas...', '#4ade80');
+      }
     }
 
-    function desenhar() {
-        const rect = canvas.getBoundingClientRect();
-        const cw = rect.width, ch = rect.height;
-        ctx.clearRect(0, 0, cw, ch);
+    if (bestDx !== null) { nx += bestDx; snapGuides.push(guideX); }
+    else if (chkGrid.checked) { nx = Math.round(nx * 20) / 20; }
 
-        // 1. Grade de fundo
-        const passo = view.scale >= 65 ? 0.5 : 1.0;
-        const w0 = s2w(0, ch), w1 = s2w(cw, 0);
-        const gx0 = Math.floor(w0[0] / passo) * passo;
-        const gy0 = Math.floor(w0[1] / passo) * passo;
-        ctx.strokeStyle = 'rgba(148, 163, 184, 0.10)';
-        ctx.lineWidth = 1;
+    if (bestDy !== null) { ny += bestDy; snapGuides.push(guideY); }
+    else if (chkGrid.checked) { ny = Math.round(ny * 20) / 20; }
+
+    // Alvo de canto quando travou simultaneamente em X e Y!
+    if (guideX && guideY) {
+      snapCorners.push({ x: guideX.val, y: guideY.val, cor: (guideX.tipo === 'wall' && guideY.tipo === 'wall') ? '#4ade80' : '#38bdf8' });
+    }
+
+    return { x: Number(nx.toFixed(4)), y: Number(ny.toFixed(4)) };
+  }
+
+  function enviarPosicoes() {
+    try {
+      const parentWin = window.parent;
+      const parentDoc = parentWin.document;
+      const inputBridge = parentDoc.querySelector('input[aria-label="BRIDGE_PLANTA_MOV_2D"]');
+      if (!inputBridge) {
+        infoEl.textContent = '⚠️ Campo ponte BRIDGE_PLANTA_MOV_2D não encontrado.';
+        return;
+      }
+      const payload = JSON.stringify({
+        action: 'UPDATE_MOVEIS_2D',
+        ts: Date.now(),
+        moveis: moveis.map(function(m) {
+          return { id: m.id, cx: Number(m.cx.toFixed(4)), cy: Number(m.cy.toFixed(4)), rotacao_graus: m.rotacao_graus };
+        })
+      });
+      const setter = Object.getOwnPropertyDescriptor(parentWin.HTMLInputElement.prototype, 'value').set;
+      inputBridge.focus();
+      setter.call(inputBridge, payload);
+      inputBridge.dispatchEvent(new parentWin.Event('input', { bubbles: true }));
+      inputBridge.dispatchEvent(new parentWin.Event('change', { bubbles: true }));
+      inputBridge.dispatchEvent(new parentWin.KeyboardEvent('keydown', { key: 'Enter', code: 'Enter', keyCode: 13, which: 13, bubbles: true }));
+      inputBridge.blur();
+      infoEl.textContent = '✅ Posições sincronizadas com o 3D e com as vistas!';
+    } catch (err) {
+      infoEl.textContent = 'Erro ao salvar: ' + String(err);
+    }
+  }
+
+  function draw() {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    const w = rect.width, h = rect.height;
+    ctx.clearRect(0, 0, w, h);
+
+    // Grade sutil 1m
+    ctx.strokeStyle = 'rgba(148, 163, 184, 0.08)';
+    ctx.lineWidth = 1;
+    const xStart = Math.floor(s2w(0, 0).x);
+    const xEnd = Math.ceil(s2w(w, 0).x);
+    const yStart = Math.floor(s2w(0, h).y);
+    const yEnd = Math.ceil(s2w(0, 0).y);
+    for (let gx = xStart; gx <= xEnd; gx++) {
+      const p = w2s(gx, 0);
+      ctx.beginPath(); ctx.moveTo(p.x, 0); ctx.lineTo(p.x, h); ctx.stroke();
+    }
+    for (let gy = yStart; gy <= yEnd; gy++) {
+      const p = w2s(0, gy);
+      ctx.beginPath(); ctx.moveTo(0, p.y); ctx.lineTo(w, p.y); ctx.stroke();
+    }
+
+    // Ambientes
+    ctx.font = 'bold 11px sans-serif';
+    ctx.textAlign = 'center';
+    for (const a of ambs) {
+      if (a.poligono && a.poligono.length >= 3) {
         ctx.beginPath();
-        for (let gx = gx0; gx <= w1[0]; gx += passo) {
-            const p = w2s(gx, 0);
-            ctx.moveTo(p[0], 0);
-            ctx.lineTo(p[0], ch);
-        }
-        for (let gy = gy0; gy <= w1[1]; gy += passo) {
-            const p = w2s(0, gy);
-            ctx.moveTo(0, p[1]);
-            ctx.lineTo(cw, p[1]);
-        }
-        ctx.stroke();
-
-        // 2. Ambientes
-        for (const a of (DATA.ambientes || [])) {
-            if (a.poly && a.poly.length >= 3) {
-                ctx.fillStyle = 'rgba(56, 189, 248, 0.06)';
-                ctx.beginPath();
-                for (let i = 0; i < a.poly.length; i++) {
-                    const p = w2s(a.poly[i][0], a.poly[i][1]);
-                    if (i === 0) ctx.moveTo(p[0], p[1]); else ctx.lineTo(p[0], p[1]);
-                }
-                ctx.closePath();
-                ctx.fill();
-            }
-            const pc = w2s(a.cx, a.cy);
-            ctx.fillStyle = 'rgba(147, 197, 253, 0.65)';
-            ctx.font = '11px sans-serif';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(a.nome, pc[0], pc[1]);
-        }
-
-        // 3. Paredes
-        ctx.strokeStyle = '#f8fafc';
-        ctx.lineWidth = 2.0;
-        ctx.beginPath();
-        for (const w of (DATA.paredes || [])) {
-            const a = w2s(w[0], w[1]), c = w2s(w[2], w[3]);
-            ctx.moveTo(a[0], a[1]);
-            ctx.lineTo(c[0], c[1]);
-        }
-        ctx.stroke();
-
-        // 4. Portas (laranja) e Janelas (azul)
-        for (const e of (DATA.esquadrias || [])) {
-            const a = w2s(e.x1, e.y1), c = w2s(e.x2, e.y2);
-            ctx.strokeStyle = e.tipo === 'Porta' ? '#fb923c' : '#38bdf8';
-            ctx.lineWidth = 3.2;
-            ctx.beginPath();
-            ctx.moveTo(a[0], a[1]);
-            ctx.lineTo(c[0], c[1]);
-            ctx.stroke();
-        }
-
-        // 5. Pilares
-        ctx.fillStyle = 'rgba(251, 191, 36, 0.35)';
-        ctx.strokeStyle = '#fbbf24';
-        ctx.lineWidth = 1.2;
-        for (const p of (DATA.pilares || [])) {
-            const p0 = w2s(p.cx - p.bx / 2, p.cy + p.by / 2);
-            const p1 = w2s(p.cx + p.bx / 2, p.cy - p.by / 2);
-            ctx.fillRect(p0[0], p0[1], p1[0] - p0[0], p1[1] - p0[1]);
-            ctx.strokeRect(p0[0], p0[1], p1[0] - p0[0], p1[1] - p0[1]);
-        }
-
-        // 6. Pontos elétricos
-        ctx.fillStyle = '#f43f5e';
-        for (const el of (DATA.eletrica || [])) {
-            const pe = w2s(el.x, el.y);
-            ctx.beginPath();
-            ctx.arc(pe[0], pe[1], 3.3, 0, Math.PI * 2);
-            ctx.fill();
-        }
-
-        // 7. Guias de snap na parede
-        if (snapGuides.length > 0) {
-            ctx.save();
-            ctx.strokeStyle = '#22c55e';
-            ctx.lineWidth = 2.0;
-            ctx.setLineDash([6, 4]);
-            ctx.beginPath();
-            for (const g of snapGuides) {
-                const a = w2s(g[0], g[1]), c = w2s(g[2], g[3]);
-                ctx.moveTo(a[0], a[1]);
-                ctx.lineTo(c[0], c[1]);
-            }
-            ctx.stroke();
-            ctx.restore();
-        }
-
-        // 8. Móveis paramétricos
-        for (const m of moveis) {
-            const ehSel = m.id === selId;
-            const ehMod = modificados.has(m.id);
-            const cs = cantosMovel(m).map(function(pt) { return w2s(pt[0], pt[1]); });
-
-            ctx.fillStyle = ehSel ? 'rgba(56, 189, 248, 0.36)' : (ehMod ? 'rgba(251, 191, 36, 0.30)' : 'rgba(16, 185, 129, 0.28)');
-            ctx.strokeStyle = ehSel ? '#38bdf8' : (ehMod ? '#fbbf24' : '#10b981');
-            ctx.lineWidth = ehSel ? 2.6 : 1.7;
-            ctx.beginPath();
-            ctx.moveTo(cs[0][0], cs[0][1]);
-            for (let i = 1; i < cs.length; i++) ctx.lineTo(cs[i][0], cs[i][1]);
-            ctx.closePath();
-            ctx.fill();
-            ctx.stroke();
-
-            // Faixa frontal amarela (lado das portas)
-            ctx.strokeStyle = '#fde047';
-            ctx.lineWidth = ehSel ? 3.2 : 2.2;
-            ctx.beginPath();
-            ctx.moveTo(cs[0][0], cs[0][1]);
-            ctx.lineTo(cs[1][0], cs[1][1]);
-            ctx.stroke();
-
-            // Seta de frente apontando para fora
-            const e = eixosMovel(m);
-            const hd = m.profundidade / 2.0;
-            const pF0 = w2s(m.cx - hd * e.dx, m.cy - hd * e.dy);
-            const pF1 = w2s(m.cx - (hd + Math.min(0.24, m.profundidade * 0.45)) * e.dx, m.cy - (hd + Math.min(0.24, m.profundidade * 0.45)) * e.dy);
-            ctx.strokeStyle = '#fde047';
-            ctx.lineWidth = 1.8;
-            ctx.beginPath();
-            ctx.moveTo(pF0[0], pF0[1]);
-            ctx.lineTo(pF1[0], pF1[1]);
-            ctx.stroke();
-
-            const pm = w2s(m.cx, m.cy);
-            ctx.fillStyle = ehSel ? '#ffffff' : '#d1fae5';
-            ctx.font = (ehSel ? 'bold 11.5px' : '10.5px') + ' sans-serif';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillText(m.id, pm[0], pm[1]);
-        }
-
-        const mSel = moveis.find(function(x) { return x.id === selId; });
-        if (mSel && hudEl) {
-            hudEl.textContent =
-                '🪑 ' + mSel.id + ' (' + mSel.nome + ')  •  X=' + mSel.cx.toFixed(2) + 'm  Y=' + mSel.cy.toFixed(2) +
-                'm  •  ' + mSel.largura.toFixed(2) + '×' + mSel.profundidade.toFixed(2) + '×' + mSel.altura.toFixed(2) +
-                'm  •  Rot ' + Number(mSel.rotacao_graus).toFixed(0) + '°  |  R = Girar • Setas = Ajuste fino • Duplo-clique = Mover p/ ponto';
-        }
+        a.poligono.forEach(function(pt, i) {
+          const s = w2s(pt[0], pt[1]);
+          if (i === 0) ctx.moveTo(s.x, s.y); else ctx.lineTo(s.x, s.y);
+        });
+        ctx.closePath();
+        ctx.fillStyle = 'rgba(56, 189, 248, 0.06)';
+        ctx.fill();
+      }
+      const c = w2s(a.cx, a.cy);
+      ctx.fillStyle = 'rgba(148, 163, 184, 0.78)';
+      ctx.fillText(a.nome, c.x, c.y);
     }
 
-    function getCanvasXY(evt) {
-        const r = canvas.getBoundingClientRect();
-        return [evt.clientX - r.left, evt.clientY - r.top];
+    // Paredes
+    ctx.strokeStyle = '#f8fafc';
+    ctx.lineWidth = 2.0;
+    for (const pw of walls) {
+      const a = w2s(pw.x1, pw.y1), b = w2s(pw.x2, pw.y2);
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
     }
 
-    canvas.addEventListener('contextmenu', function(e) { e.preventDefault(); });
-
-    canvas.addEventListener('mousedown', function(e) {
-        canvas.focus();
-        const pt = getCanvasXY(e);
-        if (e.button === 1 || e.button === 2 || e.shiftKey) {
-            panning = true;
-            panStart = { sx: pt[0], sy: pt[1], px: view.panX, py: view.panY };
-            canvas.style.cursor = 'grabbing';
-            return;
-        }
-        if (e.button !== 0) return;
-
-        const wpt = s2w(pt[0], pt[1]);
-        const hit = encontrarMovelEm(wpt[0], wpt[1]);
-        if (hit) {
-            selId = hit.id;
-            parentWin.__gvM2dSelId = selId;
-            draggingMov = hit;
-            dragOff = { x: wpt[0] - hit.cx, y: wpt[1] - hit.cy };
-            canvas.style.cursor = 'move';
-            setStatus('✋ Arrastando ' + hit.id + ' (' + hit.nome + ')...', '#38bdf8');
-            desenhar();
-        } else {
-            panning = true;
-            panStart = { sx: pt[0], sy: pt[1], px: view.panX, py: view.panY };
-            canvas.style.cursor = 'grabbing';
-        }
-    });
-
-    canvas.addEventListener('dblclick', function(e) {
-        const mSel = moveis.find(function(x) { return x.id === selId; });
-        if (!mSel) return;
-        const pt = getCanvasXY(e);
-        const wpt = s2w(pt[0], pt[1]);
-        const res = aplicarSnap(mSel, wpt[0], wpt[1]);
-        mSel.cx = res[0];
-        mSel.cy = res[1];
-        modificados.add(mSel.id);
-        atualizarBotaoSalvar();
-        desenhar();
-        if (chkAuto.checked) {
-            enviarAtualizacao([mSel.id]);
-        } else {
-            setStatus('🟡 ' + mSel.id + ' movido p/ (' + mSel.cx.toFixed(2) + ', ' + mSel.cy.toFixed(2) + '). Clique em "💾 Salvar Posições" para aplicar.', '#fbbf24');
-        }
-    });
-
-    window.addEventListener('mousemove', function(e) {
-        const pt = getCanvasXY(e);
-        if (draggingMov) {
-            const wpt = s2w(pt[0], pt[1]);
-            const res = aplicarSnap(draggingMov, wpt[0] - dragOff.x, wpt[1] - dragOff.y);
-            draggingMov.cx = res[0];
-            draggingMov.cy = res[1];
-            modificados.add(draggingMov.id);
-            atualizarBotaoSalvar();
-            desenhar();
-            return;
-        }
-        if (panning) {
-            view.panX = panStart.px + (pt[0] - panStart.sx);
-            view.panY = panStart.py + (pt[1] - panStart.sy);
-            parentWin.__gvM2dView = Object.assign({}, view);
-            desenhar();
-            return;
-        }
-        const wpt = s2w(pt[0], pt[1]);
-        canvas.style.cursor = encontrarMovelEm(wpt[0], wpt[1]) ? 'move' : 'grab';
-    });
-
-    window.addEventListener('mouseup', function() {
-        if (draggingMov) {
-            const movSolto = draggingMov;
-            draggingMov = null;
-            snapGuides = [];
-            canvas.style.cursor = 'grab';
-            desenhar();
-            if (chkAuto.checked) {
-                enviarAtualizacao([movSolto.id]);
-            } else {
-                setStatus('🟡 ' + movSolto.id + ' movido p/ (' + movSolto.cx.toFixed(2) + ', ' + movSolto.cy.toFixed(2) + '). Clique em "💾 Salvar Posições" para atualizar o 3D e as vistas.', '#fbbf24');
-            }
-        }
-        if (panning) {
-            panning = false;
-            canvas.style.cursor = 'grab';
-        }
-    });
-
-    canvas.addEventListener('wheel', function(e) {
-        e.preventDefault();
-        const pt = getCanvasXY(e);
-        const before = s2w(pt[0], pt[1]);
-        const fator = e.deltaY < 0 ? 1.15 : 1 / 1.15;
-        view.scale = Math.max(8, Math.min(500, view.scale * fator));
-        const after = w2s(before[0], before[1]);
-        view.panX += pt[0] - after[0];
-        view.panY += pt[1] - after[1];
-        parentWin.__gvM2dView = Object.assign({}, view);
-        desenhar();
-    }, { passive: false });
-
-    function girarSelecionado(delta) {
-        const m = moveis.find(function(x) { return x.id === selId; });
-        if (!m) return;
-        m.rotacao_graus = (((Number(m.rotacao_graus || 0) + delta) % 360) + 360) % 360;
-        modificados.add(m.id);
-        atualizarBotaoSalvar();
-        desenhar();
-        if (chkAuto.checked) {
-            enviarAtualizacao([m.id]);
-        } else {
-            setStatus('🟡 ' + m.id + ' girado p/ ' + m.rotacao_graus + '°. Clique em "💾 Salvar Posições" para aplicar.', '#fbbf24');
-        }
+    // Portas e Janelas
+    for (const e of esqs) {
+      const a = w2s(e.p1[0], e.p1[1]), b = w2s(e.p2[0], e.p2[1]);
+      ctx.strokeStyle = e.tipo === 'Porta' ? '#fb923c' : '#38bdf8';
+      ctx.lineWidth = 3.2;
+      ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
     }
 
-    document.getElementById('m2d-rot-l').addEventListener('click', function() { girarSelecionado(-90); });
-    document.getElementById('m2d-rot-r').addEventListener('click', function() { girarSelecionado(90); });
-    document.getElementById('m2d-fit').addEventListener('click', function() { fitView(); desenhar(); });
-    btnSave.addEventListener('click', function() { enviarAtualizacao(); });
+    // Guias magnéticas ativas (verde = parede/canto, ciano = módulo-a-módulo)
+    if (snapGuides.length > 0) {
+      ctx.save();
+      ctx.setLineDash([6, 4]);
+      ctx.lineWidth = 2.0;
+      for (const g of snapGuides) {
+        ctx.strokeStyle = g.cor || '#22c55e';
+        const a = w2s(g.x1, g.y1), b = w2s(g.x2, g.y2);
+        ctx.beginPath(); ctx.moveTo(a.x, a.y); ctx.lineTo(b.x, b.y); ctx.stroke();
+      }
+      ctx.restore();
+    }
 
-    canvas.addEventListener('keydown', function(e) {
-        const m = moveis.find(function(x) { return x.id === selId; });
-        if (!m) return;
-        const passo = e.shiftKey ? 0.01 : 0.05;
-        let mudou = false;
-        if (e.key === 'r' || e.key === 'R') {
-            girarSelecionado(e.shiftKey ? -90 : 90);
-            e.preventDefault();
-            return;
-        }
-        if (e.key === 'ArrowLeft') { m.cx = Number((m.cx - passo).toFixed(4)); mudou = true; }
-        else if (e.key === 'ArrowRight') { m.cx = Number((m.cx + passo).toFixed(4)); mudou = true; }
-        else if (e.key === 'ArrowUp') { m.cy = Number((m.cy + passo).toFixed(4)); mudou = true; }
-        else if (e.key === 'ArrowDown') { m.cy = Number((m.cy - passo).toFixed(4)); mudou = true; }
-        if (mudou) {
-            e.preventDefault();
-            modificados.add(m.id);
-            atualizarBotaoSalvar();
-            desenhar();
-        }
-    });
+    // Alvos de canto/colagem
+    for (const sc of snapCorners) {
+      const p = w2s(sc.x, sc.y);
+      ctx.strokeStyle = sc.cor;
+      ctx.lineWidth = 2.2;
+      ctx.beginPath(); ctx.arc(p.x, p.y, 7, 0, Math.PI * 2); ctx.stroke();
+    }
 
-    resizeCanvas();
-    if (parentWin.__gvM2dView && parentWin.__gvM2dView.scale) {
-        view = Object.assign({}, parentWin.__gvM2dView);
+    // Móveis
+    for (const m of moveis) {
+      const sel = m.id === selectedId;
+      const cs = movCornersWorld(m).map(function(p) { return w2s(p.x, p.y); });
+
+      ctx.beginPath();
+      ctx.moveTo(cs[0].x, cs[0].y);
+      ctx.lineTo(cs[1].x, cs[1].y);
+      ctx.lineTo(cs[2].x, cs[2].y);
+      ctx.lineTo(cs[3].x, cs[3].y);
+      ctx.closePath();
+      ctx.fillStyle = sel ? 'rgba(16, 185, 129, 0.44)' : 'rgba(16, 185, 129, 0.24)';
+      ctx.fill();
+      ctx.strokeStyle = sel ? '#fde047' : '#34d399';
+      ctx.lineWidth = sel ? 2.6 : 1.7;
+      ctx.stroke();
+
+      // Aresta frontal amarela
+      ctx.strokeStyle = '#fde047';
+      ctx.lineWidth = 3.0;
+      ctx.beginPath(); ctx.moveTo(cs[0].x, cs[0].y); ctx.lineTo(cs[1].x, cs[1].y); ctx.stroke();
+
+      // Etiqueta
+      const c = w2s(m.cx, m.cy);
+      ctx.fillStyle = sel ? '#fef08a' : '#ecfdf5';
+      ctx.font = 'bold 10.5px sans-serif';
+      ctx.textAlign = 'center';
+      ctx.fillText(m.id, c.x, c.y + 4);
+    }
+
+    const selM = moveis.find(function(x) { return x.id === selectedId; });
+    if (selM) {
+      coordsEl.textContent = selM.id + ' (' + selM.nome + ') • X=' + selM.cx.toFixed(3) + 'm | Y=' + selM.cy.toFixed(3) + 'm | Z=' + Number(selM.z_base || 0).toFixed(2) + 'm | Rot=' + selM.rotacao_graus + '°';
     } else {
-        fitView();
+      coordsEl.textContent = '';
     }
-    atualizarBotaoSalvar();
-    desenhar();
+  }
 
-    window.addEventListener('resize', function() {
-        resizeCanvas();
-        desenhar();
-    });
+  function getPos(ev) {
+    const r = canvas.getBoundingClientRect();
+    return { x: ev.clientX - r.left, y: ev.clientY - r.top };
+  }
+
+  canvas.addEventListener('contextmenu', function(e) { e.preventDefault(); });
+
+  canvas.addEventListener('mousedown', function(ev) {
+    const p = getPos(ev);
+    const wpt = s2w(p.x, p.y);
+    if (ev.button === 2 || ev.button === 1) {
+      isPanning = true;
+      panStart = { x: p.x - cam.ox, y: p.y - cam.oy };
+      canvas.classList.add('dragging');
+      return;
+    }
+    for (let i = moveis.length - 1; i >= 0; i--) {
+      if (pointInMov(wpt.x, wpt.y, moveis[i])) {
+        selectedId = moveis[i].id;
+        dragMov = moveis[i];
+        dragOffsetW = { x: dragMov.cx - wpt.x, y: dragMov.cy - wpt.y };
+        canvas.classList.add('dragging');
+        draw();
+        return;
+      }
+    }
+    isPanning = true;
+    panStart = { x: p.x - cam.ox, y: p.y - cam.oy };
+    canvas.classList.add('dragging');
+  });
+
+  window.addEventListener('mousemove', function(ev) {
+    if (!dragMov && !isPanning) return;
+    const p = getPos(ev);
+    if (isPanning) {
+      cam.ox = p.x - panStart.x;
+      cam.oy = p.y - panStart.y;
+      draw();
+      return;
+    }
+    if (dragMov) {
+      const wpt = s2w(p.x, p.y);
+      const snapped = aplicarSnapPrecisao(dragMov, wpt.x + dragOffsetW.x, wpt.y + dragOffsetW.y);
+      dragMov.cx = snapped.x;
+      dragMov.cy = snapped.y;
+      draw();
+    }
+  });
+
+  window.addEventListener('mouseup', function() {
+    if (dragMov) {
+      dragMov = null;
+      snapGuides = [];
+      snapCorners = [];
+      canvas.classList.remove('dragging');
+      draw();
+      if (chkAuto.checked) enviarPosicoes();
+    }
+    if (isPanning) {
+      isPanning = false;
+      canvas.classList.remove('dragging');
+    }
+  });
+
+  canvas.addEventListener('wheel', function(ev) {
+    ev.preventDefault();
+    const p = getPos(ev);
+    const wBefore = s2w(p.x, p.y);
+    const fator = ev.deltaY < 0 ? 1.14 : 0.88;
+    cam.scale = Math.max(12, Math.min(450, cam.scale * fator));
+    cam.ox = p.x - wBefore.x * cam.scale;
+    cam.oy = p.y + wBefore.y * cam.scale;
+    draw();
+  }, { passive: false });
+
+  function rotacionarSel(delta) {
+    const m = moveis.find(function(x) { return x.id === selectedId; });
+    if (!m) return;
+    m.rotacao_graus = ((m.rotacao_graus + delta) % 360 + 360) % 360;
+    const snapped = aplicarSnapPrecisao(m, m.cx, m.cy);
+    m.cx = snapped.x;
+    m.cy = snapped.y;
+    snapGuides = [];
+    snapCorners = [];
+    draw();
+    if (chkAuto.checked) enviarPosicoes();
+  }
+
+  document.getElementById('gvp-rot-l').onclick = function() { rotacionarSel(-90); };
+  document.getElementById('gvp-rot-r').onclick = function() { rotacionarSel(90); };
+  document.getElementById('gvp-fit').onclick = fitView;
+  document.getElementById('gvp-save').onclick = enviarPosicoes;
+
+  window.addEventListener('resize', resize);
+  setTimeout(function() { resize(); fitView(); }, 60);
 })();
 </script>
 """
 
 
-def renderizar_editor_planta_moveis_2d(dados: dict, altura_canvas: int = 470) -> None:
-    """
-    Renderiza o editor interativo 2D para arrastar, rotacionar e encostar móveis nas paredes ao vivo,
-    sincronizado com o Streamlit via `BRIDGE_MOV_2D_INPUT`.
-    """
+def renderizar_planta_moveis_2d(dados: dict) -> None:
     st.markdown(
         """
         <style>
-        div[data-testid="stTextInput"]:has(input[aria-label="BRIDGE_MOV_2D_INPUT"]) {
+        div[data-testid="stTextInput"]:has(input[aria-label="BRIDGE_PLANTA_MOV_2D"]) {
             opacity: 0.01 !important;
             height: 1px !important;
             width: 1px !important;
@@ -797,16 +594,38 @@ def renderizar_editor_planta_moveis_2d(dados: dict, altura_canvas: int = 470) ->
         """,
         unsafe_allow_html=True,
     )
-    st.text_input("BRIDGE_MOV_2D_INPUT", key="bridge_mov_2d_input", label_visibility="collapsed")
+    st.text_input("BRIDGE_PLANTA_MOV_2D", key="bridge_planta_mov_2d_input", label_visibility="collapsed")
 
-    pacote = _montar_dados_planta_2d(dados)
-    st.session_state["_gv_m2d_seq"] = st.session_state.get("_gv_m2d_seq", 0) + 1
-    seq = st.session_state["_gv_m2d_seq"]
+    pacote = {
+        "bounds": dados.get("bounds_gerais", [0.0, 0.0, 10.0, 8.0]),
+        "paredes": [
+            {"x1": float(w["x1"]), "y1": float(w["y1"]), "x2": float(w["x2"]), "y2": float(w["y2"])}
+            for w in dados.get("paredes", [])
+        ],
+        "esquadrias": [
+            {"tipo": e["tipo"], "p1": list(e["p1_vao"]), "p2": list(e["p2_vao"])}
+            for e in dados.get("esquadrias", [])
+            if e.get("ativa", True)
+        ],
+        "ambientes": [
+            {"nome": a["nome"], "cx": float(a["cx"]), "cy": float(a["cy"]), "poligono": a.get("poligono", [])}
+            for a in dados.get("ambientes", [])
+        ],
+        "moveis": [
+            {
+                "id": m["id"],
+                "nome": m.get("nome", m["id"]),
+                "cx": float(m["cx"]),
+                "cy": float(m["cy"]),
+                "z_base": float(m.get("z_base", 0.0)),
+                "largura": float(m["largura"]),
+                "profundidade": float(m["profundidade"]),
+                "rotacao_graus": float(m.get("rotacao_graus", 0.0)),
+            }
+            for m in dados.get("moveis", [])
+            if m.get("ativo", True)
+        ],
+    }
 
-    html_final = (
-        _TEMPLATE_HTML_PLANTA_2D
-        .replace("__CANVAS_H__", str(int(altura_canvas)))
-        .replace("__RENDER_SEQ__", str(seq))
-        .replace("__JSON_PLANTA__", _safe_json(pacote))
-    )
-    components.html(html_final, height=int(altura_canvas) + 86)
+    html_final = _TEMPLATE_HTML_PLANTA_2D.replace("__JSON_PLANTA__", _safe_json(pacote))
+    components.html(html_final, height=560)
