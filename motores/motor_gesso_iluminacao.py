@@ -93,6 +93,7 @@ def criar_gesso_complexo(
         "tensao_led": "24V" if float(p["potencia_led_wm"]) >= 12.0 else "12V",
         "temp_cor_led": "3000K (Branco Quente)",
         "lado_cortineiro": "Norte (+Y)",
+        "acabamento": "Chapa ST 12,5/15mm + Perfil F530 + Pintura PVA Branco Neve",
         "obs": "",
     }
     return normalizar_gesso_complexo(item, idx=idx)
@@ -117,6 +118,7 @@ def normalizar_gesso_complexo(g: dict, idx: int = 1) -> dict:
     g["tensao_led"] = "12V" if str(g.get("tensao_led", "24V")) == "12V" else "24V"
     g["temp_cor_led"] = str(g.get("temp_cor_led") or OPCOES_TEMPERATURA_COR[1])
     g["lado_cortineiro"] = str(g.get("lado_cortineiro") or "Norte (+Y)")
+    g["acabamento"] = str(g.get("acabamento") or "Chapa ST 12,5/15mm + Perfil F530 + Pintura PVA Branco Neve").strip()
     g["obs"] = str(g.get("obs") or "").strip()
     return g
 
@@ -556,6 +558,494 @@ def exportar_planta_forro_luminotecnico_dxf(dados: dict, cfg_global: dict) -> by
             f"{il['id']} ({il['circuito']})",
             dxfattribs={"layer": "LUM_TEXTOS", "height": 0.07},
         ).set_placement((cx + 0.08, cy + 0.06))
+
+    stream = io.StringIO()
+    doc.write(stream)
+    return stream.getvalue().encode("utf-8")
+
+
+# ==============================================================================
+# QUADRO EXECUTIVO DE GESSO + CORTES CONSTRUTIVOS SVG + PRANCHA DXF (GESSEIRO)
+# ==============================================================================
+
+def _coletar_itens_gesso_executivo(dados: dict, cfg_global: dict, incluir_forros_simples: bool = True) -> list[dict]:
+    """
+    Monta lista unificada de todos os tipos/detalhes de gesso no projeto para o gesseiro:
+    - Todos os itens ativos de `gesso_complexo` (sancas, tabicas, cortineiros, rasgos, nuvens)
+    - Opcionalmente, os forros de gesso lisos (`1,5 cm`) dos ambientes que possuem `tem_gesso=True`
+      e ainda não possuem um registro em `gesso_complexo`.
+    """
+    z_laje = float(cfg_global.get("nivel_laje_sup", 2.90))
+    z_piso_base = float(cfg_global.get("nivel_piso_base", 0.0))
+    amb_por_nome = {a["nome"]: a for a in dados.get("ambientes", [])}
+    ambs_com_complexo = set()
+    itens = []
+
+    for idx, g_in in enumerate(dados.get("gesso_complexo", []), start=1):
+        g = normalizar_gesso_complexo(dict(g_in), idx=idx)
+        if not g.get("ativo", True):
+            continue
+        amb = amb_por_nome.get(g["ambiente"], {})
+        ambs_com_complexo.add(g["ambiente"])
+        z_p = float(amb.get("nivel_piso", z_piso_base))
+        alt_forro = float(g.get("altura_forro_m", amb.get("altura_gesso", 2.70)))
+        esp_g = float(amb.get("espessura_gesso", 0.015))
+        comp_led, _ = calcular_perimetro_led_gesso(g, amb if amb else None)
+        rebaixo_total = max(0.05, z_laje - (z_p + alt_forro))
+        tipo_g = str(g["tipo_gesso"])
+        larg_f = float(g.get("largura_faixa", 0.35))
+        alt_t = float(g.get("altura_testeira", 0.15))
+        reb_det = alt_t if any(k in tipo_g for k in ("Sanca", "Ilha", "Nuvem", "Rasgo")) else 0.0
+        tem_led = bool(g.get("tem_led_indireto", False))
+        pot_wm = float(g.get("potencia_led_wm", 14.0))
+        tens_l = str(g.get("tensao_led", "24V"))
+        temp_l = str(g.get("temp_cor_led", "3000K (Branco Quente)"))
+
+        itens.append(
+            {
+                "id": g["id"],
+                "ambiente": g["ambiente"] or "-",
+                "tipo": tipo_g,
+                "area_m2": round(float(amb.get("area", 0.0)), 2),
+                "pd_forro_m": round(alt_forro, 2),
+                "rebaixo_laje_m": round(rebaixo_total, 2),
+                "rebaixo_detalhe_m": round(reb_det, 3),
+                "largura_faixa_m": round(larg_f, 3),
+                "altura_testeira_m": round(alt_t, 3),
+                "espessura_placa_mm": int(round(esp_g * 1000)),
+                "lado_cortineiro": str(g.get("lado_cortineiro", "Norte (+Y)")),
+                "tem_led": tem_led,
+                "comp_led_m": round(comp_led, 2) if tem_led else 0.0,
+                "led_spec": f"{pot_wm:.0f}W/m {tens_l} • {temp_l}" if tem_led else "Sem LED",
+                "acabamento": g.get("acabamento") or "Chapa ST 12,5/15mm + Perfil F530 + Pintura PVA Branco Neve",
+                "obs": g.get("obs") or "",
+                "eh_simples": False,
+            }
+        )
+
+    if incluir_forros_simples:
+        cnt_s = 1
+        for amb in dados.get("ambientes", []):
+            if not amb.get("tem_gesso", True):
+                continue
+            if amb["nome"] in ambs_com_complexo:
+                continue
+            z_p = float(amb.get("nivel_piso", z_piso_base))
+            alt_forro = float(amb.get("altura_gesso", 2.70))
+            esp_g = float(amb.get("espessura_gesso", 0.015))
+            rebaixo_total = max(0.05, z_laje - (z_p + alt_forro))
+            itens.append(
+                {
+                    "id": f"GF{cnt_s:02d}",
+                    "ambiente": amb["nome"],
+                    "tipo": "Forro Liso Tabicado (1,5 cm)",
+                    "area_m2": round(float(amb.get("area", 0.0)), 2),
+                    "pd_forro_m": round(alt_forro, 2),
+                    "rebaixo_laje_m": round(rebaixo_total, 2),
+                    "rebaixo_detalhe_m": 0.00,
+                    "largura_faixa_m": 0.03,
+                    "altura_testeira_m": 0.04,
+                    "espessura_placa_mm": int(round(esp_g * 1000)),
+                    "lado_cortineiro": "Todos",
+                    "tem_led": False,
+                    "comp_led_m": 0.0,
+                    "led_spec": "Sem LED",
+                    "acabamento": "Forro acartonado ST/RU + Tabica metálica 3cm + Pintura PVA Branco Fosco",
+                    "obs": "Usar chapa RU (Verde) se área molhada",
+                    "eh_simples": True,
+                }
+            )
+            cnt_s += 1
+
+    return itens
+
+
+def montar_dados_quadro_gesso(
+    dados: dict,
+    cfg_global: dict,
+    incluir_forros_simples: bool = True,
+) -> tuple[list[str], list[list[str]], list[dict]]:
+    """Retorna `(colunas, linhas, itens_estruturados)` do Quadro Executivo de Forros e Detalhes em Gesso."""
+    itens = _coletar_itens_gesso_executivo(dados, cfg_global, incluir_forros_simples=incluir_forros_simples)
+    colunas = [
+        "CÓD.",
+        "AMBIENTE",
+        "TIPO DE GESSO / DETALHE",
+        "ÁREA (m²)",
+        "PD FORRO (m)",
+        "REBAIXO LAJE (m)",
+        "LARG. FAIXA (m)",
+        "TESTEIRA (m)",
+        "LED INDIRETO",
+        "ACABAMENTO & OBS. P/ GESSEIRO",
+    ]
+    linhas = []
+    for it in itens:
+        led_txt = f"{it['comp_led_m']:.1f}m ({it['led_spec']})" if it["tem_led"] else "Sem LED"
+        obs_txt = it["acabamento"] + (f" | Lado: {it['lado_cortineiro']}" if "Cortineiro" in it["tipo"] else "") + (f" | {it['obs']}" if it["obs"] else "")
+        linhas.append(
+            [
+                it["id"],
+                it["ambiente"],
+                it["tipo"],
+                f"{it['area_m2']:.2f}",
+                f"{it['pd_forro_m']:.2f}",
+                f"{it['rebaixo_laje_m']:.2f}",
+                f"{it['largura_faixa_m']:.2f}",
+                f"{it['altura_testeira_m']:.2f}",
+                led_txt,
+                obs_txt,
+            ]
+        )
+    return colunas, linhas, itens
+
+
+def gerar_svg_detalhe_gesso(
+    item: dict,
+    largura_px: int = 470,
+    altura_px: int = 290,
+    tema_escuro: bool = True,
+) -> str:
+    """
+    Gera Corte Construtivo Esquemático em SVG de um detalhe de gesso para o gesseiro:
+    mostra laje de concreto, alvenaria lateral, tirantes F530, placas de gesso (1,5 cm),
+    rebaixos, testeiras, fita LED (com feixe indireto), vão de cortineiro ou tabica e todas as cotas.
+    """
+    import html as _html
+
+    bg = "#0f172a" if tema_escuro else "#ffffff"
+    borda = "#334155" if tema_escuro else "#cbd5e1"
+    txt_pri = "#f8fafc" if tema_escuro else "#0f172a"
+    txt_sec = "#94a3b8" if tema_escuro else "#475569"
+    cor_conc = "#64748b" if tema_escuro else "#94a3b8"
+    cor_gesso = "#e0f2fe" if tema_escuro else "#0369a1"
+    cor_gesso_fill = "rgba(186, 230, 253, 0.25)" if tema_escuro else "rgba(56, 189, 248, 0.22)"
+    cor_cota = "#f87171" if tema_escuro else "#dc2626"
+    cor_led = "#facc15"
+
+    tipo = str(item.get("tipo", ""))
+    reb_laje = max(0.08, float(item.get("rebaixo_laje_m", 0.20)))
+    reb_det = float(item.get("rebaixo_detalhe_m", 0.15))
+    larg_f = max(0.03, float(item.get("largura_faixa_m", 0.35)))
+    tem_led = bool(item.get("tem_led", False))
+
+    x_par0, x_par1 = 22, 62
+    y_laje0, y_laje1 = 56, 84
+    y_forro_sup = 148
+    y_forro_reb = min(218, y_forro_sup + max(32, int(reb_det * 240))) if reb_det > 0.01 else y_forro_sup
+    x_fim = largura_px - 36
+
+    elems = [
+        f'<rect x="1" y="1" width="{largura_px - 2}" height="{altura_px - 2}" rx="8" fill="{bg}" stroke="{borda}" stroke-width="1.2"/>',
+        f'<text x="14" y="20" font-family="sans-serif" font-size="11.5" font-weight="bold" fill="{txt_pri}">🏛️ {_html.escape(item["id"])} — {_html.escape(item["ambiente"])} ({_html.escape(tipo)})</text>',
+        f'<text x="14" y="34" font-family="sans-serif" font-size="8.8" fill="{txt_sec}">PD Forro: {item["pd_forro_m"]:.2f}m | Rebaixo Laje: {reb_laje:.2f}m | Chapa: {item["espessura_placa_mm"]}mm | {_html.escape(item["led_spec"])}</text>',
+        f'<text x="14" y="46" font-family="sans-serif" font-size="8.2" fill="#38bdf8">{_html.escape(item["acabamento"][:84])}</text>',
+        f'<rect x="{x_par0}" y="{y_laje0}" width="{x_fim - x_par0}" height="{y_laje1 - y_laje0}" fill="rgba(100,116,139,0.35)" stroke="{cor_conc}" stroke-width="1.4"/>',
+        f'<text x="{x_par1 + 10}" y="{y_laje0 + 18}" font-family="sans-serif" font-size="9" font-weight="bold" fill="{txt_sec}">LAJE SUPERIOR (CONCRETO)</text>',
+        f'<rect x="{x_par0}" y="{y_laje1}" width="{x_par1 - x_par0}" height="{altura_px - y_laje1 - 22}" fill="rgba(148,163,184,0.22)" stroke="{cor_conc}" stroke-width="1.3"/>',
+        f'<text x="{x_par0 + 20}" y="{y_laje1 + 78}" text-anchor="middle" font-family="sans-serif" font-size="8.5" fill="{txt_sec}" transform="rotate(-90 {x_par0 + 20} {y_laje1 + 78})">PAREDE</text>',
+    ]
+
+    for xt in (x_par1 + 95, x_par1 + 220, x_fim - 55):
+        if xt < x_fim - 15:
+            elems.append(f'<line x1="{xt}" y1="{y_laje1}" x2="{xt}" y2="{y_forro_sup}" stroke="#94a3b8" stroke-width="1.0" stroke-dasharray="3,2"/>')
+            elems.append(f'<rect x="{xt - 7}" y="{y_forro_sup - 8}" width="14" height="8" fill="none" stroke="#94a3b8" stroke-width="1.0"/>')
+
+    def _cota_v_svg(x_c, ya, yb, lbl):
+        elems.append(f'<line x1="{x_c}" y1="{ya}" x2="{x_c}" y2="{yb}" stroke="{cor_cota}" stroke-width="1.0"/>')
+        elems.append(f'<line x1="{x_c - 4}" y1="{ya}" x2="{x_c + 4}" y2="{ya}" stroke="{cor_cota}" stroke-width="1.0"/>')
+        elems.append(f'<line x1="{x_c - 4}" y1="{yb}" x2="{x_c + 4}" y2="{yb}" stroke="{cor_cota}" stroke-width="1.0"/>')
+        elems.append(f'<text x="{x_c + 6}" y="{0.5 * (ya + yb) + 3:.1f}" font-family="sans-serif" font-size="8.5" font-weight="bold" fill="{cor_cota}">{_html.escape(lbl)}</text>')
+
+    def _cota_h_svg(xa, xb, y_c, lbl):
+        elems.append(f'<line x1="{xa}" y1="{y_c}" x2="{xb}" y2="{y_c}" stroke="{cor_cota}" stroke-width="1.0"/>')
+        elems.append(f'<line x1="{xa}" y1="{y_c - 4}" x2="{xa}" y2="{y_c + 4}" stroke="{cor_cota}" stroke-width="1.0"/>')
+        elems.append(f'<line x1="{xb}" y1="{y_c - 4}" x2="{xb}" y2="{y_c + 4}" stroke="{cor_cota}" stroke-width="1.0"/>')
+        elems.append(f'<text x="{0.5 * (xa + xb):.1f}" y="{y_c + 12}" text-anchor="middle" font-family="sans-serif" font-size="8.5" font-weight="bold" fill="{cor_cota}">{_html.escape(lbl)}</text>')
+
+    if "Sanca Aberta" in tipo:
+        x_sanca = x_par1 + 150
+        elems.append(f'<rect x="{x_par1}" y="{y_forro_sup}" width="{x_fim - x_par1}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.4"/>')
+        elems.append(f'<rect x="{x_par1}" y="{y_forro_reb}" width="{x_sanca - x_par1}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
+        elems.append(f'<rect x="{x_sanca - 10}" y="{y_forro_reb - 24}" width="10" height="24" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
+        if tem_led:
+            elems.append(f'<rect x="{x_sanca - 18}" y="{y_forro_reb - 7}" width="7" height="7" fill="{cor_led}" stroke="#ca8a04" stroke-width="1"/>')
+            elems.append(f'<line x1="{x_sanca - 14}" y1="{y_forro_reb - 10}" x2="{x_sanca + 28}" y2="{y_forro_sup + 14}" stroke="{cor_led}" stroke-width="1.2" stroke-dasharray="3,2"/>')
+            elems.append(f'<text x="{x_sanca + 32}" y="{y_forro_sup + 26}" font-family="sans-serif" font-size="8.5" fill="{cor_led}">FITA LED INDIRETA</text>')
+        _cota_h_svg(x_par1, x_sanca, y_forro_reb + 24, f"Faixa Sanca {larg_f:.2f}m")
+        _cota_v_svg(x_sanca + 12, y_forro_sup + 10, y_forro_reb + 10, f"Test. {item['altura_testeira_m']:.2f}m")
+        _cota_v_svg(x_fim - 55, y_laje1, y_forro_sup, f"{reb_laje:.2f}m")
+
+    elif "Sanca Fechada" in tipo:
+        x_sanca = x_par1 + 150
+        elems.append(f'<rect x="{x_sanca}" y="{y_forro_sup}" width="{x_fim - x_sanca}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.4"/>')
+        elems.append(f'<rect x="{x_par1}" y="{y_forro_reb}" width="{x_sanca - x_par1 + 10}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
+        elems.append(f'<rect x="{x_sanca}" y="{y_forro_sup}" width="10" height="{y_forro_reb - y_forro_sup + 10}" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
+        _cota_h_svg(x_par1, x_sanca + 10, y_forro_reb + 24, f"Faixa Rebaixada {larg_f:.2f}m")
+        _cota_v_svg(x_sanca + 18, y_forro_sup + 10, y_forro_reb + 10, f"Test. {item['altura_testeira_m']:.2f}m")
+        _cota_v_svg(x_fim - 55, y_laje1, y_forro_sup, f"{reb_laje:.2f}m")
+
+    elif "Invertida" in tipo or "Tabica" in tipo:
+        x_rec = x_par1 + 78
+        elems.append(f'<rect x="{x_rec}" y="{y_forro_reb}" width="{x_fim - x_rec}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
+        elems.append(f'<rect x="{x_rec}" y="{y_forro_reb - 24}" width="10" height="24" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
+        if tem_led:
+            elems.append(f'<rect x="{x_rec + 11}" y="{y_forro_reb - 7}" width="7" height="7" fill="{cor_led}" stroke="#ca8a04" stroke-width="1"/>')
+            elems.append(f'<line x1="{x_rec + 8}" y1="{y_forro_reb - 10}" x2="{x_par1 + 8}" y2="{y_forro_reb + 32}" stroke="{cor_led}" stroke-width="1.2" stroke-dasharray="3,2"/>')
+            elems.append(f'<text x="{x_par1 + 8}" y="{y_forro_reb - 32}" font-family="sans-serif" font-size="8.2" fill="{cor_led}">LED P/ PAREDE</text>')
+        _cota_h_svg(x_par1, x_rec, y_forro_reb + 24, f"Recuo {larg_f:.2f}m")
+        _cota_v_svg(x_fim - 55, y_laje1, y_forro_reb, f"{reb_laje:.2f}m")
+
+    elif "Cortineiro" in tipo:
+        x_cort = x_par1 + 108
+        elems.append(f'<rect x="{x_cort}" y="{y_forro_reb}" width="{x_fim - x_cort}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
+        elems.append(f'<rect x="{x_cort}" y="{y_laje1}" width="10" height="{y_forro_reb - y_laje1 + 10}" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
+        elems.append(f'<rect x="{x_par1 + 24}" y="{y_laje1}" width="18" height="6" fill="#cbd5e1"/>')
+        elems.append(f'<path d="M {x_par1 + 33} {y_laje1 + 6} Q {x_par1 + 26} {y_forro_reb} {x_par1 + 34} {altura_px - 24}" fill="none" stroke="#94a3b8" stroke-width="1.6" stroke-dasharray="4,2"/>')
+        elems.append(f'<text x="{x_par1 + 48}" y="{y_laje1 + 40}" font-family="sans-serif" font-size="8" fill="{txt_sec}">CORTINA</text>')
+        if tem_led:
+            elems.append(f'<rect x="{x_cort - 8}" y="{y_forro_reb - 2}" width="7" height="7" fill="{cor_led}" stroke="#ca8a04" stroke-width="1"/>')
+            elems.append(f'<line x1="{x_cort - 5}" y1="{y_forro_reb + 8}" x2="{x_par1 + 34}" y2="{y_forro_reb + 42}" stroke="{cor_led}" stroke-width="1.2" stroke-dasharray="3,2"/>')
+        _cota_h_svg(x_par1, x_cort, y_forro_reb + 26, f"Vão Cortineiro {larg_f:.2f}m")
+        _cota_v_svg(x_cort + 18, y_laje1, y_forro_reb + 10, f"Alt. {reb_laje:.2f}m")
+
+    elif "Rasgo" in tipo:
+        x_r0, x_r1 = x_par1 + 125, x_par1 + 175
+        elems.append(f'<rect x="{x_par1}" y="{y_forro_sup}" width="{x_r0 - x_par1}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
+        elems.append(f'<rect x="{x_r1}" y="{y_forro_sup}" width="{x_fim - x_r1}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
+        elems.append(f'<polyline points="{x_r0},{y_forro_sup} {x_r0},{y_forro_sup - 26} {x_r1},{y_forro_sup - 26} {x_r1},{y_forro_sup}" fill="none" stroke="{cor_gesso}" stroke-width="1.5"/>')
+        if tem_led:
+            elems.append(f'<rect x="{x_r0 + 8}" y="{y_forro_sup - 24}" width="{x_r1 - x_r0 - 16}" height="6" fill="{cor_led}" stroke="#ca8a04" stroke-width="1"/>')
+            elems.append(f'<text x="{x_r1 + 10}" y="{y_forro_sup - 12}" font-family="sans-serif" font-size="8.2" fill="{cor_led}">PERFIL / FITA LED</text>')
+        _cota_h_svg(x_r0, x_r1, y_forro_sup + 28, f"Rasgo {larg_f:.2f}m")
+        _cota_v_svg(x_fim - 55, y_laje1, y_forro_sup, f"{reb_laje:.2f}m")
+
+    elif "Ilha" in tipo or "Nuvem" in tipo:
+        x_i0, x_i1 = x_par1 + 70, x_fim - 70
+        elems.append(f'<rect x="{x_par1}" y="{y_forro_sup}" width="{x_fim - x_par1}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.2"/>')
+        elems.append(f'<rect x="{x_i0}" y="{y_forro_reb}" width="{x_i1 - x_i0}" height="14" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.6"/>')
+        if tem_led:
+            elems.append(f'<rect x="{x_i0 + 4}" y="{y_forro_reb - 6}" width="8" height="6" fill="{cor_led}"/>')
+            elems.append(f'<rect x="{x_i1 - 12}" y="{y_forro_reb - 6}" width="8" height="6" fill="{cor_led}"/>')
+            elems.append(f'<text x="{0.5 * (x_i0 + x_i1):.1f}" y="{y_forro_reb - 10}" text-anchor="middle" font-family="sans-serif" font-size="8.5" fill="{cor_led}">ILHA FLUTUANTE C/ LED PERIMETRAL</text>')
+        _cota_v_svg(x_i1 + 12, y_forro_sup + 10, y_forro_reb + 14, f"Test. {item['altura_testeira_m']:.2f}m")
+        _cota_v_svg(x_fim - 38, y_laje1, y_forro_sup, f"{reb_laje:.2f}m")
+
+    else:
+        x_tab = x_par1 + 18
+        elems.append(f'<rect x="{x_tab}" y="{y_forro_sup}" width="{x_fim - x_tab}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
+        elems.append(f'<polyline points="{x_par1},{y_forro_sup - 12} {x_tab},{y_forro_sup - 12} {x_tab},{y_forro_sup}" fill="none" stroke="#38bdf8" stroke-width="1.6"/>')
+        elems.append(f'<text x="{x_tab + 12}" y="{y_forro_sup + 28}" font-family="sans-serif" font-size="8.5" fill="#38bdf8">TABICA METÁLICA PERIMETRAL (3cm)</text>')
+        _cota_v_svg(x_fim - 55, y_laje1, y_forro_sup, f"Reb. {reb_laje:.2f}m")
+
+    return (
+        f'<svg xmlns="http://www.w3.org/2000/svg" width="{largura_px}" height="{altura_px}" '
+        f'viewBox="0 0 {largura_px} {altura_px}">' + "".join(elems) + "</svg>"
+    )
+
+
+def exportar_detalhes_gesso_dxf(
+    dados: dict,
+    cfg_global: dict,
+    incluir_forros_simples: bool = True,
+    incluir_quadro: bool = True,
+    colunas: int = 2,
+    escala: float = 1.0,
+) -> bytes:
+    """
+    Exporta Prancha Executiva de Detalhamento de Gesso 1:1 em DXF para o gesseiro:
+    - Quadro Executivo completo (CÓD., Ambiente, Tipo, Área, PD, Rebaixos, Largura Faixa, Testeira, LED, Acabamento)
+    - Cortes Construtivos Cotados em 1:1 (Laje, Parede, Tirantes F530, Chapas de Gesso 1,5cm, Testeira, Fita LED).
+    """
+    import io
+    import ezdxf
+
+    doc = ezdxf.new("R2010")
+    msp = doc.modelspace()
+    if "DASHED" not in doc.linetypes:
+        try:
+            doc.linetypes.add("DASHED", pattern=[0.12, 0.08, -0.04], description="Tracejado _ _ _")
+        except Exception:
+            pass
+    lt_dash = "DASHED" if "DASHED" in doc.linetypes else "CONTINUOUS"
+
+    for ly, cor, lw, lt in [
+        ("ARQ_GES_CONCRETO", 8, 25, "CONTINUOUS"),
+        ("ARQ_GES_PLACA", 6, 25, "CONTINUOUS"),
+        ("ARQ_GES_TIRANTE", 9, 13, lt_dash),
+        ("ARQ_GES_LED", 2, 20, "CONTINUOUS"),
+        ("ARQ_GES_COTAS", 1, 13, "CONTINUOUS"),
+        ("ARQ_GES_TEXTO", 7, 18, "CONTINUOUS"),
+        ("ARQ_GES_QUADRO", 8, 13, "CONTINUOUS"),
+        ("ARQ_GES_TAB_BORDAS", 7, 35, "CONTINUOUS"),
+        ("ARQ_GES_TAB_FUNDO", 253, 9, "CONTINUOUS"),
+    ]:
+        if ly not in doc.layers:
+            doc.layers.add(ly, color=cor, lineweight=lw, linetype=lt)
+
+    colunas_tab, linhas_tab, itens = montar_dados_quadro_gesso(dados, cfg_global, incluir_forros_simples=incluir_forros_simples)
+    if not itens:
+        stream = io.StringIO()
+        doc.write(stream)
+        return stream.getvalue().encode("utf-8")
+
+    s = max(0.20, float(escala))
+    x_prancha = 0.0
+
+    if incluir_quadro:
+        h_tit, h_cab, h_lin, h_rod = 0.48 * s, 0.38 * s, 0.32 * s, 0.36 * s
+        largs = []
+        for c_i, col in enumerate(colunas_tab):
+            mc = max([len(col)] + [len(str(r[c_i])) for r in linhas_tab])
+            cu = col.upper()
+            if "ACABAMENTO" in cu or "OBS" in cu:
+                wc = max(4.8, min(11.0, mc * 0.085 + 0.5)) * s
+            elif "TIPO" in cu or "LED" in cu:
+                wc = max(2.8, min(5.5, mc * 0.095 + 0.4)) * s
+            elif "AMBIENTE" in cu:
+                wc = max(2.0, min(4.0, mc * 0.105 + 0.4)) * s
+            else:
+                wc = max(1.15, mc * 0.105 + 0.30) * s
+            largs.append(wc)
+        ltot = sum(largs)
+        yc = 0.0
+        try:
+            ht = msp.add_hatch(dxfattribs={"layer": "ARQ_GES_TAB_FUNDO"})
+            ht.set_solid_fill()
+            ht.paths.add_polyline_path([(0, yc), (ltot, yc), (ltot, yc - h_tit), (0, yc - h_tit)], is_closed=True)
+        except Exception:
+            pass
+        msp.add_lwpolyline([(0, yc), (ltot, yc), (ltot, yc - h_tit), (0, yc - h_tit)], close=True, dxfattribs={"layer": "ARQ_GES_TAB_BORDAS"})
+        msp.add_text("QUADRO EXECUTIVO DE FORROS E DETALHES EM GESSO (GESSEIRO)", dxfattribs={"layer": "ARQ_GES_TEXTO", "height": 0.16 * s}).set_placement((0.15 * s, yc - 0.32 * s))
+        yc -= h_tit
+
+        try:
+            hc = msp.add_hatch(dxfattribs={"layer": "ARQ_GES_TAB_FUNDO"})
+            hc.set_solid_fill()
+            hc.paths.add_polyline_path([(0, yc), (ltot, yc), (ltot, yc - h_cab), (0, yc - h_cab)], is_closed=True)
+        except Exception:
+            pass
+        msp.add_lwpolyline([(0, yc), (ltot, yc), (ltot, yc - h_cab), (0, yc - h_cab)], close=True, dxfattribs={"layer": "ARQ_GES_TAB_BORDAS"})
+        xc = 0.0
+        for wc, col in zip(largs, colunas_tab):
+            msp.add_text(col, dxfattribs={"layer": "ARQ_GES_TEXTO", "height": 0.10 * s}).set_placement((xc + 0.07 * s, yc - 0.25 * s))
+            xc += wc
+        yc -= h_cab
+        y_top_d = yc
+        for row in linhas_tab:
+            xc = 0.0
+            for wc, val in zip(largs, row):
+                msp.add_text(str(val)[:120], dxfattribs={"layer": "ARQ_GES_TEXTO", "height": 0.088 * s}).set_placement((xc + 0.07 * s, yc - 0.21 * s))
+                xc += wc
+            yc -= h_lin
+            msp.add_line((0, yc), (ltot, yc), dxfattribs={"layer": "ARQ_GES_QUADRO"})
+        xc = 0.0
+        for wc in largs[:-1]:
+            xc += wc
+            msp.add_line((xc, y_top_d + h_cab), (xc, yc), dxfattribs={"layer": "ARQ_GES_QUADRO"})
+        msp.add_lwpolyline([(0, y_top_d), (ltot, y_top_d), (ltot, yc), (0, yc)], close=True, dxfattribs={"layer": "ARQ_GES_TAB_BORDAS"})
+        tot_led = sum(it["comp_led_m"] for it in itens)
+        msp.add_lwpolyline([(0, yc), (ltot, yc), (ltot, yc - h_rod), (0, yc - h_rod)], close=True, dxfattribs={"layer": "ARQ_GES_TAB_BORDAS"})
+        msp.add_text(f"TOTAL DE ITENS DE GESSO: {len(itens)} | METRAGEM ESTIMADA DE FITA LED INDIRETA: {tot_led:.2f} m", dxfattribs={"layer": "ARQ_GES_TEXTO", "height": 0.105 * s}).set_placement((0.14 * s, yc - 0.24 * s))
+        x_prancha = ltot + 1.50 * s
+
+    cel_w, cel_h = 2.60 * s, 1.85 * s
+    n_cols = max(1, min(colunas, len(itens)))
+    msp.add_text("CORTES CONSTRUTIVOS DE GESSO — DETALHAMENTO EXECUTIVO PARA GESSEIRO (ESC. 1:1)", dxfattribs={"layer": "ARQ_GES_TEXTO", "height": 0.15 * s}).set_placement((x_prancha, 0.25 * s))
+
+    def _cota_v_g(ya, yb, xc, txt):
+        if abs(yb - ya) < 0.01:
+            return
+        ht = 0.055 * s
+        msp.add_line((xc, ya), (xc, yb), dxfattribs={"layer": "ARQ_GES_COTAS"})
+        msp.add_line((xc - 0.03 * s, ya), (xc + 0.03 * s, ya), dxfattribs={"layer": "ARQ_GES_COTAS"})
+        msp.add_line((xc - 0.03 * s, yb), (xc + 0.03 * s, yb), dxfattribs={"layer": "ARQ_GES_COTAS"})
+        msp.add_text(txt, dxfattribs={"layer": "ARQ_GES_COTAS", "height": ht}).set_placement((xc + 0.04 * s, 0.5 * (ya + yb) - ht * 0.4))
+
+    def _cota_h_g(xa, xb, yc, txt):
+        if abs(xb - xa) < 0.01:
+            return
+        ht = 0.055 * s
+        msp.add_line((xa, yc), (xb, yc), dxfattribs={"layer": "ARQ_GES_COTAS"})
+        msp.add_line((xa, yc - 0.03 * s), (xa, yc + 0.03 * s), dxfattribs={"layer": "ARQ_GES_COTAS"})
+        msp.add_line((xb, yc - 0.03 * s), (xb, yc + 0.03 * s), dxfattribs={"layer": "ARQ_GES_COTAS"})
+        msp.add_text(txt, dxfattribs={"layer": "ARQ_GES_COTAS", "height": ht}).set_placement((0.5 * (xa + xb) - len(txt) * ht * 0.28, yc - 0.09 * s))
+
+    for idx, it in enumerate(itens):
+        col, lin = idx % n_cols, idx // n_cols
+        cx0, cy_top = x_prancha + col * cel_w, -lin * cel_h
+        cy_bot = cy_top - cel_h
+        msp.add_lwpolyline([(cx0, cy_top), (cx0 + cel_w, cy_top), (cx0 + cel_w, cy_bot), (cx0, cy_bot)], close=True, dxfattribs={"layer": "ARQ_GES_QUADRO"})
+
+        msp.add_text(f"{it['id']} - {it['ambiente']} | {it['tipo']}", dxfattribs={"layer": "ARQ_GES_TEXTO", "height": 0.085 * s}).set_placement((cx0 + 0.10 * s, cy_top - 0.18 * s))
+        msp.add_text(f"PD={it['pd_forro_m']:.2f}m | Reb.Laje={it['rebaixo_laje_m']:.2f}m | {it['led_spec']}", dxfattribs={"layer": "ARQ_GES_TEXTO", "height": 0.058 * s}).set_placement((cx0 + 0.10 * s, cy_top - 0.30 * s))
+
+        x_p0 = cx0 + 0.18 * s
+        x_p1 = x_p0 + 0.15 * s
+        x_dir = cx0 + cel_w - 0.50 * s
+        y_lj_top = cy_top - 0.42 * s
+        y_lj_bot = y_lj_top - 0.12 * s
+        reb_l = min(0.55, max(0.10, it["rebaixo_laje_m"])) * s
+        reb_d = min(0.35, max(0.0, it["rebaixo_detalhe_m"])) * s
+        larg_f = min(0.85, max(0.03, it["largura_faixa_m"])) * s
+        alt_t = min(0.25, max(0.04, it["altura_testeira_m"])) * s
+        esp_g = max(0.015, it["espessura_placa_mm"] / 1000.0) * s
+
+        msp.add_lwpolyline([(x_p0, y_lj_top), (x_dir, y_lj_top), (x_dir, y_lj_bot), (x_p0, y_lj_bot)], close=True, dxfattribs={"layer": "ARQ_GES_CONCRETO"})
+        msp.add_lwpolyline([(x_p0, y_lj_bot), (x_p1, y_lj_bot), (x_p1, cy_bot + 0.22 * s), (x_p0, cy_bot + 0.22 * s)], close=True, dxfattribs={"layer": "ARQ_GES_CONCRETO"})
+
+        y_f0 = y_lj_bot - reb_l
+        y_fr = y_f0 - reb_d
+        tipo_g = it["tipo"]
+
+        for xt in (x_p1 + 0.40 * s, x_p1 + 1.05 * s, x_dir - 0.25 * s):
+            if xt < x_dir - 0.08 * s:
+                msp.add_line((xt, y_lj_bot), (xt, y_f0 + esp_g), dxfattribs={"layer": "ARQ_GES_TIRANTE"})
+
+        if "Sanca Aberta" in tipo_g:
+            xs = min(x_dir - 0.35 * s, x_p1 + larg_f)
+            msp.add_lwpolyline([(x_p1, y_f0), (x_dir, y_f0), (x_dir, y_f0 + esp_g), (x_p1, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
+            msp.add_lwpolyline([(x_p1, y_fr), (xs, y_fr), (xs, y_fr + esp_g), (x_p1, y_fr + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
+            msp.add_lwpolyline([(xs - esp_g, y_fr + esp_g), (xs, y_fr + esp_g), (xs, y_fr + esp_g + alt_t), (xs - esp_g, y_fr + esp_g + alt_t)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
+            if it["tem_led"]:
+                msp.add_lwpolyline([(xs - 3 * esp_g, y_fr + esp_g), (xs - 1.5 * esp_g, y_fr + esp_g), (xs - 1.5 * esp_g, y_fr + 2.5 * esp_g), (xs - 3 * esp_g, y_fr + 2.5 * esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_LED"})
+            _cota_h_g(x_p1, xs, y_fr - 0.10 * s, f"Faixa {it['largura_faixa_m']:.2f}m")
+            _cota_v_g(y_fr, y_f0, xs + 0.08 * s, f"Test {it['altura_testeira_m']:.2f}m")
+        elif "Sanca Fechada" in tipo_g:
+            xs = min(x_dir - 0.35 * s, x_p1 + larg_f)
+            msp.add_lwpolyline([(xs, y_f0), (x_dir, y_f0), (x_dir, y_f0 + esp_g), (xs, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
+            msp.add_lwpolyline([(x_p1, y_fr), (xs + esp_g, y_fr), (xs + esp_g, y_fr + esp_g), (x_p1, y_fr + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
+            msp.add_lwpolyline([(xs, y_fr + esp_g), (xs + esp_g, y_fr + esp_g), (xs + esp_g, y_f0 + esp_g), (xs, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
+            _cota_h_g(x_p1, xs + esp_g, y_fr - 0.10 * s, f"Faixa {it['largura_faixa_m']:.2f}m")
+            _cota_v_g(y_fr, y_f0, xs + 0.08 * s, f"Test {it['altura_testeira_m']:.2f}m")
+        elif "Cortineiro" in tipo_g:
+            xc_c = min(x_dir - 0.45 * s, x_p1 + max(0.15 * s, larg_f))
+            msp.add_lwpolyline([(xc_c, y_f0), (x_dir, y_f0), (x_dir, y_f0 + esp_g), (xc_c, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
+            msp.add_lwpolyline([(xc_c, y_f0 + esp_g), (xc_c + esp_g, y_f0 + esp_g), (xc_c + esp_g, y_lj_bot), (xc_c, y_lj_bot)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
+            if it["tem_led"]:
+                msp.add_lwpolyline([(xc_c - 2 * esp_g, y_f0 + esp_g), (xc_c - 0.5 * esp_g, y_f0 + esp_g), (xc_c - 0.5 * esp_g, y_f0 + 2.5 * esp_g), (xc_c - 2 * esp_g, y_f0 + 2.5 * esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_LED"})
+            _cota_h_g(x_p1, xc_c, y_f0 - 0.10 * s, f"Cortineiro {it['largura_faixa_m']:.2f}m")
+        elif "Invertida" in tipo_g or "Tabica" in tipo_g:
+            xr_i = min(x_dir - 0.45 * s, x_p1 + max(0.06 * s, larg_f))
+            msp.add_lwpolyline([(xr_i, y_f0), (x_dir, y_f0), (x_dir, y_f0 + esp_g), (xr_i, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
+            msp.add_lwpolyline([(xr_i, y_f0 + esp_g), (xr_i + esp_g, y_f0 + esp_g), (xr_i + esp_g, y_f0 + esp_g + alt_t), (xr_i, y_f0 + esp_g + alt_t)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
+            if it["tem_led"]:
+                msp.add_lwpolyline([(xr_i + 1.5 * esp_g, y_f0 + esp_g), (xr_i + 3 * esp_g, y_f0 + esp_g), (xr_i + 3 * esp_g, y_f0 + 2.5 * esp_g), (xr_i + 1.5 * esp_g, y_f0 + 2.5 * esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_LED"})
+            _cota_h_g(x_p1, xr_i, y_f0 - 0.10 * s, f"Recuo {it['largura_faixa_m']:.2f}m")
+        elif "Rasgo" in tipo_g:
+            xr0 = x_p1 + 0.55 * s
+            xr1 = min(x_dir - 0.30 * s, xr0 + max(0.08 * s, larg_f))
+            msp.add_lwpolyline([(x_p1, y_f0), (xr0, y_f0), (xr0, y_f0 + esp_g), (x_p1, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
+            msp.add_lwpolyline([(xr1, y_f0), (x_dir, y_f0), (x_dir, y_f0 + esp_g), (xr1, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
+            msp.add_lwpolyline([(xr0, y_f0 + esp_g), (xr0, y_f0 + esp_g + alt_t), (xr1, y_f0 + esp_g + alt_t), (xr1, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
+            if it["tem_led"]:
+                msp.add_line((xr0 + 0.02 * s, y_f0 + esp_g + alt_t - 0.015 * s), (xr1 - 0.02 * s, y_f0 + esp_g + alt_t - 0.015 * s), dxfattribs={"layer": "ARQ_GES_LED"})
+            _cota_h_g(xr0, xr1, y_f0 - 0.10 * s, f"Rasgo {it['largura_faixa_m']:.2f}m")
+        else:
+            msp.add_lwpolyline([(x_p1 + 0.03 * s, y_f0), (x_dir, y_f0), (x_dir, y_f0 + esp_g), (x_p1 + 0.03 * s, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
+
+        _cota_v_g(y_f0, y_lj_bot, x_dir + 0.06 * s, f"{it['rebaixo_laje_m']:.2f}m")
+        msp.add_text(it["acabamento"][:72], dxfattribs={"layer": "ARQ_GES_TEXTO", "height": 0.052 * s}).set_placement((cx0 + 0.10 * s, cy_bot + 0.08 * s))
 
     stream = io.StringIO()
     doc.write(stream)
