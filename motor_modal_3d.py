@@ -27,6 +27,11 @@ try:
 except Exception:
     cmarm = None
 
+try:
+    from catalogos import catalogo_hidraulica as chidro
+except Exception:
+    chidro = None
+
 
 OPCOES_FUNCAO_ELE_4X2_PADRAO = list(
     getattr(
@@ -211,7 +216,17 @@ def _montar_catalogos(dados: dict, opcoes_ele_4x2=None, opcoes_ele_4x4=None) -> 
         "quadros": quadros_disp,
     }
 
-    return cat_esq, cat_ele, cat_mov, cat_qdr, cat_mrm, cat_ilu, cat_hvc
+    nos_h = dados.get("hidro_nos", [])
+    cat_hid = {
+        "tipos_no": list(getattr(chidro, "OPCOES_TIPO_NO_HIDRO", ["RESERVATORIO", "AQUECEDOR", "COLUNA_AF", "COLUNA_AQ", "CAIXA_GORDURA", "CAIXA_INSPECAO", "CAIXA_PLUVIAL", "REDE_PUBLICA"])),
+        "pecas": list(getattr(chidro, "OPCOES_PECAS_HIDRO", ["Bacia Sanitária c/ Caixa Acoplada", "Lavatório / Cuba de Banheiro", "Chuveiro / Ducha (Misturador)", "Pia de Cozinha / Área Gourmet"])),
+        "todos_nos": [""] + [n["id"] for n in nos_h],
+        "cols_af": [""] + [n["id"] for n in nos_h if n.get("tipo") in ("COLUNA_AF", "RESERVATORIO")],
+        "cols_aq": [""] + [n["id"] for n in nos_h if n.get("tipo") in ("AQUECEDOR", "COLUNA_AQ")],
+        "dest_esg": [""] + [n["id"] for n in nos_h if n.get("tipo") in ("CAIXA_GORDURA", "CAIXA_INSPECAO", "REDE_PUBLICA")],
+        "dest_ap": [""] + [n["id"] for n in nos_h if n.get("tipo") in ("CAIXA_PLUVIAL", "REDE_PUBLICA")],
+    }
+    return cat_esq, cat_ele, cat_mov, cat_qdr, cat_mrm, cat_ilu, cat_hvc, cat_hid
 
 
 def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
@@ -401,8 +416,49 @@ def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
         for eq in dados.get("hvac", [])
     }
 
+    meta_hdn = {
+        n["id"]: {
+            "id": n["id"],
+            "tipo": str(n.get("tipo") or "COLUNA_AF"),
+            "nome": str(n.get("nome") or n["id"]),
+            "pai_id": str(n.get("pai_id") or ""),
+            "ambiente": str(n.get("ambiente") or ""),
+            "cx": round(float(n.get("cx", 2.0)), 4),
+            "cy": round(float(n.get("cy", 2.0)), 4),
+            "z_inst": round(float(n.get("z_inst", 0.0)), 3),
+            "rotacao_graus": round(float(n.get("rotacao_graus", 0.0)) % 360.0, 1),
+            "volume_l": int(n.get("volume_l", 0) or 0),
+            "obs": str(n.get("obs") or ""),
+            "ativo": bool(n.get("ativo", True)),
+        }
+        for n in dados.get("hidro_nos", [])
+    }
+
+    meta_hdp = {
+        p["id"]: {
+            "id": p["id"],
+            "peca": str(p.get("peca") or "Lavatório / Cuba de Banheiro"),
+            "ambiente": str(p.get("ambiente") or ""),
+            "cx": round(float(p.get("cx", 2.0)), 4),
+            "cy": round(float(p.get("cy", 2.0)), 4),
+            "altura_m": round(float(p.get("altura_m", 0.60)), 3),
+            "rotacao_graus": round(float(p.get("rotacao_graus", 0.0)) % 360.0, 1),
+            "usa_af": bool(p.get("usa_af", True)),
+            "usa_aq": bool(p.get("usa_aq", False)),
+            "usa_esg": bool(p.get("usa_esg", True)),
+            "usa_ap": bool(p.get("usa_ap", False)),
+            "coluna_af": str(p.get("coluna_af") or ""),
+            "coluna_aq": str(p.get("coluna_aq") or ""),
+            "destino_esg": str(p.get("destino_esg") or ""),
+            "destino_ap": str(p.get("destino_ap") or ""),
+            "obs": str(p.get("obs") or ""),
+            "ativo": bool(p.get("ativo", True)),
+        }
+        for p in dados.get("hidro_pontos", [])
+    }
+
     lista_ambs = [a["nome"] for a in dados.get("ambientes", [])]
-    return meta_esq, meta_amb, meta_ele, meta_mov, meta_qdr, meta_mrm, meta_ilu, meta_hvc, lista_ambs
+    return meta_esq, meta_amb, meta_ele, meta_mov, meta_qdr, meta_mrm, meta_ilu, meta_hvc, meta_hdn, meta_hdp, lista_ambs
 
 
 _TEMPLATE_HTML_MODAL_3D = """
@@ -425,7 +481,7 @@ _TEMPLATE_HTML_MODAL_3D = """
         const parentDoc = parentWin.document;
 
         // Prioridade de seleção em 3D: marcadores pontuais têm preferência sobre vãos/ambientes atrás
-        const PREFIXOS_EDITAVEIS = ['QDR:', 'ELE:', 'HVC:', 'ILU:', 'MRM:', 'MOV:', 'ESQ:', 'AMB:'];
+        const PREFIXOS_EDITAVEIS = ['QDR:', 'HDN:', 'HDP:', 'ELE:', 'HVC:', 'ILU:', 'MRM:', 'MOV:', 'ESQ:', 'AMB:'];
 
         parentWin.__gvMetaEsq = __JSON_ESQ__;
         parentWin.__gvCatEsq = __JSON_CAT_ESQ__;
@@ -442,6 +498,9 @@ _TEMPLATE_HTML_MODAL_3D = """
         parentWin.__gvCatIlu = __JSON_CAT_ILU__;
         parentWin.__gvMetaHvc = __JSON_HVC__;
         parentWin.__gvCatHvc = __JSON_CAT_HVC__;
+        parentWin.__gvMetaHdn = __JSON_HDN__;
+        parentWin.__gvMetaHdp = __JSON_HDP__;
+        parentWin.__gvCatHid = __JSON_CAT_HID__;
         parentWin.__gvListaAmbs = __JSON_LISTA_AMBS__;
         parentWin.__gvSetStatus = setStatus;
 
@@ -958,6 +1017,51 @@ _TEMPLATE_HTML_MODAL_3D = """
                 dreno_embutido: parentDoc.getElementById('gv-hvc-dreno').checked,
                 obs: parentDoc.getElementById('gv-hvc-obs').value,
                 ativo: parentDoc.getElementById('gv-hvc-ativo').checked
+            });
+            parentWin.__gvFecharModal();
+        };
+
+        parentWin.__gvSalvarHdn = function(nid) {
+            enviarParaStreamlit({
+                action: 'EDIT_HDN',
+                id: nid,
+                tipo: parentDoc.getElementById('gv-hdn-tipo').value,
+                nome: parentDoc.getElementById('gv-hdn-nome').value,
+                pai_id: parentDoc.getElementById('gv-hdn-pai').value,
+                ambiente_sel: parentDoc.getElementById('gv-hdn-amb-sel').value,
+                novo_nome_amb: parentDoc.getElementById('gv-hdn-amb-rename').value,
+                cx: lerNum('gv-hdn-cx', 2.0),
+                cy: lerNum('gv-hdn-cy', 2.0),
+                z_inst: lerNum('gv-hdn-z', 0.0),
+                rotacao_graus: lerNum('gv-hdn-rot', 0.0),
+                volume_l: Math.round(lerNum('gv-hdn-vol', 0)),
+                obs: parentDoc.getElementById('gv-hdn-obs').value,
+                ativo: parentDoc.getElementById('gv-hdn-ativo').checked
+            });
+            parentWin.__gvFecharModal();
+        };
+
+        parentWin.__gvSalvarHdp = function(pid) {
+            enviarParaStreamlit({
+                action: 'EDIT_HDP',
+                id: pid,
+                peca: parentDoc.getElementById('gv-hdp-peca').value,
+                usa_af: parentDoc.getElementById('gv-hdp-af').checked,
+                usa_aq: parentDoc.getElementById('gv-hdp-aq').checked,
+                usa_esg: parentDoc.getElementById('gv-hdp-esg').checked,
+                usa_ap: parentDoc.getElementById('gv-hdp-ap').checked,
+                coluna_af: parentDoc.getElementById('gv-hdp-caf').value,
+                coluna_aq: parentDoc.getElementById('gv-hdp-caq').value,
+                destino_esg: parentDoc.getElementById('gv-hdp-desg').value,
+                destino_ap: parentDoc.getElementById('gv-hdp-dap').value,
+                ambiente_sel: parentDoc.getElementById('gv-hdp-amb-sel').value,
+                novo_nome_amb: parentDoc.getElementById('gv-hdp-amb-rename').value,
+                cx: lerNum('gv-hdp-cx', 2.0),
+                cy: lerNum('gv-hdp-cy', 2.0),
+                altura_m: lerNum('gv-hdp-alt', 0.60),
+                rotacao_graus: lerNum('gv-hdp-rot', 0.0),
+                obs: parentDoc.getElementById('gv-hdp-obs').value,
+                ativo: parentDoc.getElementById('gv-hdp-ativo').checked
             });
             parentWin.__gvFecharModal();
         };
@@ -2045,12 +2149,208 @@ _TEMPLATE_HTML_MODAL_3D = """
             modal.style.display = 'block';
         }
 
+        // ---- Modal 9: Nó Hidráulico (HDN: Reservatório / Aquecedor / Colunas / Caixas) ----
+        function abrirModalHdn(nid) {
+            const info = parentWin.__gvMetaHdn && parentWin.__gvMetaHdn[nid];
+            if (!info) return;
+            const modal = garantirModal();
+            const cat = parentWin.__gvCatHid || {};
+            const optsAmb = '<option value="">(Externo / Cobertura)</option>' + montarOpts(parentWin.__gvListaAmbs || [], info.ambiente);
+            const pais = (cat.todos_nos || ['']).filter(function(x) { return x !== info.id; });
+
+            modal.innerHTML = `
+                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:10px;">
+                    <span style="font-size:16px; font-weight:bold; color:#38bdf8;">💧 Editar ${escHtml(info.id)} — Nó Hidrossanitário</span>
+                    <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1.3fr; gap:8px; margin-bottom:10px;">
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Tipo:</label>
+                        <select id="gv-hdn-tipo" style="width:100%; background:#1e293b; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:6px;">
+                            ${montarOpts(cat.tipos_no, info.tipo)}
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Descrição:</label>
+                        <input id="gv-hdn-nome" type="text" value="${escHtml(info.nome)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px 8px;" />
+                    </div>
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Ligado ao Nó Pai / Destino:</label>
+                        <select id="gv-hdn-pai" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
+                            ${montarOpts(pais, info.pai_id)}
+                        </select>
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#4ade80; margin-bottom:3px;">Volume Reservatório (L):</label>
+                        <input id="gv-hdn-vol" type="number" min="0" max="50000" step="500" value="${Number(info.volume_l || 0)}" style="width:100%; box-sizing:border-box; background:#020617; color:#4ade80; border:1px solid #475569; border-radius:6px; padding:6px; text-align:center; font-weight:bold;" />
+                    </div>
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr 1.2fr; gap:6px; margin-bottom:8px;">
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Posição X (m):</label>
+                        <input id="gv-hdn-cx" type="number" step="0.05" value="${Number(info.cx).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Posição Y (m):</label>
+                        <input id="gv-hdn-cy" type="number" step="0.05" value="${Number(info.cy).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#fde047; margin-bottom:2px;">Rotação Z (°):</label>
+                        <div style="display:flex; gap:4px;">
+                            <input id="gv-hdn-rot" type="number" step="15" value="${Number(info.rotacao_graus || 0).toFixed(0)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fde047; border:1px solid #38bdf8; border-radius:5px; padding:5px; text-align:center; font-weight:bold;" />
+                            <button onclick="window.__gvRotInput('gv-hdn-rot', 90)" style="background:#334155; color:#fff; border:none; border-radius:5px; padding:0 8px; cursor:pointer; font-weight:bold;">+90°</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div style="margin-bottom:10px;">
+                    <label style="display:block; font-size:11.5px; font-weight:bold; color:#e2e8f0; margin-bottom:4px;">Cota de Instalação Z (m):</label>
+                    <div style="display:flex; gap:6px;">
+                        <button onclick="window.__gvStepInput('gv-hdn-z', -0.10, -3.0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:6px 12px; cursor:pointer; font-weight:bold;">-0.10</button>
+                        <input id="gv-hdn-z" type="number" step="0.05" value="${Number(info.z_inst).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:6px; font-size:14px; font-weight:bold; text-align:center;" />
+                        <button onclick="window.__gvStepInput('gv-hdn-z', 0.10, -3.0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:6px 12px; cursor:pointer; font-weight:bold;">+0.10</button>
+                    </div>
+                </div>
+
+                <div style="background:#1e293b; padding:8px 10px; border-radius:8px; margin-bottom:8px;">
+                    <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Ambiente Associado:</label>
+                    <select id="gv-hdn-amb-sel" onchange="window.__gvSyncSelToInput('gv-hdn-amb-sel','gv-hdn-amb-rename')" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:5px; margin-bottom:5px;">
+                        ${optsAmb}
+                    </select>
+                    <input id="gv-hdn-amb-rename" type="text" value="${escHtml(info.ambiente)}" placeholder="Renomear ambiente (opcional)..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:5px 8px; font-size:12px;" />
+                </div>
+
+                <input id="gv-hdn-obs" type="text" value="${escHtml(info.obs || '')}" placeholder="Observações técnicas..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px 8px; font-size:12px; margin-bottom:10px;" />
+
+                <div style="margin-bottom:12px; font-size:12px; color:#cbd5e1;">
+                    <label style="cursor:pointer;"><input id="gv-hdn-ativo" type="checkbox" ${info.ativo ? 'checked' : ''} /> Nó ativo no 3D, planta hidráulica e cálculos NBR</label>
+                </div>
+
+                <div style="display:flex; gap:8px;">
+                    <button onclick="window.__gvSalvarHdn('${escHtml(info.id)}')" style="flex:2; background:#0284c7; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar Nó e Atualizar 3D</button>
+                    <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
+                </div>
+            `;
+            modal.style.display = 'block';
+        }
+
+        // ---- Modal 10: Ponto / Peça Sanitária (HDP: AF / AQ / ESG / AP) ----
+        function abrirModalHdp(pid) {
+            const info = parentWin.__gvMetaHdp && parentWin.__gvMetaHdp[pid];
+            if (!info) return;
+            const modal = garantirModal();
+            const cat = parentWin.__gvCatHid || {};
+            const optsAmb = '<option value="">(Sem ambiente)</option>' + montarOpts(parentWin.__gvListaAmbs || [], info.ambiente);
+
+            modal.innerHTML = `
+                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:10px;">
+                    <span style="font-size:16px; font-weight:bold; color:#0ea5e9;">🚿 Editar ${escHtml(info.id)} — Ponto Hidrossanitário</span>
+                    <button onclick="window.__gvFecharModal()" style="background:transparent; border:none; color:#94a3b8; font-size:20px; cursor:pointer;">✖</button>
+                </div>
+
+                <div style="margin-bottom:10px;">
+                    <label style="display:block; font-size:11.5px; color:#cbd5e1; margin-bottom:3px;">Peça Sanitária / Ponto:</label>
+                    <select id="gv-hdp-peca" style="width:100%; background:#1e293b; color:#fff; border:1px solid #0ea5e9; border-radius:6px; padding:6px;">
+                        ${montarOpts(cat.pecas, info.peca)}
+                    </select>
+                </div>
+
+                <div style="background:#1e293b; padding:9px 11px; border-radius:8px; margin-bottom:10px; border:1px solid #334155;">
+                    <div style="font-size:11px; color:#38bdf8; font-weight:bold; margin-bottom:6px;">💧 Redes Conectadas (AF / AQ / ESG / AP):</div>
+                    <div style="display:flex; gap:14px; font-size:12px; color:#f8fafc; margin-bottom:8px;">
+                        <label style="cursor:pointer;"><input id="gv-hdp-af" type="checkbox" ${info.usa_af ? 'checked' : ''} /> 🔵 AF</label>
+                        <label style="cursor:pointer;"><input id="gv-hdp-aq" type="checkbox" ${info.usa_aq ? 'checked' : ''} /> 🔴 AQ</label>
+                        <label style="cursor:pointer;"><input id="gv-hdp-esg" type="checkbox" ${info.usa_esg ? 'checked' : ''} /> 🟤 ESG</label>
+                        <label style="cursor:pointer;"><input id="gv-hdp-ap" type="checkbox" ${info.usa_ap ? 'checked' : ''} /> 🟢 AP</label>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
+                        <div>
+                            <label style="display:block; font-size:10.5px; color:#93c5fd;">Coluna AF:</label>
+                            <select id="gv-hdp-caf" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(cat.cols_af, info.coluna_af)}</select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:10.5px; color:#fca5a5;">Aquecedor/Col. AQ:</label>
+                            <select id="gv-hdp-caq" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(cat.cols_aq, info.coluna_aq)}</select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:10.5px; color:#fcd34d;">Destino Esgoto:</label>
+                            <select id="gv-hdp-desg" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(cat.dest_esg, info.destino_esg)}</select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:10.5px; color:#5eead4;">Destino Pluvial:</label>
+                            <select id="gv-hdp-dap" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(cat.dest_ap, info.destino_ap)}</select>
+                        </div>
+                    </div>
+                </div>
+
+                <div style="display:grid; grid-template-columns:1fr 1fr 1.2fr; gap:6px; margin-bottom:8px;">
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Posição X (m):</label>
+                        <input id="gv-hdp-cx" type="number" step="0.05" value="${Number(info.cx).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:2px;">Posição Y (m):</label>
+                        <input id="gv-hdp-cy" type="number" step="0.05" value="${Number(info.cy).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                    </div>
+                    <div>
+                        <label style="display:block; font-size:11px; color:#fde047; margin-bottom:2px;">Rotação Z (°):</label>
+                        <div style="display:flex; gap:4px;">
+                            <input id="gv-hdp-rot" type="number" step="15" value="${Number(info.rotacao_graus || 0).toFixed(0)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fde047; border:1px solid #38bdf8; border-radius:5px; padding:5px; text-align:center; font-weight:bold;" />
+                            <button onclick="window.__gvRotInput('gv-hdp-rot', 90)" style="background:#334155; color:#fff; border:none; border-radius:5px; padding:0 8px; cursor:pointer; font-weight:bold;">+90°</button>
+                        </div>
+                    </div>
+                </div>
+
+                <div style="margin-bottom:10px;">
+                    <label style="display:block; font-size:11.5px; font-weight:bold; color:#e2e8f0; margin-bottom:4px;">Altura do Ponto do Piso (m):</label>
+                    <div style="display:flex; gap:6px; margin-bottom:5px;">
+                        <button onclick="window.__gvStepInput('gv-hdp-alt', -0.05, 0.0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:6px 12px; cursor:pointer; font-weight:bold;">-0.05</button>
+                        <input id="gv-hdp-alt" type="number" step="0.05" value="${Number(info.altura_m).toFixed(2)}" style="flex:1; background:#020617; color:#fff; border:1px solid #0ea5e9; border-radius:6px; padding:6px; font-size:14px; font-weight:bold; text-align:center;" />
+                        <button onclick="window.__gvStepInput('gv-hdp-alt', 0.05, 0.0)" style="background:#334155; color:#fff; border:none; border-radius:6px; padding:6px 12px; cursor:pointer; font-weight:bold;">+0.05</button>
+                    </div>
+                    <div style="display:flex; gap:5px;">
+                        <button onclick="window.__gvSetVal('gv-hdp-alt', 0.20)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:3px; font-size:11px; cursor:pointer;">Vaso 0.20m</button>
+                        <button onclick="window.__gvSetVal('gv-hdp-alt', 0.60)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:3px; font-size:11px; cursor:pointer;">Pia/Lav 0.60m</button>
+                        <button onclick="window.__gvSetVal('gv-hdp-alt', 1.10)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:3px; font-size:11px; cursor:pointer;">Reg. 1.10m</button>
+                        <button onclick="window.__gvSetVal('gv-hdp-alt', 2.10)" style="flex:1; background:#1e293b; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:3px; font-size:11px; cursor:pointer;">Chuv. 2.10m</button>
+                    </div>
+                </div>
+
+                <div style="background:#1e293b; padding:8px 10px; border-radius:8px; margin-bottom:8px;">
+                    <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Ambiente Associado:</label>
+                    <select id="gv-hdp-amb-sel" onchange="window.__gvSyncSelToInput('gv-hdp-amb-sel','gv-hdp-amb-rename')" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:5px; margin-bottom:5px;">
+                        ${optsAmb}
+                    </select>
+                    <input id="gv-hdp-amb-rename" type="text" value="${escHtml(info.ambiente)}" placeholder="Renomear ambiente (opcional)..." style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:5px 8px; font-size:12px;" />
+                </div>
+
+                <input id="gv-hdp-obs" type="text" value="${escHtml(info.obs || '')}" placeholder="Observações (monocomando, misturador, caixa sifonada...)" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px 8px; font-size:12px; margin-bottom:10px;" />
+
+                <div style="margin-bottom:12px; font-size:12px; color:#cbd5e1;">
+                    <label style="cursor:pointer;"><input id="gv-hdp-ativo" type="checkbox" ${info.ativo ? 'checked' : ''} /> Ponto hidráulico ativo no 3D, redes e orçamento</label>
+                </div>
+
+                <div style="display:flex; gap:8px;">
+                    <button onclick="window.__gvSalvarHdp('${escHtml(info.id)}')" style="flex:2; background:#0284c7; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar Ponto e Atualizar 3D</button>
+                    <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
+                </div>
+            `;
+            modal.style.display = 'block';
+        }
+
         // ---- Roteamento centralizado de cliques ----
         parentWin.__gvAbrirPorCodigo = function(cod) {
             if (!cod) return;
             try {
                 const s = String(cod);
                 if (s.startsWith('QDR:')) abrirModalQdr(s.slice(4));
+                else if (s.startsWith('HDN:')) abrirModalHdn(s.slice(4));
+                else if (s.startsWith('HDP:')) abrirModalHdp(s.slice(4));
                 else if (s.startsWith('MRM:')) abrirModalMrm(s.slice(4));
                 else if (s.startsWith('ILU:')) abrirModalIlu(s.slice(4));
                 else if (s.startsWith('HVC:')) abrirModalHvc(s.slice(4));
@@ -2129,8 +2429,8 @@ _TEMPLATE_HTML_MODAL_3D = """
 
             setStatus('🟢 Edição 3D e trava de câmera ativas — clique em qualquer Quadro, Porta, Janela, Caixa Elétrica, Móvel, Marmoraria, Iluminação, Ar-Condicionado ou Ambiente.', '#4ade80');
 
-            if (plot3d.__gvClickBoundV8) return;
-            plot3d.__gvClickBoundV8 = true;
+            if (plot3d.__gvClickBoundV9) return;
+            plot3d.__gvClickBoundV9 = true;
 
             let ultimoHoverCod = null;
             let clearTimer = null;
@@ -2286,8 +2586,8 @@ def renderizar_ponte_edicao_3d(
     )
     st.text_input("BRIDGE_3D_EDIT_INPUT", key="bridge_3d_edit_input", label_visibility="collapsed")
 
-    meta_esq, meta_amb, meta_ele, meta_mov, meta_qdr, meta_mrm, meta_ilu, meta_hvc, lista_ambs = _montar_metadados(dados)
-    cat_esq, cat_ele, cat_mov, cat_qdr, cat_mrm, cat_ilu, cat_hvc = _montar_catalogos(dados, opcoes_ele_4x2, opcoes_ele_4x4)
+    meta_esq, meta_amb, meta_ele, meta_mov, meta_qdr, meta_mrm, meta_ilu, meta_hvc, meta_hdn, meta_hdp, lista_ambs = _montar_metadados(dados)
+    cat_esq, cat_ele, cat_mov, cat_qdr, cat_mrm, cat_ilu, cat_hvc, cat_hid = _montar_catalogos(dados, opcoes_ele_4x2, opcoes_ele_4x4)
 
     st.session_state["_gv3d_render_seq"] = st.session_state.get("_gv3d_render_seq", 0) + 1
     render_seq = st.session_state["_gv3d_render_seq"]
@@ -2310,6 +2610,9 @@ def renderizar_ponte_edicao_3d(
         .replace("__JSON_CAT_ILU__", _safe_json(cat_ilu))
         .replace("__JSON_HVC__", _safe_json(meta_hvc))
         .replace("__JSON_CAT_HVC__", _safe_json(cat_hvc))
+        .replace("__JSON_HDN__", _safe_json(meta_hdn))
+        .replace("__JSON_HDP__", _safe_json(meta_hdp))
+        .replace("__JSON_CAT_HID__", _safe_json(cat_hid))
         .replace("__JSON_LISTA_AMBS__", _safe_json(lista_ambs))
     )
     components.html(html_final, height=34)

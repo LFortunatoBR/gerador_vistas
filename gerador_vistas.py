@@ -23,6 +23,7 @@ import motor_vistas_cortes as mvc
 from core import projeto_schema as pschema
 from motores import motor_eletrica_nbr5410 as mel
 from motores import motor_gesso_iluminacao as mgl
+from motores import motor_hidraulica as mhidro
 from motores import motor_infra_hvac as mhvac
 from motores import motor_lajes as mlaj
 from motores import motor_marmoraria as mmarm
@@ -31,6 +32,7 @@ from abas import aba_3d as ui_3d
 from abas import aba_eletrica_nbr5410 as ui_ele_nbr
 from abas import aba_esquadrias as ui_esq
 from abas import aba_gesso_luz as ui_gesso
+from abas import aba_hidraulica as ui_hidro
 from abas import aba_hvac_analises as ui_hvac
 from abas import aba_marmoraria as ui_marm
 from abas import aba_moveis as ui_moveis
@@ -77,6 +79,8 @@ if "versao_editor_quadros" not in st.session_state:
     st.session_state.versao_editor_quadros = 0
 if "versao_editor_marm" not in st.session_state:
     st.session_state.versao_editor_marm = 0
+if "versao_editor_hidro" not in st.session_state:
+    st.session_state.versao_editor_hidro = 0
 if "versao_widgets_dxf" not in st.session_state:
     st.session_state.versao_widgets_dxf = 0
 if "historico_ambientes" not in st.session_state:
@@ -498,7 +502,7 @@ def _renomear_ambiente_em_todo_projeto(dados_atual: dict, nome_antigo: str, nome
     for el in dados_atual.get("eletrica", []):
         if el.get("ambiente") == nome_antigo:
             el["ambiente"] = novo
-    for ch_extra in ("moveis", "gesso_complexo", "iluminacao", "hvac", "quadros_eletricos", "marmoraria"):
+    for ch_extra in ("moveis", "gesso_complexo", "iluminacao", "hvac", "quadros_eletricos", "marmoraria", "hidro_nos", "hidro_pontos"):
         for it in dados_atual.get(ch_extra, []):
             if it.get("ambiente") == nome_antigo:
                 it["ambiente"] = novo
@@ -882,6 +886,67 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         st.toast(f"❄️ {hid} ({hv_alvo['btu']} BTU/h • {hv_alvo['quadro_id']}/{hv_alvo['circuito']}) atualizado!", icon="❄️")
         return True
 
+    if acao == "EDIT_HDN":
+        nid = str(cmd.get("id", ""))
+        n_alvo = next((n for n in dados_atual.get("hidro_nos", []) if n["id"] == nid), None)
+        if not n_alvo:
+            return False
+        amb_sel = str(cmd.get("ambiente_sel", "")).strip()
+        novo_nome_amb = str(cmd.get("novo_nome_amb", "")).strip()
+        amb_final = amb_sel
+        if amb_sel and novo_nome_amb and novo_nome_amb != amb_sel:
+            amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
+        n_alvo["tipo"] = str(cmd.get("tipo", n_alvo.get("tipo", "COLUNA_AF"))).upper()
+        n_alvo["nome"] = str(cmd.get("nome", n_alvo.get("nome", nid))).strip() or nid
+        n_alvo["pai_id"] = str(cmd.get("pai_id", n_alvo.get("pai_id", ""))).strip().upper()
+        n_alvo["ambiente"] = amb_final
+        n_alvo["cx"] = float(cmd.get("cx", n_alvo.get("cx", 2.0)))
+        n_alvo["cy"] = float(cmd.get("cy", n_alvo.get("cy", 2.0)))
+        n_alvo["z_inst"] = float(cmd.get("z_inst", n_alvo.get("z_inst", 0.0)))
+        n_alvo["rotacao_graus"] = float(cmd.get("rotacao_graus", n_alvo.get("rotacao_graus", 0.0)))
+        n_alvo["volume_l"] = int(cmd.get("volume_l", n_alvo.get("volume_l", 0)) or 0)
+        n_alvo["obs"] = str(cmd.get("obs", n_alvo.get("obs", ""))).strip()
+        n_alvo["ativo"] = bool(cmd.get("ativo", True))
+        mhidro.normalizar_no_hidro(n_alvo)
+        st.session_state.versao_editor_hidro += 1
+        st.session_state.versao_editor_amb += 1
+        _limpar_cache_lotes()
+        st.toast(f"💧 Nó {nid} ({n_alvo['nome']}) atualizado no 3D e na Hidráulica!", icon="💧")
+        return True
+
+    if acao == "EDIT_HDP":
+        pid = str(cmd.get("id", ""))
+        p_alvo = next((p for p in dados_atual.get("hidro_pontos", []) if p["id"] == pid), None)
+        if not p_alvo:
+            return False
+        amb_sel = str(cmd.get("ambiente_sel", "")).strip()
+        novo_nome_amb = str(cmd.get("novo_nome_amb", "")).strip()
+        amb_final = amb_sel
+        if amb_sel and novo_nome_amb and novo_nome_amb != amb_sel:
+            amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
+        p_alvo["peca"] = str(cmd.get("peca", p_alvo.get("peca", "Lavatório / Cuba de Banheiro")))
+        p_alvo["usa_af"] = bool(cmd.get("usa_af", p_alvo.get("usa_af", True)))
+        p_alvo["usa_aq"] = bool(cmd.get("usa_aq", p_alvo.get("usa_aq", False)))
+        p_alvo["usa_esg"] = bool(cmd.get("usa_esg", p_alvo.get("usa_esg", True)))
+        p_alvo["usa_ap"] = bool(cmd.get("usa_ap", p_alvo.get("usa_ap", False)))
+        p_alvo["coluna_af"] = str(cmd.get("coluna_af", p_alvo.get("coluna_af", ""))).strip().upper()
+        p_alvo["coluna_aq"] = str(cmd.get("coluna_aq", p_alvo.get("coluna_aq", ""))).strip().upper()
+        p_alvo["destino_esg"] = str(cmd.get("destino_esg", p_alvo.get("destino_esg", ""))).strip().upper()
+        p_alvo["destino_ap"] = str(cmd.get("destino_ap", p_alvo.get("destino_ap", ""))).strip().upper()
+        p_alvo["ambiente"] = amb_final
+        p_alvo["cx"] = float(cmd.get("cx", p_alvo.get("cx", 2.0)))
+        p_alvo["cy"] = float(cmd.get("cy", p_alvo.get("cy", 2.0)))
+        p_alvo["altura_m"] = float(cmd.get("altura_m", p_alvo.get("altura_m", 0.60)))
+        p_alvo["rotacao_graus"] = float(cmd.get("rotacao_graus", p_alvo.get("rotacao_graus", 0.0)))
+        p_alvo["obs"] = str(cmd.get("obs", p_alvo.get("obs", ""))).strip()
+        p_alvo["ativo"] = bool(cmd.get("ativo", True))
+        mhidro.normalizar_ponto_hidro(p_alvo)
+        st.session_state.versao_editor_hidro += 1
+        st.session_state.versao_editor_amb += 1
+        _limpar_cache_lotes()
+        st.toast(f"🚿 Ponto {pid} ({p_alvo['peca']}) atualizado no 3D e na Hidráulica!", icon="🚿")
+        return True
+
     return False
 
 
@@ -908,6 +973,8 @@ def _defaults_layer_com_memoria(chave: str, layers_disp: list[str], sugestoes: d
         return mlaj.sugerir_layers_laje(layers_disp, tipo="sup")
     if chave == "quadros_eletricos":
         return mel.sugerir_layers_quadros_eletricos(layers_disp)
+    if chave == "hidraulica":
+        return mhidro.sugerir_layers_hidraulica(layers_disp)
     sug_cat = sugestoes.get(chave, [])
     if chave == "paredes" and not sug_cat:
         return layers_disp[:1]
@@ -1127,6 +1194,12 @@ with st.sidebar:
             default=_defaults_layer_com_memoria("quadros_eletricos", layers_disp, sug, mapa_salvo),
             key=f"ms_qele_{vw}",
         )
+        l_hidraulica = st.multiselect(
+            "Blocos Hidrossanitários (AF/AQ/ESG/AP - Opcional)",
+            layers_disp,
+            default=_defaults_layer_com_memoria("hidraulica", layers_disp, sug, mapa_salvo),
+            key=f"ms_hidro_{vw}",
+        )
         l_textos = st.multiselect(
             "Textos de Ambientes",
             layers_disp,
@@ -1147,6 +1220,7 @@ with st.sidebar:
             "vigas": l_vigas,
             "eletrica": l_eletrica,
             "quadros_eletricos": l_quadros_ele,
+            "hidraulica": l_hidraulica,
             "textos": l_textos,
         }
 
@@ -1186,6 +1260,9 @@ with st.sidebar:
                 qds_ext = mel.extrair_quadros_dxf(st.session_state.dxf_bytes, l_quadros_ele, escala=escala, ambientes=dados_sync.get("ambientes", []))
                 if qds_ext:
                     dados_sync["quadros_eletricos"] = qds_ext
+                hid_ext = mhidro.extrair_pontos_hidro_dxf(st.session_state.dxf_bytes, l_hidraulica, escala=escala, ambientes=dados_sync.get("ambientes", []))
+                if hid_ext:
+                    dados_sync["hidro_pontos"] = hid_ext
                 ui_pav.aplicar_dxf_no_pavimento_ativo(st.session_state.dados_planta, dados_sync, st.session_state.cfg_global, preservar_moveis=True)
                 st.session_state.historico_ambientes = []
                 st.session_state.versao_editor_esq += 1
@@ -1223,6 +1300,9 @@ with st.sidebar:
                 qds_ext = mel.extrair_quadros_dxf(st.session_state.dxf_bytes, l_quadros_ele, escala=escala, ambientes=dados_zero.get("ambientes", []))
                 if qds_ext:
                     dados_zero["quadros_eletricos"] = qds_ext
+                hid_ext = mhidro.extrair_pontos_hidro_dxf(st.session_state.dxf_bytes, l_hidraulica, escala=escala, ambientes=dados_zero.get("ambientes", []))
+                if hid_ext:
+                    dados_zero["hidro_pontos"] = hid_ext
                 ui_pav.aplicar_dxf_no_pavimento_ativo(st.session_state.dados_planta, dados_zero, st.session_state.cfg_global, preservar_moveis=False)
                 st.session_state.operacoes_ambientes = []
                 st.session_state.historico_ambientes = []
@@ -1256,6 +1336,9 @@ with st.sidebar:
                 qds_ext = mel.extrair_quadros_dxf(st.session_state.dxf_bytes, l_quadros_ele, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []))
                 if qds_ext:
                     st.session_state.dados_planta["quadros_eletricos"] = qds_ext
+                hid_ext = mhidro.extrair_pontos_hidro_dxf(st.session_state.dxf_bytes, l_hidraulica, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []))
+                if hid_ext:
+                    st.session_state.dados_planta["hidro_pontos"] = hid_ext
                 st.session_state.operacoes_ambientes = []
                 st.session_state.historico_ambientes = []
                 st.session_state.resumo_sync_dxf = ""
@@ -1338,7 +1421,7 @@ m5.metric("Pilares / Vigas", f"{len(dados['pilares'])} / {len(dados['vigas'])}")
 m6.metric("Pontos Elétricos", sum(1 for el in dados.get("eletrica", []) if el.get("ativa", True)))
 m7.metric("Móveis Ativos", len(mov_ativos))
 
-aba_3d, aba_esq, aba_moveis, aba_marm, aba_pag, aba_orc, aba_gesso, aba_hvac, aba_ele_nbr, aba_param, aba_cortes, aba_export = st.tabs(
+aba_3d, aba_esq, aba_moveis, aba_marm, aba_pag, aba_orc, aba_gesso, aba_hvac, aba_ele_nbr, aba_hidro, aba_param, aba_cortes, aba_export = st.tabs(
     [
         "🧊 Maquete 3D (Raio-X BIM)",
         "🚪🪟 Portas & Janelas",
@@ -1349,6 +1432,7 @@ aba_3d, aba_esq, aba_moveis, aba_marm, aba_pag, aba_orc, aba_gesso, aba_hvac, ab
         "💡 Gesso Complexo & Iluminação",
         "❄️ AC & Análises (Lux / BTU)",
         "⚡ Elétrica & NBR 5410",
+        "💧 Hidráulica (AF / AQ / ESG / AP)",
         "⚙️ Ambientes, Telhados, Elétrica & Estrutura",
         "✂️ Cortes, Vistas Internas & Fachadas",
         "📦 Exportar Lote DXF & Maquete 3D / IFC",
@@ -1437,6 +1521,16 @@ with aba_ele_nbr:
         st,
         "Elétrica & NBR 5410",
         ui_ele_nbr.renderizar_aba_eletrica_nbr5410,
+        dados,
+        cfg,
+        _limpar_cache_lotes,
+    )
+
+with aba_hidro:
+    pschema.executar_aba_segura(
+        st,
+        "Hidráulica (AF / AQ / ESG / AP)",
+        ui_hidro.renderizar_aba_hidraulica,
         dados,
         cfg,
         _limpar_cache_lotes,
@@ -2265,6 +2359,8 @@ dados_ativos = {
     "iluminacao": [il for il in dados.get("iluminacao", []) if il.get("ativo", True)],
     "hvac": [eq for eq in dados.get("hvac", []) if eq.get("ativo", True)],
     "marmoraria": [mr for mr in dados.get("marmoraria", []) if mr.get("ativo", True)],
+    "hidro_nos": [hn for hn in dados.get("hidro_nos", []) if hn.get("ativo", True)],
+    "hidro_pontos": [hp for hp in dados.get("hidro_pontos", []) if hp.get("ativo", True)],
     "telhados": [t for t in dados.get("telhados", []) if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"],
 }
 

@@ -50,6 +50,11 @@ try:
 except Exception:
     mqifc = None
 
+try:
+    from motores import motor_hidraulica as mhidro
+except Exception:
+    mhidro = None
+
 
 # ==============================================================================
 # UTILITÁRIOS GEOMÉTRICOS 3D (VÉRTICES MÍNIMOS / PRISMAS QUADRILÁTEROS)
@@ -463,6 +468,8 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "hvac": [],
         "quadros_eletricos": [],
         "marmoraria": [],
+        "hidro_equipamentos": [],
+        "hidro_pontos": [],
         "telhado": [],
         "telhado_oitoes": [],
     }
@@ -741,6 +748,21 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         malhas["marmoraria"] = marm_3d.get("malhas", [])
         pontos_marmoraria = marm_3d.get("pontos_marmoraria", [])
 
+    # 10d. Hidrossanitário Completo (AF, AQ, ESG e AP — motores/motor_hidraulica.py)
+    pontos_nos_hidro = []
+    pontos_pecas_hidro = []
+    tubulacoes_3d = {"af": [], "aq": [], "esg": [], "ap": []}
+    if mhidro is not None and (dados.get("hidro_nos") or dados.get("hidro_pontos")):
+        try:
+            hid_3d = mhidro.gerar_malhas_3d_hidraulica(dados, cfg_global)
+            malhas["hidro_equipamentos"] = hid_3d.get("hidro_equipamentos", [])
+            malhas["hidro_pontos"] = hid_3d.get("hidro_pontos", [])
+            pontos_nos_hidro = hid_3d.get("pontos_nos_hidro", [])
+            pontos_pecas_hidro = hid_3d.get("pontos_pecas_hidro", [])
+            tubulacoes_3d = hid_3d.get("tubulacoes_3d", {"af": [], "aq": [], "esg": [], "ap": []})
+        except Exception:
+            pass
+
     # 11. Múltiplos Telhados
     telhado_info = gerar_geometria_telhados(dados, cfg_global, z_base_padrao=z_topo_laje)
     malhas["telhado"] = telhado_info["faces"]
@@ -760,6 +782,9 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "pontos_quadros": pontos_quadros,
         "pontos_marmoraria": pontos_marmoraria,
         "eletrodutos_3d": eletrodutos_3d,
+        "pontos_nos_hidro": pontos_nos_hidro,
+        "pontos_pecas_hidro": pontos_pecas_hidro,
+        "tubulacoes_3d": tubulacoes_3d,
     }
 
 
@@ -917,6 +942,8 @@ def criar_figura_3d_plotly(
         ("hvac", "Ar-Condicionado (Evap. / Cond.)", "#22d3ee", 0.82, "#0891b2", 1.8, True),
         ("quadros_eletricos", "Quadros de Luz (Entrada / QDG / QDS)", "#2563eb", 0.90, "#1e3a8a", 2.2, True),
         ("marmoraria", "Marmoraria / Pedras (Bancadas, Ilhargas, Soleiras)", "#334155", 0.88, "#0f172a", 2.0, True),
+        ("hidro_equipamentos", "Hidráulica: Reservatório / Aquecedor / Caixas", "#0284c7", 0.82, "#0c4a6e", 2.0, True),
+        ("hidro_pontos", "Hidráulica: Peças Sanitárias (Louças / Pontos)", "#38bdf8", 0.78, "#0369a1", 1.6, True),
     ]
 
     for chave, nome_leg, cor, opac, cor_borda, larg_borda, vis in camadas_extras:
@@ -1093,6 +1120,71 @@ def criar_figura_3d_plotly(
                 )
             )
 
+    # 8c. Marcadores clicáveis Hidrossanitários (HDN: Nós / HDP: Peças) + Redes 3D AF / AQ / ESG / AP
+    if "hidro_equipamentos" not in ocultas:
+        pts_hn = modelo_3d.get("pontos_nos_hidro", [])
+        if pts_hn:
+            fig.add_trace(
+                go.Scatter3d(
+                    x=[p["x"] for p in pts_hn],
+                    y=[p["y"] for p in pts_hn],
+                    z=[p["z"] for p in pts_hn],
+                    mode="markers+text",
+                    text=[p["id"] for p in pts_hn],
+                    textposition="top center",
+                    textfont=dict(size=9.5, color="#0369a1"),
+                    marker=dict(size=9.5, color="#0284c7", symbol="square", line=dict(color="#e0f2fe", width=2.0)),
+                    customdata=[f"HDN:{p['id']}" for p in pts_hn],
+                    hovertext=[p["info"] for p in pts_hn],
+                    hoverinfo="text",
+                    legendgroup="hidro_equipamentos", showlegend=False,
+                    name="Nós Hidráulicos (Clique p/ Editar)",
+                )
+            )
+
+    if "hidro_pontos" not in ocultas:
+        pts_hp = modelo_3d.get("pontos_pecas_hidro", [])
+        if pts_hp:
+            fig.add_trace(
+                go.Scatter3d(
+                    x=[p["x"] for p in pts_hp],
+                    y=[p["y"] for p in pts_hp],
+                    z=[p["z"] for p in pts_hp],
+                    mode="markers",
+                    marker=dict(size=7.5, color="#0ea5e9", symbol="circle", line=dict(color="#fef08a", width=1.6)),
+                    customdata=[f"HDP:{p['id']}" for p in pts_hp],
+                    hovertext=[p["info"] for p in pts_hp],
+                    hoverinfo="text",
+                    legendgroup="hidro_pontos", showlegend=False,
+                    name="Peças Hidrossanitárias (Clique p/ Editar)",
+                )
+            )
+
+    tubos_3d = modelo_3d.get("tubulacoes_3d", {})
+    for ch_t, grp_t, cor_t, larg_t, nome_t in [
+        ("af", "hidro_af", "#2563eb", 3.6, "🔵 Tubulação Água Fria (AF)"),
+        ("aq", "hidro_aq", "#dc2626", 3.4, "🔴 Tubulação Água Quente (AQ)"),
+        ("esg", "hidro_esg", "#b45309", 4.2, "🟤 Tubulação Esgoto (ESG)"),
+        ("ap", "hidro_ap", "#0d9488", 3.8, "🟢 Tubulação Águas Pluviais (AP)"),
+    ]:
+        if grp_t in ocultas:
+            continue
+        lista_r = tubos_3d.get(ch_t, [])
+        if not lista_r:
+            continue
+        tx_l, ty_l, tz_l = [], [], []
+        for r in lista_r:
+            for pt in r.get("pts", []):
+                tx_l.append(pt[0]); ty_l.append(pt[1]); tz_l.append(pt[2])
+            tx_l.append(None); ty_l.append(None); tz_l.append(None)
+        fig.add_trace(
+            go.Scatter3d(
+                x=tx_l, y=ty_l, z=tz_l, mode="lines",
+                line=dict(color=cor_t, width=larg_t),
+                name=nome_t, legendgroup=grp_t, hoverinfo="skip",
+            )
+        )
+
     # 9. Múltiplos Telhados (legendgroup individual por telhado + showlegend=True!)
     if "telhado" not in ocultas:
         for t_res in modelo_3d.get("telhado_info", {}).get("lista", []):
@@ -1211,6 +1303,8 @@ def exportar_maquete_3d_dxf(modelo_3d: dict) -> bytes:
         "hvac": ("3D_HVAC", 4),
         "quadros_eletricos": ("3D_QUADROS_ELETRICOS", 5),
         "marmoraria": ("3D_MARMORARIA", 250),
+        "hidro_equipamentos": ("3D_HIDRO_EQUIP", 5),
+        "hidro_pontos": ("3D_HIDRO_PONTOS", 4),
     }
 
     for layer, cor in list(mapa_layers.values()) + [("3D_TELHADO", 14), ("3D_TELHADO_OITOES", 8)]:
@@ -1474,6 +1568,21 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
     pl_hv, pds_hv = criar_superficie_faces(faces_hv)
     if pl_hv and pds_hv:
         elementos.append(add(f"IFCFLOWTERMINAL('{_ifc_guid()}',#{owner},'Climatizacao_HVAC',$,$,#{pl_hv},#{pds_hv},$)"))
+
+    # Hidrossanitário (IFCTANK / IFCSANITARYTERMINAL)
+    faces_heq = []
+    for vm, qm in malhas.get("hidro_equipamentos", []):
+        faces_heq.extend(_malha_para_faces_3d(vm, qm))
+    pl_heq, pds_heq = criar_superficie_faces(faces_heq)
+    if pl_heq and pds_heq:
+        elementos.append(add(f"IFCTANK('{_ifc_guid()}',#{owner},'Hidraulica_Reservatorio_Caixas',$,$,#{pl_heq},#{pds_heq},$,.STORAGE.)"))
+
+    faces_hpt = []
+    for vm, qm in malhas.get("hidro_pontos", []):
+        faces_hpt.extend(_malha_para_faces_3d(vm, qm))
+    pl_hpt, pds_hpt = criar_superficie_faces(faces_hpt)
+    if pl_hpt and pds_hpt:
+        elementos.append(add(f"IFCSANITARYTERMINAL('{_ifc_guid()}',#{owner},'Hidraulica_Pecas_Sanitarias',$,$,#{pl_hpt},#{pds_hpt},$,.NOTDEFINED.)"))
 
     # Quantidades padronizadas IFC4 (Qto_*BaseQuantities) para Blender Bonsai / orçamento BIM
     if mqifc is not None:

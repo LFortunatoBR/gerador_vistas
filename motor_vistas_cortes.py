@@ -46,6 +46,11 @@ try:
 except Exception:
     mpag = None
 
+try:
+    from motores import motor_hidraulica as mhidro
+except Exception:
+    mhidro = None
+
 
 # ==============================================================================
 # CONFIGURAÇÕES DE LAYERS, CORES E OPÇÕES DE SAÍDA (2D PLOTLY & DXF)
@@ -78,6 +83,9 @@ LAYERS_PADRAO_SAIDA = {
     "iluminacao": ("ARQ_ILUMINACAO", 50),
     "hvac": ("ARQ_HVAC_VISTA", 4),
     "paginacao": ("ARQ_PAGINACAO_REVESTIMENTO", 9),
+    "hidro_af": ("ARQ_HIDRO_AF", 5),
+    "hidro_aq": ("ARQ_HIDRO_AQ", 1),
+    "hidro_esg": ("ARQ_HIDRO_ESG", 32),
 }
 
 CORES_PLOTLY_CAMADA = {
@@ -104,6 +112,9 @@ CORES_PLOTLY_CAMADA = {
     "iluminacao": "#fef08a",
     "hvac": "#22d3ee",
     "paginacao": "#38bdf8",
+    "hidro_af": "#3b82f6",
+    "hidro_aq": "#ef4444",
+    "hidro_esg": "#d97706",
 }
 
 OPCOES_DXF_PADRAO = {
@@ -1102,6 +1113,23 @@ def gerar_vista_ou_corte(
             )
             itens_vista.extend(itens_pag)
             textos.extend(txts_pag)
+        except Exception:
+            pass
+
+    if mhidro is not None and dados.get("hidro_pontos"):
+        try:
+            itens_vista.extend(
+                mhidro.projetar_hidro_para_vista_2d(
+                    dados,
+                    cfg_global,
+                    proj_fn=proj,
+                    L_plano=L_plano,
+                    profundidade=profundidade,
+                    eh_vista_interna=eh_vista_interna,
+                    eh_fachada=eh_fachada,
+                    amb_alvo=amb_alvo,
+                )
+            )
         except Exception:
             pass
 
