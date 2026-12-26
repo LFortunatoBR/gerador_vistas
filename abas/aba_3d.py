@@ -58,7 +58,7 @@ def _filtrar_ativos_pavimento(pav: dict) -> dict:
         "iluminacao": [il for il in pav.get("iluminacao", []) if il.get("ativo", True)],
         "hvac": [eq for eq in pav.get("hvac", []) if eq.get("ativo", True)],
         "marmoraria": [mr for mr in pav.get("marmoraria", []) if mr.get("ativo", True)],
-        "hidro_nos": [hn for hn in pav.get("hidro_nos", []) if hn.get("ativo", True)],
+        "hidro_nos": pav.get("hidro_nos", []),
         "hidro_pontos": [hp for hp in pav.get("hidro_pontos", []) if hp.get("ativo", True)],
         "telhados": [
             t for t in pav.get("telhados", [])

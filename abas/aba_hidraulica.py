@@ -64,7 +64,16 @@ def renderizar_aba_hidraulica(
         ch["num_moradores"] = c1.number_input("Moradores", 1, 30, int(ch.get("num_moradores", 4)), 1, key="hid_moradores")
         ch["consumo_per_capita_l_dia"] = c2.number_input("Consumo (L/hab·d)", 80, 400, int(ch.get("consumo_per_capita_l_dia", 150)), 10, key="hid_percap")
         ch["dias_reserva"] = c3.number_input("Reserva (dias)", 1.0, 5.0, float(ch.get("dias_reserva", 2.0)), 0.5, key="hid_diasres")
-        ch["usar_aquecimento"] = c4.toggle("🔥 Ativar Água Quente (AQ)", value=bool(ch.get("usar_aquecimento", True)), key="hid_tog_usar_aq")
+        aq_antes = bool(ch.get("usar_aquecimento", True))
+        ch["usar_aquecimento"] = c4.toggle("🔥 Ativar Água Quente (AQ)", value=aq_antes, key="hid_tog_usar_aq")
+        if bool(ch["usar_aquecimento"]) != aq_antes:
+            for _nh in dados.get("hidro_nos", []):
+                if str(_nh.get("sistema", "")).upper() == "AQ":
+                    _nh["ativo"] = bool(ch["usar_aquecimento"])
+            st.session_state["versao_editor_hidro"] = st.session_state.get("versao_editor_hidro", 0) + 1
+            if limpar_cache_fn:
+                limpar_cache_fn()
+            st.rerun()
         idx_aq = chidro.OPCOES_SISTEMA_AQUECIMENTO.index(ch["sistema_aquecimento"]) if ch.get("sistema_aquecimento") in chidro.OPCOES_SISTEMA_AQUECIMENTO else 0
         ch["sistema_aquecimento"] = c5.selectbox(
             "Tipo de Aquecimento (Boiler / Gás / Solar)",
@@ -93,7 +102,7 @@ def renderizar_aba_hidraulica(
         with st.expander("🔍 Associar Reservatório, Caixas (Pluvial / Inspeção / Gordura), Subidas/Quedas e Ralos por Layer/Bloco do DXF", expanded=False):
             filtros = ch.setdefault("filtros_dxf", {})
             f1, f2, f3 = st.columns(3)
-            filtros["reservatorio"] = f1.text_input("Palavras-chave Reservatório Superior", value=str(filtros.get("reservatorio", "RESERV, CAIXA DAGUA, CAIXA D AGUA, CX AGUA")), key="hid_flt_res")
+            filtros["reservatorio"] = f1.text_input("Palavras-chave Reservatório Superior", value=str(filtros.get("reservatorio", "RESERV, CAIXA DAGUA, CAIXA D AGUA, CAIXA DE AGUA, CX AGUA")), key="hid_flt_res")
             filtros["caixa_pluvial"] = f2.text_input("Palavras-chave Caixa Pluvial (AP)", value=str(filtros.get("caixa_pluvial", "PLUVIAL, CX AP, CXAP, AREIA")), key="hid_flt_ap")
             filtros["caixa_inspecao"] = f3.text_input("Palavras-chave Caixa Inspeção (ESG)", value=str(filtros.get("caixa_inspecao", "INSPECAO, CXI, CI")), key="hid_flt_ci")
             f4, f5, f6 = st.columns(3)
@@ -118,7 +127,13 @@ def renderizar_aba_hidraulica(
                         st.toast(msg_e, icon="💧")
                         st.rerun()
                     else:
-                        st.warning("Nenhum bloco ou polilinha hidráulica reconhecida com esses nomes. Mapeie a layer Hidrossanitária na barra lateral ou ajuste as palavras-chave acima.")
+                        st.warning("Nenhum bloco ou polilinha hidráulica reconhecida com esses nomes. Veja o diagnóstico de blocos do DXF abaixo ou ajuste as palavras-chave acima.")
+                if st.button("🔎 Diagnosticar Blocos & Entidades Hidráulicas no DXF Atual", use_container_width=True, key="btn_diag_hidro_dxf"):
+                    unid_d = str((cfg.get("entrada_dxf") or {}).get("unidade", "Metros (1.0)"))
+                    esc_d = 1.0 if "Metros" in unid_d else (0.01 if "Centímetros" in unid_d else 0.001)
+                    st.session_state["_diag_hidro_dxf"] = mhidro.inspecionar_blocos_hidraulicos_dxf(st.session_state.dxf_bytes, layers_h_sel, cfg_global=cfg, escala=esc_d)
+                if st.session_state.get("_diag_hidro_dxf"):
+                    st.dataframe(pd.DataFrame(st.session_state["_diag_hidro_dxf"]), use_container_width=True, hide_index=True)
             else:
                 st.caption("Suba o arquivo `.dxf` na barra lateral para extrair automaticamente Reservatório, Caixas, Ralos e Pontos.")
 
