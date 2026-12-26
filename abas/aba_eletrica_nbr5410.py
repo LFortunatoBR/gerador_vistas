@@ -86,12 +86,17 @@ def renderizar_aba_eletrica_nbr5410(
             key="num_fdem_nbr",
         )
 
-        cp1, cp2, cp3, cp4 = st.columns(4)
+        cp1, cp2, cp3, cp4, cp5 = st.columns(5)
         ce["fator_agrupamento"] = cp1.number_input("Fator Agrup. (Fc)", 0.45, 1.00, float(ce["fator_agrupamento"]), 0.05, key="num_fc_nbr")
-        ce["altura_eletroduto_teto_m"] = cp2.number_input("Altura Eletroduto Teto (m)", 2.10, 5.00, float(ce["altura_eletroduto_teto_m"]), 0.05, key="num_hteto_ele_nbr")
-        ce["reserva_pct"] = cp3.number_input("Espaço Livre Mínimo (%)", 10.0, 60.0, float(ce["reserva_pct"]), 5.0, key="num_res_pct_nbr")
-        ce["incluir_dps"] = cp4.checkbox("Exigir DPS nos Quadros", value=bool(ce["incluir_dps"]), key="chk_dps_glob_nbr")
-        ce["incluir_idr"] = cp4.checkbox("Exigir IDR 30mA nos Quadros", value=bool(ce["incluir_idr"]), key="chk_idr_glob_nbr")
+        ce["altura_eletroduto_teto_m"] = cp2.number_input("Alt. Eletroduto Teto (m)", 2.10, 5.00, float(ce["altura_eletroduto_teto_m"]), 0.05, key="num_hteto_ele_nbr")
+        ce["profundidade_eletroduto_chao_m"] = cp3.number_input(
+            "Profund. Chão / Piso (m)", 0.05, 1.50, float(ce.get("profundidade_eletroduto_chao_m", 0.40)), 0.05,
+            help="Profundidade abaixo do piso base usada nas etapas configuradas como 'Embaixo do Chão (Piso / Subterrâneo)'.",
+            key="num_hchao_ele_nbr",
+        )
+        ce["reserva_pct"] = cp4.number_input("Espaço Livre Mín. (%)", 10.0, 60.0, float(ce["reserva_pct"]), 5.0, key="num_res_pct_nbr")
+        ce["incluir_dps"] = cp5.checkbox("Exigir DPS nos Quadros", value=bool(ce["incluir_dps"]), key="chk_dps_glob_nbr")
+        ce["incluir_idr"] = cp5.checkbox("Exigir IDR 30mA nos Quadros", value=bool(ce["incluir_idr"]), key="chk_idr_glob_nbr")
 
         st.divider()
         st.markdown("#### 🔌 Quadros de Luz (Entrada Concessionária → QDG → QDS 01, QDS 02, QDS 03...)")
@@ -144,7 +149,35 @@ def renderizar_aba_eletrica_nbr5410(
             ba3.caption("Dica: mapeie a layer **Quadros Elétricos (QDG/QDS/Entrada)** na barra lateral para detectar posições automaticamente no DXF.")
 
         qs_atual = dados["quadros_eletricos"]
+
+        # Painel rápido de escolha de passagem por etapa (Entrada -> QDG e QDG -> QDS 01, 02...)
+        etapas_q = [q for q in qs_atual if q.get("ativo", True) and q.get("tipo") != "ENTRADA"]
+        if etapas_q:
+            st.markdown("**🔀 Encaminhamento dos Eletrodutos Alimentadores por Etapa (Teto / Acima do Gesso × Embaixo do Chão):**")
+            n_cols_et = min(3, len(etapas_q))
+            cols_et = st.columns(n_cols_et)
+            alterou_rota_rapida = False
+            for idx_et, q_et in enumerate(etapas_q):
+                pai_lbl = q_et.get("pai_id") or ("ENTRADA" if q_et["tipo"] == "QDG" else "QDG")
+                rota_cur = mel._normalizar_rota_alimentador(q_et.get("rota_alimentacao"))
+                idx_r = mel.OPCOES_ROTA_ALIMENTADOR.index(rota_cur)
+                nova_r = cols_et[idx_et % n_cols_et].selectbox(
+                    f"Etapa {pai_lbl} → {q_et['id']}",
+                    mel.OPCOES_ROTA_ALIMENTADOR,
+                    index=idx_r,
+                    key=f"sel_rota_etapa_{q_et['id']}_v{st.session_state.get('versao_editor_quadros', 0)}",
+                )
+                if nova_r != rota_cur:
+                    q_et["rota_alimentacao"] = nova_r
+                    alterou_rota_rapida = True
+            if alterou_rota_rapida:
+                st.session_state["versao_editor_quadros"] = st.session_state.get("versao_editor_quadros", 0) + 1
+                if callable(limpar_cache_fn):
+                    limpar_cache_fn()
+                st.rerun()
+
         ids_pais = [""] + [q["id"] for q in qs_atual]
+        op_rotas_tab = [""] + list(mel.OPCOES_ROTA_ALIMENTADOR)
         df_q = pd.DataFrame(
             [
                 {
@@ -153,6 +186,7 @@ def renderizar_aba_eletrica_nbr5410(
                     "tipo": q["tipo"],
                     "nome": q["nome"],
                     "pai_id": q.get("pai_id", ""),
+                    "rota_alimentacao": "" if q["tipo"] == "ENTRADA" else mel._normalizar_rota_alimentador(q.get("rota_alimentacao")),
                     "ambiente": q.get("ambiente", ""),
                     "cx": float(q["cx"]),
                     "cy": float(q["cy"]),
@@ -177,6 +211,7 @@ def renderizar_aba_eletrica_nbr5410(
                 "tipo": st.column_config.SelectboxColumn("Tipo", options=["ENTRADA", "QDG", "QDS"]),
                 "nome": st.column_config.TextColumn("Nome do Quadro"),
                 "pai_id": st.column_config.SelectboxColumn("Alimentado por", options=ids_pais),
+                "rota_alimentacao": st.column_config.SelectboxColumn("Passagem Alimentador", options=op_rotas_tab),
                 "ambiente": st.column_config.TextColumn("Ambiente"),
                 "cx": st.column_config.NumberColumn("X (m)", step=0.05, format="%.3f"),
                 "cy": st.column_config.NumberColumn("Y (m)", step=0.05, format="%.3f"),
@@ -190,7 +225,7 @@ def renderizar_aba_eletrica_nbr5410(
         )
         for i, row in ed_q.iterrows():
             qi = dados["quadros_eletricos"][i]
-            for col in ("ativo", "tipo", "nome", "pai_id", "ambiente", "cx", "cy", "z_inst", "rotacao_graus", "distancia_pai_manual_m", "tem_dps", "tem_idr", "reserva_pct"):
+            for col in ("ativo", "tipo", "nome", "pai_id", "rota_alimentacao", "ambiente", "cx", "cy", "z_inst", "rotacao_graus", "distancia_pai_manual_m", "tem_dps", "tem_idr", "reserva_pct"):
                 qi[col] = row[col]
             mel.normalizar_quadro_dict(qi, idx=i + 1)
 
