@@ -13,9 +13,6 @@ _CHAVES_VIS_3D = {
     "vis3d_estrutura": True,
     "vis3d_moveis": True,
     "vis3d_infra": True,
-    "vis3d_quadros_ele": True,
-    "vis3d_eletrodutos": False,
-    "vis3d_marmoraria": True,
 }
 
 
@@ -34,9 +31,6 @@ def _aplicar_preset_edicao() -> None:
     st.session_state["vis3d_estrutura"] = True
     st.session_state["vis3d_moveis"] = True
     st.session_state["vis3d_infra"] = True
-    st.session_state["vis3d_quadros_ele"] = True
-    st.session_state["vis3d_eletrodutos"] = False
-    st.session_state["vis3d_marmoraria"] = True
 
 
 def _aplicar_preset_completo() -> None:
@@ -53,7 +47,8 @@ def _filtrar_ativos_pavimento(pav: dict) -> dict:
         "gesso_complexo": [g for g in pav.get("gesso_complexo", []) if g.get("ativo", True)],
         "iluminacao": [il for il in pav.get("iluminacao", []) if il.get("ativo", True)],
         "hvac": [eq for eq in pav.get("hvac", []) if eq.get("ativo", True)],
-        "marmoraria": [mr for mr in pav.get("marmoraria", []) if mr.get("ativo", True)],
+        "hidro_nos": [hn for hn in pav.get("hidro_nos", []) if hn.get("ativo", True)],
+        "hidro_pontos": [hp for hp in pav.get("hidro_pontos", []) if hp.get("ativo", True)],
         "telhados": [
             t for t in pav.get("telhados", [])
             if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"
@@ -77,10 +72,6 @@ def construir_modelo_3d_empilhado(dados: dict, cfg: dict, m3d_mod, modelo_ativo:
     moveis_tot = []
     ilum_tot = []
     hvac_tot = []
-    quadros_tot = []
-    marm_tot = []
-    alims_tot = []
-    circs_tot = []
     tel_lista, tel_faces, tel_oitoes = [], [], []
     z_base_tels, z_cum_tels, h_cum_tels = [], [], []
 
@@ -119,11 +110,6 @@ def construir_modelo_3d_empilhado(dados: dict, cfg: dict, m3d_mod, modelo_ativo:
             moveis_tot.extend(mod_p.get("pontos_moveis", []))
             ilum_tot.extend(mod_p.get("pontos_iluminacao", []))
             hvac_tot.extend(mod_p.get("pontos_hvac", []))
-            quadros_tot.extend(mod_p.get("pontos_quadros", []))
-            marm_tot.extend(mod_p.get("pontos_marmoraria", []))
-            ed_p = mod_p.get("eletrodutos_3d", {})
-            alims_tot.extend(ed_p.get("alimentadores", []))
-            circs_tot.extend(ed_p.get("circuitos", []))
         else:
             pref_lbl = f"[{pav.get('nome', pav.get('id', 'Pav'))}]"
             for q in mod_p.get("quadros_portas", []):
@@ -160,9 +146,6 @@ def construir_modelo_3d_empilhado(dados: dict, cfg: dict, m3d_mod, modelo_ativo:
         "pontos_moveis": moveis_tot,
         "pontos_iluminacao": ilum_tot,
         "pontos_hvac": hvac_tot,
-        "pontos_quadros": quadros_tot,
-        "pontos_marmoraria": marm_tot,
-        "eletrodutos_3d": {"alimentadores": alims_tot, "circuitos": circs_tot},
     }
 
 
@@ -207,20 +190,15 @@ def renderizar_aba_3d(
         else:
             b3.caption("Dica: você também pode clicar na legenda à direita do 3D para ocultar cada camada ou telhado individualmente.")
 
-        r1c1, r1c2, r1c3, r1c4, r1c5 = st.columns(5)
-        ver_tel = r1c1.checkbox("Telhados", key="vis3d_telhado")
-        ver_par = r1c2.checkbox("Paredes 3D", key="vis3d_paredes")
-        ver_ges = r1c3.checkbox("Gesso/Sancas", key="vis3d_gesso")
-        ver_lsup = r1c4.checkbox("Laje Superior", key="vis3d_laje_sup")
-        ver_lpis = r1c5.checkbox("Laje Piso", key="vis3d_laje_piso")
-
-        r2c1, r2c2, r2c3, r2c4, r2c5, r2c6 = st.columns(6)
-        ver_est = r2c1.checkbox("Pilares/Vigas", key="vis3d_estrutura")
-        ver_mov = r2c2.checkbox("Móveis", key="vis3d_moveis")
-        ver_mar = r2c3.checkbox("Marmoraria", key="vis3d_marmoraria")
-        ver_inf = r2c4.checkbox("Elét./Luz/AC", key="vis3d_infra")
-        ver_qds = r2c5.checkbox("Quadros Elét.", key="vis3d_quadros_ele")
-        ver_edut = r2c6.checkbox("Eletrodutos 3D", key="vis3d_eletrodutos")
+        c1, c2, c3, c4, c5, c6, c7, c8 = st.columns(8)
+        ver_tel = c1.checkbox("Telhados", key="vis3d_telhado")
+        ver_par = c2.checkbox("Paredes 3D", key="vis3d_paredes")
+        ver_ges = c3.checkbox("Gesso/Sancas", key="vis3d_gesso")
+        ver_lsup = c4.checkbox("Laje Superior", key="vis3d_laje_sup")
+        ver_lpis = c5.checkbox("Laje Piso", key="vis3d_laje_piso")
+        ver_est = c6.checkbox("Pilares/Vigas", key="vis3d_estrutura")
+        ver_mov = c7.checkbox("Móveis", key="vis3d_moveis")
+        ver_inf = c8.checkbox("Elét./Luz/AC", key="vis3d_infra")
 
     camadas_ocultas: set[str] = set()
     if not ver_tel:
@@ -238,13 +216,7 @@ def renderizar_aba_3d(
     if not ver_mov:
         camadas_ocultas.update({"moveis", "bancadas", "moveis_internos"})
     if not ver_inf:
-        camadas_ocultas.update({"eletrica", "iluminacao", "led_indireto", "hvac"})
-    if not ver_qds:
-        camadas_ocultas.add("quadros_eletricos")
-    if not ver_edut:
-        camadas_ocultas.add("eletrodutos_3d")
-    if not ver_mar:
-        camadas_ocultas.add("marmoraria")
+        camadas_ocultas.update({"eletrica", "iluminacao", "led_indireto", "hvac", "quadros_eletricos", "eletrodutos_3d", "hidro_equipamentos", "hidro_pontos", "hidro_af", "hidro_aq", "hidro_esg", "hidro_ap"})
 
     modelo_exib = modelo_3d_ativo
     if len(pavs) > 1 and empilhar_3d:

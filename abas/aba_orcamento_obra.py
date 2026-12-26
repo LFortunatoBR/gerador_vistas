@@ -18,6 +18,7 @@ from catalogos.catalogo_materiais_obra import (
     OPCOES_TIJOLOS_BLOCOS,
     garantir_catalogos_obra_no_cfg,
 )
+from motores import motor_hidraulica as mhidro
 from motores import motor_paginacao_revestimentos as mpag
 from motores import motor_quantitativos_ifc as mqifc
 
@@ -229,25 +230,31 @@ def renderizar_aba_orcamento_obra(
     with sub_orc:
         res_ifc_f = mqifc.calcular_quantitativos_ifc4_modelo(dados, cfg)
         res_pag_f = mpag.calcular_todos_revestimentos_e_pintura(dados, cfg)
+        ch_hid = mhidro.obter_cfg_hidraulica(cfg)
+        inc_hid = bool(ch_hid.get("incluir_no_orcamento_global", True)) and bool(dados.get("hidro_pontos") or dados.get("hidro_nos"))
+        res_hid_f = mhidro.analisar_sistema_hidrossanitario(dados, cfg) if inc_hid else None
 
         itens_consolidados = (
             list(res_ifc_f["insumos_bruta"])
             + list(res_pag_f["insumos_acabamentos"])
             + list(res_pag_f["insumos_pintura"])
+            + (list(res_hid_f["insumos_orcamento"]) if res_hid_f else [])
         )
 
         custo_bruta = res_ifc_f["resumo"]["custo_obra_bruta"]
         custo_acab = res_pag_f["custo_acabamentos"]
         custo_pint = res_pag_f["custo_pintura"]
-        custo_total = round(custo_bruta + custo_acab + custo_pint, 2)
+        custo_hid = res_hid_f["resumo"]["custo_hidraulica"] if res_hid_f else 0.0
+        custo_total = round(custo_bruta + custo_acab + custo_pint + custo_hid, 2)
         area_piso_tot = max(1.0, float(res_ifc_f["resumo"]["area_piso_ambientes_m2"]))
 
-        om1, om2, om3, om4, om5 = st.columns(5)
+        om1, om2, om3, om4, om5, om6 = st.columns(6)
         om1.metric("Obra Bruta (IFC4)", f"R$ {custo_bruta:,.2f}")
-        om2.metric("Revest. + Rejunte + Arg.", f"R$ {custo_acab:,.2f}")
-        om3.metric("Sistema de Pintura", f"R$ {custo_pint:,.2f}")
-        om4.metric("TOTAL ESTIMADO MATERIAIS", f"R$ {custo_total:,.2f}")
-        om5.metric("Custo Materiais / m²", f"R$ {custo_total / area_piso_tot:,.2f}/m²")
+        om2.metric("Revest. + Rejunte", f"R$ {custo_acab:,.2f}")
+        om3.metric("Sistema Pintura", f"R$ {custo_pint:,.2f}")
+        om4.metric("Hidráulica (AF/AQ/ESG/AP)", f"R$ {custo_hid:,.2f}")
+        om5.metric("TOTAL MATERIAIS", f"R$ {custo_total:,.2f}")
+        om6.metric("Custo / m²", f"R$ {custo_total / area_piso_tot:,.2f}/m²")
 
         if itens_consolidados:
             df_orc = pd.DataFrame(itens_consolidados)
