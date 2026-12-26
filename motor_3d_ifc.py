@@ -961,8 +961,8 @@ def criar_figura_3d_plotly(
         ("hvac", "Ar-Condicionado (Evap. / Cond.)", "#22d3ee", 0.82, "#0891b2", 1.8, True),
         ("quadros_eletricos", "Quadros de Luz (Entrada / QDG / QDS)", "#2563eb", 0.90, "#1e3a8a", 2.2, True),
         ("marmoraria", "Marmoraria / Pedras (Bancadas, Ilhargas, Soleiras)", "#334155", 0.88, "#0f172a", 2.0, True),
-        ("hidro_equipamentos", "Hidráulica: Reservatório / Aquecedor / Caixas", "#0284c7", 0.82, "#0c4a6e", 2.0, True),
-        ("hidro_pontos", "Hidráulica: Peças Sanitárias (Louças / Pontos)", "#38bdf8", 0.78, "#0369a1", 1.6, True),
+        ("hidro_equipamentos", "Hidráulica: Reservatório / Caixas / Conexões", "#0284c7", 0.36, "#0c4a6e", 1.4, True),
+        ("hidro_pontos", "Hidráulica: Pontos / Conexões Sanitárias", "#38bdf8", 0.42, "#0369a1", 1.3, True),
     ]
 
     for chave, nome_leg, cor, opac, cor_borda, larg_borda, vis in camadas_extras:
@@ -1157,7 +1157,7 @@ def criar_figura_3d_plotly(
                 )
             )
 
-    # 8c. Marcadores clicáveis Hidrossanitários (HDN: Nós / HDP: Peças) + Redes 3D AF / AQ / ESG / AP
+    # 8c. Marcadores clicáveis Hidrossanitários (HDN: Nós / HDP: Pontos) + Redes 3D AF / AQ / ESG / AP
     if "hidro_equipamentos" not in ocultas:
         pts_hn = modelo_3d.get("pontos_nos_hidro", [])
         if pts_hn:
@@ -1169,8 +1169,13 @@ def criar_figura_3d_plotly(
                     mode="markers+text",
                     text=[p["id"] for p in pts_hn],
                     textposition="top center",
-                    textfont=dict(size=9.5, color="#0369a1"),
-                    marker=dict(size=9.5, color="#0284c7", symbol="square", line=dict(color="#e0f2fe", width=2.0)),
+                    textfont=dict(size=9.0, color="#0369a1"),
+                    marker=dict(
+                        size=8.5,
+                        color=[p.get("cor", "#0284c7") for p in pts_hn],
+                        symbol="square",
+                        line=dict(color="#fef08a", width=1.8),
+                    ),
                     customdata=[f"HDN:{p['id']}" for p in pts_hn],
                     hovertext=[p["info"] for p in pts_hn],
                     hoverinfo="text",
@@ -1187,13 +1192,21 @@ def criar_figura_3d_plotly(
                     x=[p["x"] for p in pts_hp],
                     y=[p["y"] for p in pts_hp],
                     z=[p["z"] for p in pts_hp],
-                    mode="markers",
-                    marker=dict(size=7.5, color="#0ea5e9", symbol="circle", line=dict(color="#fef08a", width=1.6)),
+                    mode="markers+text",
+                    text=[p["id"] for p in pts_hp],
+                    textposition="top center",
+                    textfont=dict(size=8.0, color="#0f172a"),
+                    marker=dict(
+                        size=8.0,
+                        color=[p.get("cor", "#0ea5e9") for p in pts_hp],
+                        symbol="circle",
+                        line=dict(color="#fef08a", width=1.8),
+                    ),
                     customdata=[f"HDP:{p['id']}" for p in pts_hp],
                     hovertext=[p["info"] for p in pts_hp],
                     hoverinfo="text",
                     legendgroup="hidro_pontos", showlegend=False,
-                    name="Peças Hidrossanitárias (Clique p/ Editar)",
+                    name="Pontos Hidrossanitários (Clique p/ Editar)",
                 )
             )
 
@@ -1235,7 +1248,7 @@ def criar_figura_3d_plotly(
                     text=[c["id"] for c in cls_mep],
                     textposition="top center",
                     textfont=dict(size=9.5, color="#dc2626"),
-                    marker=dict(size=9.5, color="#ef4444", symbol="x", line=dict(color="#fef08a", width=2.0)),
+                    marker=dict(size=6.5, color="#ef4444", symbol="x", line=dict(color="#fef08a", width=1.4)),
                     hovertext=[
                         f"<b>⚠️ {c['id']} — {c['severidade']}</b><br>"
                         f"Elétrica: {c['elemento_eletrico']}<br>"
