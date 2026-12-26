@@ -1,0 +1,4 @@
+fonts-liberation
+libjpeg-dev
+zlib1g-dev
+libfreetype6-dev
