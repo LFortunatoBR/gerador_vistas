@@ -24,6 +24,8 @@ CHAVES_ELEMENTOS_PAVIMENTO = (
     "quadros_eletricos",
     "marmoraria",
     "revestimentos_ambientes",
+    "hidro_nos",
+    "hidro_pontos",
 )
 
 
