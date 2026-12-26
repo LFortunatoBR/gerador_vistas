@@ -1545,7 +1545,7 @@ def exportar_paginacao_e_orcamento_dxf(
     for ly, cor, lw, lt in [
         ("PAG_PAREDES_PLANTA", 7, 30, "CONTINUOUS"),
         ("PAG_CONTORNO", 7, 30, "CONTINUOUS"),
-        ("PAG_ZONA_BORDA", 4, 22, "CONTINUOUS"),
+        ("PAG_ZONA_BORDA", 4, 25, "CONTINUOUS"),
         ("PAG_JUNTAS", 8, 13, "CONTINUOUS"),
         ("PAG_ABERTURAS", 4, 20, lt_dash),
         ("PAG_PINTURA", 6, 15, lt_dash),

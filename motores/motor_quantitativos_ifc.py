@@ -279,11 +279,23 @@ def calcular_quantitativos_ifc4_modelo(dados: dict, cfg_global: dict) -> dict:
     # ------------------------------------------------------------------
     area_laje_piso = 0.0
     area_laje_sup = 0.0
+    def _area_item_laje(item) -> float:
+        if isinstance(item, dict):
+            a_val = float(item.get("area", 0.0) or 0.0)
+            if a_val > 1e-4:
+                return a_val
+            a_ext = _area_poligono_pts(item.get("poligono") or [])
+            a_furos = sum(_area_poligono_pts(f) for f in (item.get("furos") or []))
+            return max(0.0, a_ext - a_furos)
+        if hasattr(item, "area"):
+            return float(item.area)
+        return 0.0
+
     if mlaj is not None:
         lps = mlaj.obter_poligonos_laje_ativos(dados, cfg_global, tipo="piso")
         lss = mlaj.obter_poligonos_laje_ativos(dados, cfg_global, tipo="sup")
-        area_laje_piso = sum(float(p.area) for p in lps)
-        area_laje_sup = sum(float(p.area) for p in lss)
+        area_laje_piso = sum(_area_item_laje(p) for p in lps)
+        area_laje_sup = sum(_area_item_laje(p) for p in lss)
     else:
         bx0, by0, bx1, by1 = dados.get("bounds_gerais", [0.0, 0.0, 8.0, 6.0])
         a_ret = max(0.0, (bx1 - bx0 + 0.30) * (by1 - by0 + 0.30))
