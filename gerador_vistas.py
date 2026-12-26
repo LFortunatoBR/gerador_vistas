@@ -21,6 +21,7 @@ import motor_planta_moveis_2d as mp2d
 import motor_vistas_cortes as mvc
 
 from core import projeto_schema as pschema
+from motores import motor_dxf_otimizador as mdxf_opt
 from motores import motor_eletrica_nbr5410 as mel
 from motores import motor_gesso_iluminacao as mgl
 from motores import motor_hidraulica as mhidro
@@ -153,6 +154,9 @@ def _garantir_estrutura_cfg():
     cfg_atual["entrada_dxf"].setdefault("unidade", "Metros (1.0)")
     cfg_atual["entrada_dxf"].setdefault("exigir_vao_aberto_janelas", True)
     cfg_atual["entrada_dxf"].setdefault("mapa_layers", {})
+    cfg_atual["entrada_dxf"].setdefault("otimizar_dxf", True)
+    cfg_atual["entrada_dxf"].setdefault("max_entidades_bloco", 400)
+    cfg_atual["entrada_dxf"].setdefault("filtrar_layers_no_sync", True)
     cfg_atual.setdefault(
         "padrao_esquadrias",
         {
@@ -1026,36 +1030,79 @@ def _inspecionar_dxf_fallback_rapido(conteudo: bytes) -> dict:
     return {"layers": layers_ord, "sugestoes": sug}
 
 
+def _preparar_dxf_para_processamento(dxf_bytes: bytes, mapa_layers: dict) -> bytes:
+    """Recorta o DXF somente para as layers mapeadas + blocos referenciados antes de chamar ezdxf."""
+    ent_cfg = st.session_state.cfg_global.get("entrada_dxf", {})
+    if not bool(ent_cfg.get("filtrar_layers_no_sync", True)):
+        return dxf_bytes
+    try:
+        filtrado, st_f = mdxf_opt.filtrar_dxf_para_layers_mapeadas(dxf_bytes, mapa_layers, incluir_layer_zero=True)
+        st.session_state["stats_filtro_sync_dxf"] = st_f
+        return filtrado or dxf_bytes
+    except Exception:
+        return dxf_bytes
+
+
 def _carregar_bytes_dxf(conteudo: bytes, forcar: bool = False):
-    """Carrega e inspeciona o DXF em memória sem apagar dados_planta já abertos do Neon ou .bim.json."""
+    """
+    Carrega, otimiza (removendo vegetação/veículos/hachuras/blocos pesados) e inspeciona o DXF
+    em streaming puro Python — sem travar o Streamlit Cloud em arquivos de 20–100 MB.
+    """
     if not conteudo:
         return
-    h = hashlib.md5(conteudo).hexdigest()[:10]
-    if forcar or h != st.session_state.dxf_hash or not st.session_state.get("inspecao"):
-        st.session_state.dxf_bytes = conteudo
-        st.session_state.dxf_hash = h
+    ent_cfg = st.session_state.cfg_global.get("entrada_dxf", {})
+    usar_otim = bool(ent_cfg.get("otimizar_dxf", True))
+    max_ent_blk = int(ent_cfg.get("max_entidades_bloco", 400))
+    h_raw = hashlib.md5(conteudo).hexdigest()[:10]
+    chave_cfg = f"{h_raw}_{int(usar_otim)}_{max_ent_blk}"
+
+    if forcar or chave_cfg != st.session_state.dxf_hash or not st.session_state.get("inspecao"):
+        st.session_state.dxf_hash = chave_cfg
         st.session_state["erro_leitura_dxf"] = ""
+        st.session_state["stats_otim_dxf"] = None
         tam_mb = len(conteudo) / (1024.0 * 1024.0)
-        with st.spinner(f"Lendo e inspecionando arquivo DXF ({tam_mb:.1f} MB)..."):
+
+        with st.spinner(f"Otimizando e inspecionando DXF ({tam_mb:.1f} MB)..."):
             insp_res = None
             err_msg = ""
-            try:
-                insp_res = mdxf.inspecionar_dxf(conteudo)
-            except Exception as exc:
-                err_msg = f"{type(exc).__name__}: {exc}"
+            bytes_finais = conteudo
+
+            # Caminho 1 (Ultra-rápido em Python puro — não chama ezdxf no arquivo bruto!)
+            if usar_otim and not mdxf_opt.eh_dxf_binario(conteudo):
+                try:
+                    res_opt = mdxf_opt.otimizar_e_inspecionar_dxf(
+                        conteudo,
+                        ignorar_vegetacao_pesados=True,
+                        max_entidades_bloco=max_ent_blk,
+                        remover_hachuras=True,
+                    )
+                    if res_opt.get("inspecao") and res_opt["inspecao"].get("layers"):
+                        bytes_finais = res_opt["dxf_bytes"]
+                        insp_res = res_opt["inspecao"]
+                        st.session_state["stats_otim_dxf"] = res_opt.get("stats")
+                except Exception as exc_opt:
+                    err_msg = f"Otimizador: {type(exc_opt).__name__}: {exc_opt}"
+
+            # Caminho 2 (Fallback padrão ou DXF binário ou otimização desligada)
+            if not insp_res or not insp_res.get("layers"):
+                try:
+                    insp_res = mdxf.inspecionar_dxf(bytes_finais)
+                except Exception as exc:
+                    err_msg = f"{err_msg} | {type(exc).__name__}: {exc}".strip(" |")
 
             if not insp_res or not insp_res.get("layers"):
                 try:
-                    insp_fb = _inspecionar_dxf_fallback_rapido(conteudo)
+                    insp_fb = _inspecionar_dxf_fallback_rapido(bytes_finais)
                     if insp_fb.get("layers"):
                         insp_res = insp_fb
                         if err_msg:
                             st.session_state["erro_leitura_dxf"] = (
-                                f"DXF lido em modo de recuperação ({len(insp_fb['layers'])} layers). Aviso original: {err_msg}"
+                                f"DXF lido em modo de recuperação ({len(insp_fb['layers'])} layers). Aviso: {err_msg}"
                             )
                 except Exception as exc2:
                     err_msg = f"{err_msg} | Fallback: {type(exc2).__name__}: {exc2}".strip(" |")
 
+            st.session_state.dxf_bytes = bytes_finais
             if insp_res and insp_res.get("layers"):
                 st.session_state.inspecao = insp_res
                 st.session_state.versao_widgets_dxf += 1
@@ -1064,7 +1111,7 @@ def _carregar_bytes_dxf(conteudo: bytes, forcar: bool = False):
                 st.session_state["erro_leitura_dxf"] = (
                     f"Não foi possível extrair layers deste DXF ({tam_mb:.1f} MB). "
                     + (f"Detalhe: {err_msg}. " if err_msg else "")
-                    + "Verifique se o arquivo foi salvo em DXF ASCII (ex.: AutoCAD 2010/2018 DXF) e rode PURGE no AutoCAD para reduzir blocos pesados."
+                    + "Salve em DXF ASCII (AutoCAD 2010/2018 DXF) e rode PURGE se necessário."
                 )
 
 
@@ -1182,20 +1229,47 @@ with st.sidebar:
 
     st.divider()
     st.subheader("📐 Planta Baixa AutoCAD (.DXF)")
+    ent_opt_cfg = st.session_state.cfg_global["entrada_dxf"]
+    with st.expander("⚡ Otimização DXF (Vegetação / Blocos Pesados)", expanded=False):
+        ent_opt_cfg["otimizar_dxf"] = st.checkbox(
+            "Ignorar vegetação, carros, hachuras e blocos pesados automaticamente",
+            value=bool(ent_opt_cfg.get("otimizar_dxf", True)),
+            key="chk_otim_dxf_auto",
+        )
+        ent_opt_cfg["max_entidades_bloco"] = st.number_input(
+            "Ignorar blocos não-técnicos acima de N entidades (0 = só por nome)",
+            min_value=0,
+            max_value=5000,
+            value=int(ent_opt_cfg.get("max_entidades_bloco", 400)),
+            step=50,
+            key="num_max_ent_blk",
+        )
+        ent_opt_cfg["filtrar_layers_no_sync"] = st.checkbox(
+            "Filtrar somente layers mapeadas ao Processar / Sincronizar (muito mais rápido)",
+            value=bool(ent_opt_cfg.get("filtrar_layers_no_sync", True)),
+            key="chk_filtrar_layers_sync",
+        )
+
     up_dxf = st.file_uploader("Upload / Atualizar arquivo .dxf", type=["dxf"], key="up_dxf_planta")
     if up_dxf is not None:
         raw_dxf = up_dxf.getvalue()
         if raw_dxf:
-            if len(raw_dxf) > 15 * 1024 * 1024:
-                st.warning(
-                    f"Arquivo DXF grande ({len(raw_dxf) / (1024 * 1024):.1f} MB). "
-                    "A leitura pode levar alguns segundos; no AutoCAD, usar `PURGE` e remover blocos de vegetação deixa a sincronização muito mais rápida."
-                )
             _carregar_bytes_dxf(raw_dxf)
             if not st.session_state.inspecao:
                 if st.button("🔍 Tentar Ler / Inspecionar DXF Novamente", use_container_width=True, key="btn_retry_insp_dxf"):
                     _carregar_bytes_dxf(raw_dxf, forcar=True)
                     st.rerun()
+
+    st_ot = st.session_state.get("stats_otim_dxf")
+    if st_ot and st.session_state.inspecao:
+        st.success(
+            f"⚡ DXF otimizado: **{st_ot['mb_antes']:.1f} MB → {st_ot['mb_depois']:.2f} MB** "
+            f"(-{st_ot['reducao_pct']:.1f}%) em {st_ot['tempo_s']:.2f}s • "
+            f"{st_ot['blocos_limpos']} bloco(s) pesado(s) e {st_ot['hachuras_removidas']} hachura(s) ignorados."
+        )
+        if st_ot.get("blocos_limpos_nomes"):
+            with st.expander(f"Ver blocos ignorados ({st_ot['blocos_limpos']})", expanded=False):
+                st.caption(", ".join(st_ot["blocos_limpos_nomes"]))
 
     if st.session_state.get("erro_leitura_dxf"):
         if st.session_state.inspecao:
@@ -1361,31 +1435,33 @@ with st.sidebar:
                 ent_cfg["mapa_layers"] = mapa_atual
                 pe = st.session_state.cfg_global["padrao_esquadrias"]
 
-                dados_novos = _chamar_processar_planta_dxf(
-                    st.session_state.dxf_bytes,
-                    mapa_atual,
-                    escala=escala,
-                    exigir_vao_aberto_janelas=exigir_vao_jan,
-                    soleira_padrao=pe["soleira_porta"],
-                    alt_porta_padrao=pe["altura_porta"],
-                    peitoril_padrao=pe["peitoril_janela"],
-                    alt_janela_padrao=pe["altura_janela"],
-                    alt_verga_padrao=pe["altura_verga"],
-                    ext_verga_padrao=pe["extensao_verga"],
-                )
-                dados_sync, resumo = _chamar_mesclar_projeto_dxf(
-                    st.session_state.dados_planta,
-                    dados_novos,
-                    operacoes_ambientes=st.session_state.operacoes_ambientes,
-                    reaplicar_ops=reaplicar_ops,
-                )
-                lp_ext, ls_ext = mlaj.extrair_lajes_do_dxf(st.session_state.dxf_bytes, l_laje_piso, l_laje_sup, escala=escala)
-                dados_sync["lajes_piso"] = lp_ext
-                dados_sync["lajes_sup"] = ls_ext
-                qds_ext = mel.extrair_quadros_dxf(st.session_state.dxf_bytes, l_quadros_ele, escala=escala, ambientes=dados_sync.get("ambientes", []))
-                if qds_ext:
-                    dados_sync["quadros_eletricos"] = qds_ext
-                hid_ext = mhidro.extrair_pontos_hidro_dxf(st.session_state.dxf_bytes, l_hidraulica, escala=escala, ambientes=dados_sync.get("ambientes", []))
+                with st.spinner("Filtrando layers mapeadas e sincronizando DXF..."):
+                    dxf_proc = _preparar_dxf_para_processamento(st.session_state.dxf_bytes, mapa_atual)
+                    dados_novos = _chamar_processar_planta_dxf(
+                        dxf_proc,
+                        mapa_atual,
+                        escala=escala,
+                        exigir_vao_aberto_janelas=exigir_vao_jan,
+                        soleira_padrao=pe["soleira_porta"],
+                        alt_porta_padrao=pe["altura_porta"],
+                        peitoril_padrao=pe["peitoril_janela"],
+                        alt_janela_padrao=pe["altura_janela"],
+                        alt_verga_padrao=pe["altura_verga"],
+                        ext_verga_padrao=pe["extensao_verga"],
+                    )
+                    dados_sync, resumo = _chamar_mesclar_projeto_dxf(
+                        st.session_state.dados_planta,
+                        dados_novos,
+                        operacoes_ambientes=st.session_state.operacoes_ambientes,
+                        reaplicar_ops=reaplicar_ops,
+                    )
+                    lp_ext, ls_ext = mlaj.extrair_lajes_do_dxf(dxf_proc, l_laje_piso, l_laje_sup, escala=escala)
+                    dados_sync["lajes_piso"] = lp_ext
+                    dados_sync["lajes_sup"] = ls_ext
+                    qds_ext = mel.extrair_quadros_dxf(dxf_proc, l_quadros_ele, escala=escala, ambientes=dados_sync.get("ambientes", []))
+                    if qds_ext:
+                        dados_sync["quadros_eletricos"] = qds_ext
+                    hid_ext = mhidro.extrair_pontos_hidro_dxf(dxf_proc, l_hidraulica, escala=escala, ambientes=dados_sync.get("ambientes", []))
                 if hid_ext:
                     dados_sync["hidro_pontos"] = hid_ext
                 ui_pav.aplicar_dxf_no_pavimento_ativo(st.session_state.dados_planta, dados_sync, st.session_state.cfg_global, preservar_moveis=True)
@@ -1407,25 +1483,27 @@ with st.sidebar:
                 ent_cfg["exigir_vao_aberto_janelas"] = exigir_vao_jan
                 ent_cfg["mapa_layers"] = mapa_atual
                 pe = st.session_state.cfg_global["padrao_esquadrias"]
-                dados_zero = _chamar_processar_planta_dxf(
-                    st.session_state.dxf_bytes,
-                    mapa_atual,
-                    escala=escala,
-                    exigir_vao_aberto_janelas=exigir_vao_jan,
-                    soleira_padrao=pe["soleira_porta"],
-                    alt_porta_padrao=pe["altura_porta"],
-                    peitoril_padrao=pe["peitoril_janela"],
-                    alt_janela_padrao=pe["altura_janela"],
-                    alt_verga_padrao=pe["altura_verga"],
-                    ext_verga_padrao=pe["extensao_verga"],
-                )
-                lp_ext, ls_ext = mlaj.extrair_lajes_do_dxf(st.session_state.dxf_bytes, l_laje_piso, l_laje_sup, escala=escala)
-                dados_zero["lajes_piso"] = lp_ext
-                dados_zero["lajes_sup"] = ls_ext
-                qds_ext = mel.extrair_quadros_dxf(st.session_state.dxf_bytes, l_quadros_ele, escala=escala, ambientes=dados_zero.get("ambientes", []))
-                if qds_ext:
-                    dados_zero["quadros_eletricos"] = qds_ext
-                hid_ext = mhidro.extrair_pontos_hidro_dxf(st.session_state.dxf_bytes, l_hidraulica, escala=escala, ambientes=dados_zero.get("ambientes", []))
+                with st.spinner("Filtrando layers mapeadas e re-lendo DXF..."):
+                    dxf_proc = _preparar_dxf_para_processamento(st.session_state.dxf_bytes, mapa_atual)
+                    dados_zero = _chamar_processar_planta_dxf(
+                        dxf_proc,
+                        mapa_atual,
+                        escala=escala,
+                        exigir_vao_aberto_janelas=exigir_vao_jan,
+                        soleira_padrao=pe["soleira_porta"],
+                        alt_porta_padrao=pe["altura_porta"],
+                        peitoril_padrao=pe["peitoril_janela"],
+                        alt_janela_padrao=pe["altura_janela"],
+                        alt_verga_padrao=pe["altura_verga"],
+                        ext_verga_padrao=pe["extensao_verga"],
+                    )
+                    lp_ext, ls_ext = mlaj.extrair_lajes_do_dxf(dxf_proc, l_laje_piso, l_laje_sup, escala=escala)
+                    dados_zero["lajes_piso"] = lp_ext
+                    dados_zero["lajes_sup"] = ls_ext
+                    qds_ext = mel.extrair_quadros_dxf(dxf_proc, l_quadros_ele, escala=escala, ambientes=dados_zero.get("ambientes", []))
+                    if qds_ext:
+                        dados_zero["quadros_eletricos"] = qds_ext
+                    hid_ext = mhidro.extrair_pontos_hidro_dxf(dxf_proc, l_hidraulica, escala=escala, ambientes=dados_zero.get("ambientes", []))
                 if hid_ext:
                     dados_zero["hidro_pontos"] = hid_ext
                 ui_pav.aplicar_dxf_no_pavimento_ativo(st.session_state.dados_planta, dados_zero, st.session_state.cfg_global, preservar_moveis=False)
@@ -1443,25 +1521,27 @@ with st.sidebar:
                 ent_cfg["exigir_vao_aberto_janelas"] = exigir_vao_jan
                 ent_cfg["mapa_layers"] = mapa_atual
                 pe = st.session_state.cfg_global["padrao_esquadrias"]
-                st.session_state.dados_planta = _chamar_processar_planta_dxf(
-                    st.session_state.dxf_bytes,
-                    mapa_atual,
-                    escala=escala,
-                    exigir_vao_aberto_janelas=exigir_vao_jan,
-                    soleira_padrao=pe["soleira_porta"],
-                    alt_porta_padrao=pe["altura_porta"],
-                    peitoril_padrao=pe["peitoril_janela"],
-                    alt_janela_padrao=pe["altura_janela"],
-                    alt_verga_padrao=pe["altura_verga"],
-                    ext_verga_padrao=pe["extensao_verga"],
-                )
-                lp_ext, ls_ext = mlaj.extrair_lajes_do_dxf(st.session_state.dxf_bytes, l_laje_piso, l_laje_sup, escala=escala)
-                st.session_state.dados_planta["lajes_piso"] = lp_ext
-                st.session_state.dados_planta["lajes_sup"] = ls_ext
-                qds_ext = mel.extrair_quadros_dxf(st.session_state.dxf_bytes, l_quadros_ele, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []))
-                if qds_ext:
-                    st.session_state.dados_planta["quadros_eletricos"] = qds_ext
-                hid_ext = mhidro.extrair_pontos_hidro_dxf(st.session_state.dxf_bytes, l_hidraulica, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []))
+                with st.spinner("Filtrando layers mapeadas e processando DXF..."):
+                    dxf_proc = _preparar_dxf_para_processamento(st.session_state.dxf_bytes, mapa_atual)
+                    st.session_state.dados_planta = _chamar_processar_planta_dxf(
+                        dxf_proc,
+                        mapa_atual,
+                        escala=escala,
+                        exigir_vao_aberto_janelas=exigir_vao_jan,
+                        soleira_padrao=pe["soleira_porta"],
+                        alt_porta_padrao=pe["altura_porta"],
+                        peitoril_padrao=pe["peitoril_janela"],
+                        alt_janela_padrao=pe["altura_janela"],
+                        alt_verga_padrao=pe["altura_verga"],
+                        ext_verga_padrao=pe["extensao_verga"],
+                    )
+                    lp_ext, ls_ext = mlaj.extrair_lajes_do_dxf(dxf_proc, l_laje_piso, l_laje_sup, escala=escala)
+                    st.session_state.dados_planta["lajes_piso"] = lp_ext
+                    st.session_state.dados_planta["lajes_sup"] = ls_ext
+                    qds_ext = mel.extrair_quadros_dxf(dxf_proc, l_quadros_ele, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []))
+                    if qds_ext:
+                        st.session_state.dados_planta["quadros_eletricos"] = qds_ext
+                    hid_ext = mhidro.extrair_pontos_hidro_dxf(dxf_proc, l_hidraulica, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []))
                 if hid_ext:
                     st.session_state.dados_planta["hidro_pontos"] = hid_ext
                 st.session_state.operacoes_ambientes = []
