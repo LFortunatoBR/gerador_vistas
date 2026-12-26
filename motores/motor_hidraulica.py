@@ -111,15 +111,18 @@ def obter_cfg_hidraulica(cfg_global: dict) -> dict:
     ch.setdefault(
         "filtros_dxf",
         {
-            "reservatorio": "RESERV, CAIXA DAGUA, CAIXA D AGUA, CX AGUA, CX DAGUA, RESERVATORIO",
-            "caixa_pluvial": "PLUVIAL, CX AP, CXAP, AREIA, CAIXA PLUVIAL",
-            "caixa_inspecao": "INSPECAO, CXI, CI, CAIXA INSPECAO",
-            "caixa_gordura": "GORDURA, CXG, CG, CGS, CGD, CAIXA GORDURA",
-            "subida_queda": "SUBIDA, QUEDA, COLUNA, PRUMADA, RECALQUE, TQ, AF, AQ",
-            "ralo_sifonado": "RALO SIF, CX SIF, SIFONAD, RS, CS",
-            "ralo_seco": "RALO SECO, RALO LINEAR, RALO BOX, RALO",
+            "reservatorio": "RESERV, CAIXA DAGUA, CAIXA D AGUA, CAIXA DE AGUA, CX AGUA, CX DAGUA, CX D AGUA, RESERVATORIO, CISTERNA",
+            "caixa_pluvial": "PLUVIAL, CX AP, CXAP, AREIA, CAIXA PLUVIAL, AGUAS PLUVIAIS",
+            "caixa_inspecao": "INSPECAO, CXI, CI, CAIXA INSPECAO, CAIXA DE INSPECAO",
+            "caixa_gordura": "GORDURA, CXG, CG, CGS, CGD, CAIXA GORDURA, CAIXA DE GORDURA",
+            "subida_queda": "SUBIDA, QUEDA, COLUNA, PRUMADA, RECALQUE, TQ, TUBO QUEDA, TUBO DE QUEDA",
+            "ralo_sifonado": "RALO SIF, CX SIF, CAIXA SIF, SIFONAD, RS, CS",
+            "ralo_seco": "RALO SECO, RALO LINEAR, RALO BOX, GRELHA, RALO",
         },
     )
+    flt = ch["filtros_dxf"]
+    if "CAIXA DE AGUA" not in _norm(flt.get("reservatorio", "")):
+        flt["reservatorio"] = (str(flt.get("reservatorio", "")).strip(", ") + ", CAIXA DE AGUA, CAIXA DAGUA").strip(", ")
     return ch
 
 
@@ -334,8 +337,17 @@ def normalizar_ponto_hidro(pt: dict, idx: int = 1) -> dict:
     return pt
 
 
+def _no_ativo_no_sistema(no: dict, usa_aq_global: bool) -> bool:
+    """Retorna True somente se o nó está marcado como ativo E sua rede não está desativada (ex.: AQ desligado)."""
+    if not bool(no.get("ativo", True)):
+        return False
+    if (not usa_aq_global) and str(no.get("sistema", "")).upper() == "AQ":
+        return False
+    return True
+
+
 def garantir_estrutura_hidraulica(dados: dict, cfg_global: dict) -> tuple[list[dict], list[dict]]:
-    obter_cfg_hidraulica(cfg_global)
+    ch = obter_cfg_hidraulica(cfg_global)
     dados.setdefault("hidro_nos", [])
     dados.setdefault("hidro_pontos", [])
 
@@ -353,19 +365,17 @@ def garantir_estrutura_hidraulica(dados: dict, cfg_global: dict) -> tuple[list[d
     for i, p in enumerate(pts, start=1):
         normalizar_ponto_hidro(p, idx=i)
 
-    if not any(n["tipo"] == "RESERVATORIO" for n in nos):
-        nos.insert(0, criar_no_hidro("RESERVATORIO", idx=1, cx=0.5 * (bx0 + bx1), cy=0.5 * (by0 + by1), z_laje_sup=z_topo, z_piso_base=z_piso, volume_l=1000))
-    if not any(n["tipo"] == "COLUNA_AF" for n in nos):
+    # Só cria os nós iniciais quando o projeto ainda não possui NENHUM nó hidráulico!
+    if not nos:
+        usa_aq = bool(ch.get("usar_aquecimento", True))
+        nos.append(criar_no_hidro("RESERVATORIO", idx=1, cx=0.5 * (bx0 + bx1), cy=0.5 * (by0 + by1), z_laje_sup=z_topo, z_piso_base=z_piso, volume_l=1000))
         nos.append(criar_no_hidro("COLUNA_AF", idx=1, cx=0.5 * (bx0 + bx1), cy=0.5 * (by0 + by1) - 0.5, pai_id="RES01", z_laje_sup=z_topo, z_piso_base=z_piso))
-    if not any(n["tipo"] == "AQUECEDOR" for n in nos):
-        nos.append(criar_no_hidro("AQUECEDOR", idx=1, cx=bx1 - 0.4, cy=by1 - 0.4, pai_id="RES01", z_laje_sup=z_topo, z_piso_base=z_piso))
-    if not any(n["tipo"] == "CAIXA_GORDURA" for n in nos):
+        aq_ini = criar_no_hidro("AQUECEDOR", idx=1, cx=bx1 - 0.4, cy=by1 - 0.4, pai_id="RES01", z_laje_sup=z_topo, z_piso_base=z_piso)
+        aq_ini["ativo"] = usa_aq
+        nos.append(aq_ini)
         nos.append(criar_no_hidro("CAIXA_GORDURA", idx=1, cx=bx1 + 0.6, cy=0.5 * (by0 + by1), jusante_id="CXI01", z_laje_sup=z_topo, z_piso_base=z_piso))
-    if not any(n["tipo"] == "CAIXA_INSPECAO" for n in nos):
         nos.append(criar_no_hidro("CAIXA_INSPECAO", idx=1, cx=bx0 - 0.5, cy=by0 - 0.4, jusante_id="REDE01", z_laje_sup=z_topo, z_piso_base=z_piso))
-    if not any(n["tipo"] == "CAIXA_PLUVIAL" for n in nos):
         nos.append(criar_no_hidro("CAIXA_PLUVIAL", idx=1, cx=bx1 + 0.6, cy=by0 - 0.4, z_laje_sup=z_topo, z_piso_base=z_piso))
-    if not any(n["tipo"] == "REDE_PUBLICA" for n in nos):
         nos.append(criar_no_hidro("REDE_PUBLICA", idx=1, cx=bx0 - 1.1, cy=by0 - 1.2, z_laje_sup=z_topo, z_piso_base=z_piso))
 
     return nos, pts
@@ -383,11 +393,77 @@ def sugerir_layers_hidraulica(layers_disp: list[str]) -> list[str]:
     return out
 
 
+def _extrair_handles_bloco_dinamico(obj_dxf) -> list[str]:
+    handles = []
+    if obj_dxf is None:
+        return handles
+    try:
+        if hasattr(obj_dxf, "xdata") and obj_dxf.xdata:
+            for appid in obj_dxf.xdata.data.keys():
+                for code, val in obj_dxf.get_xdata(appid):
+                    if code in (1005, 340, 341, 330):
+                        handles.append(str(val))
+    except Exception:
+        pass
+    try:
+        if hasattr(obj_dxf, "tags"):
+            for tag in obj_dxf.tags:
+                if tag.code in (1005, 340, 341, 330):
+                    handles.append(str(tag.value))
+    except Exception:
+        pass
+    return handles
+
+
 def _extrair_nome_real_bloco_dxf(doc, ent) -> str:
+    """
+    Resolve blocos dinâmicos `*U...` do AutoCAD via:
+    1) XDATA / ExtensionDict / BlockRecord (handles 1005, 340, 341, 330 -> nome do bloco original)
+    2) Atributos (`ATTRIB`)
+    3) Descrição e sub-entidades (`TEXT`, `MTEXT`, `INSERT`) internas do bloco
+    """
     nome_bruto = str(getattr(ent.dxf, "name", "") or "").strip()
     layer_n = str(getattr(ent.dxf, "layer", "") or "").strip()
     if not nome_bruto.startswith("*U"):
         return nome_bruto
+
+    handles_testar = []
+    handles_testar.extend(_extrair_handles_bloco_dinamico(ent))
+
+    try:
+        if getattr(ent, "has_extension_dict", False):
+            xdict = ent.get_extension_dict()
+            for _, v_obj in xdict.items():
+                handles_testar.extend(_extrair_handles_bloco_dinamico(v_obj))
+                if hasattr(v_obj, "items"):
+                    for _, sub_obj in v_obj.items():
+                        handles_testar.extend(_extrair_handles_bloco_dinamico(sub_obj))
+    except Exception:
+        pass
+
+    try:
+        if hasattr(doc, "block_records") and nome_bruto in doc.block_records:
+            blk_rec = doc.block_records.get(nome_bruto)
+            handles_testar.extend(_extrair_handles_bloco_dinamico(blk_rec))
+            if getattr(blk_rec, "has_extension_dict", False):
+                xdict_br = blk_rec.get_extension_dict()
+                for _, v_obj in xdict_br.items():
+                    handles_testar.extend(_extrair_handles_bloco_dinamico(v_obj))
+                    if hasattr(v_obj, "items"):
+                        for _, sub_obj in v_obj.items():
+                            handles_testar.extend(_extrair_handles_bloco_dinamico(sub_obj))
+    except Exception:
+        pass
+
+    for h_cand in handles_testar:
+        try:
+            ent_ref = doc.entitydb.get(h_cand)
+            if ent_ref is not None and ent_ref.dxftype() in ("BLOCK_RECORD", "BLOCK"):
+                nome_orig = str(getattr(ent_ref.dxf, "name", "") or "").strip()
+                if nome_orig and not nome_orig.startswith("*"):
+                    return f"{nome_orig} ({nome_bruto})"
+        except Exception:
+            pass
 
     textos = []
     try:
@@ -400,6 +476,9 @@ def _extrair_nome_real_bloco_dxf(doc, ent) -> str:
     try:
         if nome_bruto in doc.blocks:
             blk = doc.blocks.get(nome_bruto)
+            desc = str(getattr(getattr(blk, "block", None), "dxf", None) and getattr(blk.block.dxf, "description", "") or "").strip()
+            if desc:
+                textos.append(desc)
             for sub in blk:
                 dt = sub.dxftype()
                 if dt in ("TEXT", "MTEXT"):
@@ -414,7 +493,7 @@ def _extrair_nome_real_bloco_dxf(doc, ent) -> str:
         pass
 
     if textos:
-        return " ".join(dict.fromkeys(textos))[:40]
+        return " ".join(dict.fromkeys(textos))[:45]
     return f"{nome_bruto} [{layer_n}]"
 
 
@@ -432,30 +511,31 @@ def _match_kw_lista(texto_norm: str, csv_kws: str) -> bool:
     return False
 
 
-def _classificar_entidade_hidro_dxf(nome_bloco: str, layer_nome: str, filtros_dxf: dict | None = None) -> tuple[str, str]:
+def _classificar_entidade_hidro_dxf(nome_bloco: str, layer_nome: str, filtros_dxf: dict | None = None, texto_prox: str = "") -> tuple[str, str]:
     f = filtros_dxf or {}
     bn = _norm(nome_bloco)
     ln = _norm(layer_nome)
-    tu = f"{bn} {ln}".strip()
+    tn = _norm(texto_prox)
+    tu = f"{bn} {ln} {tn}".strip()
     palavras = set(tu.split())
 
-    if _match_kw_lista(tu, f.get("reservatorio", "RESERV, CAIXA DAGUA, CAIXA D AGUA, CX AGUA, CX DAGUA, RESERVATORIO")):
+    if _match_kw_lista(tu, f.get("reservatorio", "RESERV, CAIXA DAGUA, CAIXA D AGUA, CAIXA DE AGUA, CX AGUA, CX DAGUA, CX D AGUA, RESERVATORIO, CISTERNA")):
         return ("NO", "RESERVATORIO")
-    if _match_kw_lista(tu, f.get("caixa_pluvial", "PLUVIAL, CX AP, CXAP, AREIA, CAIXA PLUVIAL")):
+    if _match_kw_lista(tu, f.get("caixa_gordura", "GORDURA, CXG, CG, CGS, CGD, CAIXA GORDURA, CAIXA DE GORDURA")):
+        return ("NO", "CAIXA_GORDURA")
+    if _match_kw_lista(tu, f.get("caixa_inspecao", "INSPECAO, CXI, CI, CAIXA INSPECAO, CAIXA DE INSPECAO")) and "PLUV" not in tu:
+        return ("NO", "CAIXA_INSPECAO")
+    if _match_kw_lista(tu, f.get("caixa_pluvial", "PLUVIAL, CX AP, CXAP, AREIA, CAIXA PLUVIAL, AGUAS PLUVIAIS")):
         if any(k in tu for k in ("CAIXA", "CX", "AREIA", "INSPEC")):
             return ("NO", "CAIXA_PLUVIAL")
         return ("PONTO", "Condutor Vertical Águas Pluviais (AP)")
-    if _match_kw_lista(tu, f.get("caixa_gordura", "GORDURA, CXG, CG, CGS, CGD, CAIXA GORDURA")):
-        return ("NO", "CAIXA_GORDURA")
-    if _match_kw_lista(tu, f.get("caixa_inspecao", "INSPECAO, CXI, CI, CAIXA INSPECAO")):
-        return ("NO", "CAIXA_INSPECAO")
     if any(k in tu for k in ("BOILER", "AQUECEDOR", "SOLAR")):
         return ("NO", "AQUECEDOR")
     if any(k in tu for k in ("FOSSA", "REDE PUBLICA", "COLETOR PUBLICO")):
         return ("NO", "REDE_PUBLICA")
 
     eh_aq = any(k in tu for k in ("QUENTE", "PPR", "CPVC")) or "AQ" in palavras
-    eh_esg = any(k in tu for k in ("ESGOTO", "SANIT")) or "ESG" in palavras
+    eh_esg = any(k in tu for k in ("ESGOTO", "SANIT", "DESCARGA")) or "ESG" in palavras
 
     if any(k in tu for k in ("SUBIDA", "RECALQUE", "COLUNA SUBIDA")):
         return ("NO", "SUBIDA_AQ" if eh_aq else "SUBIDA_AF")
@@ -463,14 +543,16 @@ def _classificar_entidade_hidro_dxf(nome_bloco: str, layer_nome: str, filtros_dx
         if eh_esg or "TQ" in palavras:
             return ("NO", "TUBO_QUEDA_ESG")
         return ("NO", "COLUNA_AQ" if eh_aq else "COLUNA_AF")
-    if any(k in palavras for k in ("TE", "TEE", "JUNCAO")) or any(k in tu for k in ("DERIVAC", "CONEXAO TE", "REGISTRO GAVETA")):
+    if any(k in palavras for k in ("TE", "TEE", "JUNCAO")) or any(k in tu for k in ("DERIVAC", "CONEXAO TE", "REGISTRO GAVETA", "JOELHO", "CURVA")):
         if eh_esg or "JUNCAO" in palavras:
             return ("NO", "CONEXAO_ESG")
         return ("NO", "CONEXAO_AQ" if eh_aq else "CONEXAO_AF")
 
-    if _match_kw_lista(tu, f.get("ralo_sifonado", "RALO SIF, CX SIF, SIFONAD, RS, CS")):
+    if _match_kw_lista(tu, f.get("ralo_sifonado", "RALO SIF, CX SIF, CAIXA SIF, SIFONAD, RS, CS")):
         return ("PONTO", "Ralo Sifonado (Caixa Sifonada 150mm)")
-    if _match_kw_lista(tu, f.get("ralo_seco", "RALO SECO, RALO LINEAR, RALO BOX, RALO")):
+    if _match_kw_lista(tu, f.get("ralo_seco", "RALO SECO, RALO LINEAR, RALO BOX, GRELHA, RALO")):
+        return ("PONTO", "Ralo Seco / Ralo Linear (Box)")
+    if "DRENO" in tu and not any(k in tu for k in ("CHUV", "PIA", "VASO", "BACIA", "TANQUE")):
         return ("PONTO", "Ralo Seco / Ralo Linear (Box)")
     if "RAMAL" in tu and "DESCARGA" in tu:
         if any(k in tu for k in ("BACIA", "VASO", "100")):
@@ -507,7 +589,33 @@ def _classificar_entidade_hidro_dxf(nome_bloco: str, layer_nome: str, filtros_dx
         return ("PONTO", "Torneira de Jardim")
     if any(k in tu for k in ("PIA", "COZINH", "GOURMET", "CUBA COZ")):
         return ("PONTO", "Torneira de Cozinha")
+    if eh_aq:
+        return ("PONTO", "Chuveiro (Misturador AF + AQ)")
     return ("PONTO", "Torneira de Banheiro (Lavatório)")
+
+
+def _coletar_inserts_recursivo(doc, ent, escala: float, prof: int = 0) -> list[tuple[str, str, float, float, float]]:
+    out = []
+    if ent.dxftype() != "INSERT":
+        return out
+    try:
+        ins = ent.dxf.insert
+        px, py = float(ins.x) * escala, float(ins.y) * escala
+        rot = float(getattr(ent.dxf, "rotation", 0.0) or 0.0)
+        ly = str(getattr(ent.dxf, "layer", "") or "")
+        bname = _extrair_nome_real_bloco_dxf(doc, ent)
+        out.append((bname, ly, px, py, rot))
+    except Exception:
+        return out
+
+    if prof < 2:
+        try:
+            for ve in ent.virtual_entities():
+                if ve.dxftype() == "INSERT":
+                    out.extend(_coletar_inserts_recursivo(doc, ve, escala, prof=prof + 1))
+        except Exception:
+            pass
+    return out
 
 
 def extrair_hidraulica_completa_dxf(
@@ -547,7 +655,7 @@ def extrair_hidraulica_completa_dxf(
     cont_no: dict[str, int] = {}
     idx_pt = 1
 
-    textos_hidro: list[tuple[float, float, str]] = []
+    textos_hidro: list[tuple[float, float, str, str]] = []
     for ent in doc.modelspace():
         et = ent.dxftype()
         if et in ("TEXT", "MTEXT"):
@@ -555,11 +663,28 @@ def extrair_hidraulica_completa_dxf(
                 raw_t = ent.dxf.text if et == "TEXT" else ent.plain_text()
                 ins = ent.dxf.insert
                 tx, ty = float(ins.x) * escala, float(ins.y) * escala
+                ly_t = str(getattr(ent.dxf, "layer", "") or "")
                 tu = _norm(raw_t)
-                if any(k in tu for k in ("RESERV", "CAIXA", "GORDURA", "INSPEC", "PLUVIAL", "RALO", "SIFON", "SUBIDA", "QUEDA", "BOILER", "AQUEC")):
-                    textos_hidro.append((tx, ty, raw_t.strip()))
+                if tu and len(tu) <= 60 and any(
+                    k in tu for k in (
+                        "RESERV", "CAIXA", "DAGUA", "AGUA", "GORDUR", "INSPEC", "PLUV", "AREIA",
+                        "RALO", "SIFON", "SUBID", "QUEDA", "BOILER", "AQUEC", "RAMAL", "DREN",
+                        "CXG", "CXI", "CXAP", "BACIA", "VASO", "CHUV", "PIA", "TANQUE", "CISTERNA",
+                    )
+                ):
+                    textos_hidro.append((tx, ty, raw_t.strip(), ly_t))
             except Exception:
                 pass
+
+    def _texto_proximo(px: float, py: float, raio: float = 1.40) -> str:
+        melhor_d = raio
+        melhor_t = ""
+        for tx, ty, tr, _ in textos_hidro:
+            d = math.hypot(px - tx, py - ty)
+            if d < melhor_d:
+                melhor_d = d
+                melhor_t = tr
+        return melhor_t
 
     def _amb_no_ponto(px: float, py: float) -> str:
         pt_sh = Point(px, py)
@@ -568,6 +693,33 @@ def extrair_hidraulica_completa_dxf(
                 return an
         return ""
 
+    def _registrar(cat: str, sub: str, px: float, py: float, rot: float, origem_lbl: str):
+        nonlocal idx_pt
+        amb_n = _amb_no_ponto(px, py)
+        if cat == "NO":
+            if any(n["tipo"] == sub and math.hypot(n["cx"] - px, n["cy"] - py) < 0.35 for n in nos_out):
+                return
+            cont_no[sub] = cont_no.get(sub, 0) + 1
+            nos_out.append(
+                criar_no_hidro(
+                    tipo=sub, idx=cont_no[sub], cx=px, cy=py, ambiente=amb_n,
+                    nome=f"{CATALOGO_NOS_HIDRO[sub]['nome_padrao']} ({origem_lbl[:18]})" if origem_lbl else "",
+                    rotacao_graus=rot, z_laje_sup=z_topo, z_piso_base=z_piso,
+                )
+            )
+        else:
+            if any(p["peca"] == sub and math.hypot(p["cx"] - px, p["cy"] - py) < 0.22 for p in pts_out):
+                return
+            pts_out.append(
+                criar_ponto_hidro(
+                    peca=sub, idx=idx_pt, cx=px, cy=py, ambiente=amb_n,
+                    rotacao_graus=rot, usar_aq_override=None if usa_aq else False,
+                )
+            )
+            idx_pt += 1
+
+    chaves_auto = ("reservatorio", "caixa_pluvial", "caixa_inspecao", "caixa_gordura", "ralo_sifonado", "ralo_seco", "subida_queda")
+
     for ent in doc.modelspace():
         et = ent.dxftype()
         ly_raw = str(getattr(ent.dxf, "layer", "") or "")
@@ -575,75 +727,116 @@ def extrair_hidraulica_completa_dxf(
         esta_na_layer = (ly_n in alvo_norm) if alvo_norm else False
 
         if et == "INSERT":
-            bname = _extrair_nome_real_bloco_dxf(doc, ent)
-            bn_u = _norm(bname)
-            eh_match_auto = any(
-                _match_kw_lista(bn_u, filtros.get(k, ""))
-                for k in ("reservatorio", "caixa_pluvial", "caixa_inspecao", "caixa_gordura", "ralo_sifonado", "ralo_seco")
-            )
-            if not esta_na_layer and not eh_match_auto:
-                continue
+            for bname, ly_i, px, py, rot in _coletar_inserts_recursivo(doc, ent, escala, prof=0):
+                ly_in = _norm(ly_i)
+                na_ly_i = (ly_in in alvo_norm) if alvo_norm else False
+                bn_u = _norm(bname)
+                comb_u = f"{bn_u} {ly_in}".strip()
+                eh_match_auto = any(_match_kw_lista(comb_u, filtros.get(k, "")) for k in chaves_auto)
+                if not na_ly_i and not eh_match_auto:
+                    continue
+                tp = _texto_proximo(px, py, raio=1.25) if bname.startswith("*U") else ""
+                cat, sub = _classificar_entidade_hidro_dxf(bname, ly_i, filtros, texto_prox=tp)
+                _registrar(cat, sub, px, py, rot, bname)
+
+        elif et == "CIRCLE":
             try:
-                ins = ent.dxf.insert
-                px, py = float(ins.x) * escala, float(ins.y) * escala
-                rot = float(getattr(ent.dxf, "rotation", 0.0) or 0.0)
+                cen = ent.dxf.center
+                r = float(ent.dxf.radius) * escala
+                if not (0.015 <= r <= 2.20):
+                    continue
+                px, py = float(cen.x) * escala, float(cen.y) * escala
             except Exception:
                 continue
-            cat, sub = _classificar_entidade_hidro_dxf(bname, ly_raw, filtros)
-            amb_n = _amb_no_ponto(px, py)
-            if cat == "NO":
-                if any(n["tipo"] == sub and math.hypot(n["cx"] - px, n["cy"] - py) < 0.35 for n in nos_out):
-                    continue
-                cont_no[sub] = cont_no.get(sub, 0) + 1
-                nos_out.append(
-                    criar_no_hidro(
-                        tipo=sub, idx=cont_no[sub], cx=px, cy=py, ambiente=amb_n,
-                        nome=f"{CATALOGO_NOS_HIDRO[sub]['nome_padrao']} ({bname[:16]})" if bname else "",
-                        rotacao_graus=rot, z_laje_sup=z_topo, z_piso_base=z_piso,
-                    )
-                )
-            else:
-                pts_out.append(
-                    criar_ponto_hidro(
-                        peca=sub, idx=idx_pt, cx=px, cy=py, ambiente=amb_n,
-                        rotacao_graus=rot, usar_aq_override=None if usa_aq else False,
-                    )
-                )
-                idx_pt += 1
+            tp = _texto_proximo(px, py, raio=1.40)
+            comb_c = _norm(f"{ly_raw} {tp}")
+            eh_match_auto = any(_match_kw_lista(comb_c, filtros.get(k, "")) for k in ("reservatorio", "caixa_pluvial", "caixa_inspecao", "caixa_gordura", "ralo_sifonado", "ralo_seco"))
+            if not esta_na_layer and not eh_match_auto:
+                continue
+            cat, sub = _classificar_entidade_hidro_dxf(tp or ly_raw, ly_raw, filtros, texto_prox=tp)
+            _registrar(cat, sub, px, py, 0.0, tp or ly_raw)
 
-        elif et == "LWPOLYLINE" and esta_na_layer:
+        elif et in ("LWPOLYLINE", "POLYLINE"):
             try:
-                pts_lw = [(float(p[0]) * escala, float(p[1]) * escala) for p in ent.get_points("xy")]
-                if len(pts_lw) < 3:
+                if et == "LWPOLYLINE":
+                    pts_lw = [(float(p[0]) * escala, float(p[1]) * escala) for p in ent.get_points("xy")]
+                    fechada = bool(getattr(ent, "closed", False)) or (len(pts_lw) >= 4 and math.hypot(pts_lw[0][0] - pts_lw[-1][0], pts_lw[0][1] - pts_lw[-1][1]) < 0.08)
+                else:
+                    pts_lw = [(float(v.dxf.location.x) * escala, float(v.dxf.location.y) * escala) for v in ent.vertices]
+                    fechada = bool(getattr(ent, "is_closed", False)) or (len(pts_lw) >= 4 and math.hypot(pts_lw[0][0] - pts_lw[-1][0], pts_lw[0][1] - pts_lw[-1][1]) < 0.08)
+                if len(pts_lw) < 3 or not fechada:
                     continue
                 xs, ys = [p[0] for p in pts_lw], [p[1] for p in pts_lw]
                 w, h = max(xs) - min(xs), max(ys) - min(ys)
-                if not (0.15 <= max(w, h) <= 3.50):
+                if not (0.08 <= max(w, h) <= 3.80):
                     continue
                 px, py = 0.5 * (min(xs) + max(xs)), 0.5 * (min(ys) + max(ys))
             except Exception:
                 continue
-            hint_txt = ly_raw
-            melhor_d = 1.25
-            for tx, ty, tr in textos_hidro:
-                d = math.hypot(px - tx, py - ty)
-                if d < melhor_d:
-                    melhor_d = d
-                    hint_txt = tr
-            cat, sub = _classificar_entidade_hidro_dxf(hint_txt, ly_raw, filtros)
+            tp = _texto_proximo(px, py, raio=1.40)
+            comb_p = _norm(f"{ly_raw} {tp}")
+            eh_match_auto = any(_match_kw_lista(comb_p, filtros.get(k, "")) for k in ("reservatorio", "caixa_pluvial", "caixa_inspecao", "caixa_gordura", "ralo_sifonado", "ralo_seco"))
+            if not esta_na_layer and not eh_match_auto:
+                continue
+            cat, sub = _classificar_entidade_hidro_dxf(tp or ly_raw, ly_raw, filtros, texto_prox=tp)
+            _registrar(cat, sub, px, py, 0.0, tp or ly_raw)
+
+    for tx, ty, tr, ly_t in textos_hidro:
+        tn = _norm(tr)
+        if any(
+            _match_kw_lista(tn, filtros.get(k, ""))
+            for k in ("reservatorio", "caixa_pluvial", "caixa_inspecao", "caixa_gordura", "ralo_sifonado", "ralo_seco")
+        ):
+            cat, sub = _classificar_entidade_hidro_dxf(tr, ly_t, filtros)
             if cat == "NO":
-                if any(n["tipo"] == sub and math.hypot(n["cx"] - px, n["cy"] - py) < 0.45 for n in nos_out):
-                    continue
-                cont_no[sub] = cont_no.get(sub, 0) + 1
-                nos_out.append(
-                    criar_no_hidro(
-                        tipo=sub, idx=cont_no[sub], cx=px, cy=py, ambiente=_amb_no_ponto(px, py),
-                        nome=f"{CATALOGO_NOS_HIDRO[sub]['nome_padrao']} ({hint_txt[:16]})",
-                        z_laje_sup=z_topo, z_piso_base=z_piso,
-                    )
-                )
+                if not any(n["tipo"] == sub and math.hypot(n["cx"] - tx, n["cy"] - ty) < 1.20 for n in nos_out):
+                    _registrar(cat, sub, tx, ty, 0.0, tr)
+            elif sub in ("Ralo Sifonado (Caixa Sifonada 150mm)", "Ralo Seco / Ralo Linear (Box)"):
+                if not any(p["peca"] == sub and math.hypot(p["cx"] - tx, p["cy"] - ty) < 0.85 for p in pts_out):
+                    _registrar(cat, sub, tx, ty, 0.0, tr)
 
     return nos_out, pts_out
+
+
+def inspecionar_blocos_hidraulicos_dxf(
+    dxf_bytes: bytes,
+    layers_hidro: list[str],
+    cfg_global: dict | None = None,
+    escala: float = 1.0,
+) -> list[dict]:
+    if not dxf_bytes or _mel_dxf is None:
+        return []
+    ch = obter_cfg_hidraulica(cfg_global or {})
+    filtros = ch.get("filtros_dxf", {})
+    alvo_norm = {_norm(ly) for ly in (layers_hidro or []) if ly}
+    doc = _mel_dxf._ler_dxf_resiliente(dxf_bytes)
+    if doc is None:
+        return []
+
+    cont: dict[tuple[str, str, str], int] = {}
+    for ent in doc.modelspace():
+        et = ent.dxftype()
+        ly_raw = str(getattr(ent.dxf, "layer", "") or "")
+        ly_n = _norm(ly_raw)
+        if et == "INSERT":
+            bname = _extrair_nome_real_bloco_dxf(doc, ent)
+            comb = _norm(f"{bname} {ly_raw}")
+            eh_rel = (ly_n in alvo_norm) or any(
+                _match_kw_lista(comb, filtros.get(k, ""))
+                for k in ("reservatorio", "caixa_pluvial", "caixa_inspecao", "caixa_gordura", "ralo_sifonado", "ralo_seco")
+            )
+            if eh_rel:
+                k = (ly_raw, "INSERT", bname)
+                cont[k] = cont.get(k, 0) + 1
+        elif ly_n in alvo_norm and et in ("CIRCLE", "LWPOLYLINE", "POLYLINE", "LINE", "TEXT", "MTEXT"):
+            k = (ly_raw, et, f"({et})")
+            cont[k] = cont.get(k, 0) + 1
+
+    rows = []
+    for (ly_r, tipo_e, nome_e), qtd in sorted(cont.items(), key=lambda x: (-x[1], x[0][0])):
+        cat, sub = _classificar_entidade_hidro_dxf(nome_e, ly_r, filtros)
+        rows.append({"Layer DXF": ly_r, "Entidade": tipo_e, "Bloco / Nome Resolvido": nome_e, "Qtd": qtd, "Classificação Auto": f"{cat}: {sub}"})
+    return rows
 
 
 def extrair_pontos_hidro_dxf(
@@ -894,8 +1087,9 @@ def _contar_joelhos_polilinha_3d(pts: list[tuple[float, float, float]]) -> int:
 
 def analisar_sistema_hidrossanitario(dados: dict, cfg_global: dict) -> dict:
     ch = obter_cfg_hidraulica(cfg_global)
+    usa_aq_cfg = bool(ch.get("usar_aquecimento", True))
     nos, pts = garantir_estrutura_hidraulica(dados, cfg_global)
-    nos_ativos = [n for n in nos if n.get("ativo", True)]
+    nos_ativos = [n for n in nos if _no_ativo_no_sistema(n, usa_aq_cfg)]
     pts_ativos = [p for p in pts if p.get("ativo", True)]
     mapa_nos = {n["id"]: n for n in nos_ativos}
 
@@ -930,7 +1124,7 @@ def analisar_sistema_hidrossanitario(dados: dict, cfg_global: dict) -> dict:
     consumo_diario_l = float(ch["num_moradores"]) * float(ch["consumo_per_capita_l_dia"])
     vol_min_res = consumo_diario_l * float(ch["dias_reserva"])
     vol_com_res, preco_res = _recomendar_reservatorio_l(vol_min_res)
-    res_no = next((n for n in nos_ativos if n["tipo"] == "RESERVATORIO"), nos_ativos[0])
+    res_no = next((n for n in nos_ativos if n["tipo"] == "RESERVATORIO"), nos_ativos[0] if nos_ativos else criar_no_hidro("RESERVATORIO", idx=1, z_laje_sup=z_topo_laje, z_piso_base=z_piso))
     z_res_fundo = float(res_no["z_inst"])
     z_res_na = z_res_fundo + 0.35
 
@@ -1626,8 +1820,10 @@ def analisar_sistema_hidrossanitario(dados: dict, cfg_global: dict) -> dict:
 
 
 def gerar_malhas_3d_hidraulica(dados: dict, cfg_global: dict) -> dict:
+    ch = obter_cfg_hidraulica(cfg_global)
+    usa_aq_cfg = bool(ch.get("usar_aquecimento", True))
     analise = analisar_sistema_hidrossanitario(dados, cfg_global)
-    nos = [n for n in dados.get("hidro_nos", []) if n.get("ativo", True)]
+    nos = [n for n in dados.get("hidro_nos", []) if _no_ativo_no_sistema(n, usa_aq_cfg)]
     pts = [p for p in dados.get("hidro_pontos", []) if p.get("ativo", True)]
     z_piso_base = float(cfg_global.get("nivel_piso_base", 0.0))
     amb_por_nome = {a["nome"]: a for a in dados.get("ambientes", [])}
@@ -1783,7 +1979,8 @@ def criar_figura_planta_hidraulica_2d(
         if rx:
             fig.add_trace(go.Scatter(x=rx, y=ry, mode="lines", line=dict(color=cor, width=2.8, dash=dash), name=nome_l))
 
-    nos_at = [n for n in dados.get("hidro_nos", []) if n.get("ativo", True)]
+    usa_aq_2d = bool(analise.get("resumo", {}).get("usar_aquecimento", True))
+    nos_at = [n for n in dados.get("hidro_nos", []) if _no_ativo_no_sistema(n, usa_aq_2d)]
     if nos_at:
         fig.add_trace(
             go.Scatter(
@@ -1893,8 +2090,9 @@ def exportar_hidraulica_dxf(dados: dict, analise: dict) -> bytes:
             for i in range(len(pts) - 1):
                 msp.add_line((pts[i][0], pts[i][1]), (pts[i + 1][0], pts[i + 1][1]), dxfattribs={"layer": ly_r})
 
+    usa_aq_exp = bool(analise.get("resumo", {}).get("usar_aquecimento", True))
     for n in dados.get("hidro_nos", []):
-        if not n.get("ativo", True):
+        if not _no_ativo_no_sistema(n, usa_aq_exp):
             continue
         cx, cy = float(n["cx"]), float(n["cy"])
         msp.add_lwpolyline([(cx - 0.18, cy - 0.18), (cx + 0.18, cy - 0.18), (cx + 0.18, cy + 0.18), (cx - 0.18, cy + 0.18)], close=True, dxfattribs={"layer": "HIDRO_NOS_PECAS"})

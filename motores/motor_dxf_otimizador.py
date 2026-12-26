@@ -48,7 +48,10 @@ KEYWORDS_PROTEGER_BLOCO = (
     "PARED", "ALVEN", "WALL", "TELH", "COBERT", "ROOF", "LAJE", "SLAB",
     "PILAR", "COLUN", "VIGA", "BEAM", "ESTRUT",
     "ELETR", "TOMAD", "INTERR", "QUADRO", "QDG", "QDS", "DISJ", "LUZ", "ILUM", "SPOT", "PLAFON", "LED",
-    "HIDR", "AGUA", "ESG", "SANIT", "BACIA", "WC", "PIA", "CUBA", "LAVAT", "CHUV", "DUCHA", "RALO", "TANQUE",
+    "HIDR", "AGUA", "ESG", "SANIT", "BACIA", "VASO", "WC", "PIA", "CUBA", "LAVAT", "CHUV", "DUCHA",
+    "RALO", "TANQUE", "SIFON", "GORDUR", "INSPEC", "RESERV", "CAIXA", "PLUV", "DREN", "RAMAL",
+    "TORNEIR", "BANHEIR", "FILTRO", "GELADEIR", "BOILER", "AQUEC", "TUBUL", "SUBID", "QUEDA",
+    "JOELH", "CURVA", "REGIST", "JUNCAO", "VALVUL", "BOMBA", "MAQ", "LOUCA",
     "PLANTA_BAIXA", "PLANTA BAIXA", "PAVIM", "TERREO", "SUPERIOR", "PROJETO", "CASA", "XREF",
 )
 
@@ -144,14 +147,23 @@ def _gerar_sugestoes_layers(layers_ord: list[str]) -> dict[str, list[str]]:
     return sug
 
 
-def _quebrar_pares_dxf(conteudo: bytes) -> list[tuple[str, str]]:
-    """
-    Decodifica usando latin-1 (preservação byte-a-byte 1:1 sem corromper UTF-8 nem CP1252)
-    e retorna lista de pares `(code_stripped, value_stripped_right)`.
-    """
-    linhas = conteudo.decode("latin-1").splitlines()
+def _decodificar_texto_dxf(conteudo: bytes) -> tuple[str, str]:
+    """Decodifica DXF preservando acentos PT-BR (UTF-8 primeiro para AutoCAD 2007+, senão CP1252/Latin-1)."""
+    try:
+        return conteudo.decode("utf-8-sig"), "utf-8"
+    except UnicodeDecodeError:
+        try:
+            return conteudo.decode("cp1252"), "cp1252"
+        except Exception:
+            return conteudo.decode("latin-1"), "latin-1"
+
+
+def _quebrar_pares_dxf(conteudo: bytes) -> tuple[list[tuple[str, str]], str]:
+    """Decodifica preservando acentos reais (sem mojibake em layers como 'tubulação água fria')."""
+    txt, enc = _decodificar_texto_dxf(conteudo)
+    linhas = txt.splitlines()
     n = len(linhas) - (len(linhas) % 2)
-    return [(linhas[i].strip(), linhas[i + 1].rstrip("\r\n")) for i in range(0, n, 2)]
+    return [(linhas[i].strip(), linhas[i + 1].rstrip("\r\n")) for i in range(0, n, 2)], enc
 
 
 def _agrupar_entidades_de_slice(pares: list[tuple[str, str]]) -> list[tuple[str, list[tuple[str, str]]]]:
@@ -312,7 +324,7 @@ def _parsear_secao_blocks(pares_blocks: list[tuple[str, str]]) -> list[dict]:
     return blocos
 
 
-def _serializar_secoes_dxf(secoes_out: list[tuple[str, list[tuple[str, str]]]]) -> bytes:
+def _serializar_secoes_dxf(secoes_out: list[tuple[str, list[tuple[str, str]]]], enc: str = "utf-8") -> bytes:
     linhas: list[str] = []
     append = linhas.append
     for nome_sec, pares_sec in secoes_out:
@@ -327,7 +339,11 @@ def _serializar_secoes_dxf(secoes_out: list[tuple[str, list[tuple[str, str]]]]) 
         append("ENDSEC")
     append("0")
     append("EOF")
-    return ("\n".join(linhas) + "\n").encode("latin-1")
+    txt_out = "\n".join(linhas) + "\n"
+    try:
+        return txt_out.encode(enc)
+    except Exception:
+        return txt_out.encode("utf-8", errors="replace")
 
 
 # ==============================================================================
@@ -371,7 +387,7 @@ def otimizar_e_inspecionar_dxf(
             },
         }
 
-    pares = _quebrar_pares_dxf(conteudo)
+    pares, enc_dxf = _quebrar_pares_dxf(conteudo)
     secoes = _parsear_secoes_dxf(pares)
 
     layers_set: set[str] = set()
@@ -468,7 +484,7 @@ def otimizar_e_inspecionar_dxf(
         else:
             secoes_out.append((nome_sec, pares_sec))
 
-    dxf_out = _serializar_secoes_dxf(secoes_out)
+    dxf_out = _serializar_secoes_dxf(secoes_out, enc=enc_dxf)
     tam_depois = len(dxf_out)
     reducao_pct = max(0.0, (1.0 - (tam_depois / max(1, tam_orig))) * 100.0)
 
@@ -527,7 +543,7 @@ def filtrar_dxf_para_layers_mapeadas(
     if incluir_layer_zero:
         layers_alvo_norm.add("0")
 
-    pares = _quebrar_pares_dxf(conteudo)
+    pares, enc_dxf = _quebrar_pares_dxf(conteudo)
     secoes = _parsear_secoes_dxf(pares)
 
     # 1. Filtra ENTITIES primeiro para descobrir exatamente quais BLOCKS são referenciados!
@@ -591,7 +607,7 @@ def filtrar_dxf_para_layers_mapeadas(
         else:
             secoes_out.append((nome_sec, pares_sec))
 
-    dxf_out = _serializar_secoes_dxf(secoes_out)
+    dxf_out = _serializar_secoes_dxf(secoes_out, enc=enc_dxf)
     tam_depois = len(dxf_out)
     reducao = max(0.0, (1.0 - (tam_depois / max(1, tam_orig))) * 100.0)
     return dxf_out, {
