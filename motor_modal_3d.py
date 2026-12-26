@@ -2511,7 +2511,7 @@ _TEMPLATE_HTML_MODAL_3D = """
                 });
             }
 
-            setStatus('🟢 Edição 3D e trava de câmera ativas — clique em qualquer Quadro, Porta, Janela, Caixa Elétrica, Móvel, Marmoraria, Iluminação, Ar-Condicionado ou Ambiente.', '#4ade80');
+            setStatus('🟢 Edição 3D ativa — clique em qualquer Quadro, Nó/Ponto Hidráulico (HDN/HDP), Porta, Janela, Elétrica, Móvel, Marmoraria, Iluminação, AC ou Ambiente.', '#4ade80');
 
             if (plot3d.__gvClickBoundV9) return;
             plot3d.__gvClickBoundV9 = true;

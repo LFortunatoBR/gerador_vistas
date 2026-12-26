@@ -1492,7 +1492,7 @@ with st.sidebar:
                     qds_ext = mel.extrair_quadros_dxf(dxf_proc, l_quadros_ele, escala=escala, ambientes=dados_sync.get("ambientes", []))
                     if qds_ext:
                         dados_sync["quadros_eletricos"] = qds_ext
-                    nos_h_ext, pts_h_ext = mhidro.extrair_hidraulica_completa_dxf(dxf_proc, l_hidraulica, cfg_global=st.session_state.cfg_global, escala=escala, ambientes=dados_sync.get("ambientes", []))
+                    nos_h_ext, pts_h_ext = mhidro.extrair_hidraulica_completa_dxf(st.session_state.dxf_bytes, l_hidraulica, cfg_global=st.session_state.cfg_global, escala=escala, ambientes=dados_sync.get("ambientes", []))
                 if nos_h_ext or pts_h_ext:
                     mhidro.mesclar_hidraulica_extraida_no_projeto(dados_sync, st.session_state.cfg_global, nos_h_ext, pts_h_ext)
                 ui_pav.aplicar_dxf_no_pavimento_ativo(st.session_state.dados_planta, dados_sync, st.session_state.cfg_global, preservar_moveis=True)
@@ -1534,7 +1534,7 @@ with st.sidebar:
                     qds_ext = mel.extrair_quadros_dxf(dxf_proc, l_quadros_ele, escala=escala, ambientes=dados_zero.get("ambientes", []))
                     if qds_ext:
                         dados_zero["quadros_eletricos"] = qds_ext
-                    nos_h_ext, pts_h_ext = mhidro.extrair_hidraulica_completa_dxf(dxf_proc, l_hidraulica, cfg_global=st.session_state.cfg_global, escala=escala, ambientes=dados_zero.get("ambientes", []))
+                    nos_h_ext, pts_h_ext = mhidro.extrair_hidraulica_completa_dxf(st.session_state.dxf_bytes, l_hidraulica, cfg_global=st.session_state.cfg_global, escala=escala, ambientes=dados_zero.get("ambientes", []))
                 if nos_h_ext or pts_h_ext:
                     mhidro.mesclar_hidraulica_extraida_no_projeto(dados_zero, st.session_state.cfg_global, nos_h_ext, pts_h_ext)
                 ui_pav.aplicar_dxf_no_pavimento_ativo(st.session_state.dados_planta, dados_zero, st.session_state.cfg_global, preservar_moveis=False)
@@ -1572,7 +1572,7 @@ with st.sidebar:
                     qds_ext = mel.extrair_quadros_dxf(dxf_proc, l_quadros_ele, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []))
                     if qds_ext:
                         st.session_state.dados_planta["quadros_eletricos"] = qds_ext
-                    nos_h_ext, pts_h_ext = mhidro.extrair_hidraulica_completa_dxf(dxf_proc, l_hidraulica, cfg_global=st.session_state.cfg_global, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []))
+                    nos_h_ext, pts_h_ext = mhidro.extrair_hidraulica_completa_dxf(st.session_state.dxf_bytes, l_hidraulica, cfg_global=st.session_state.cfg_global, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []))
                 if nos_h_ext or pts_h_ext:
                     mhidro.mesclar_hidraulica_extraida_no_projeto(st.session_state.dados_planta, st.session_state.cfg_global, nos_h_ext, pts_h_ext)
                 st.session_state.operacoes_ambientes = []
@@ -2596,7 +2596,7 @@ dados_ativos = {
     "iluminacao": [il for il in dados.get("iluminacao", []) if il.get("ativo", True)],
     "hvac": [eq for eq in dados.get("hvac", []) if eq.get("ativo", True)],
     "marmoraria": [mr for mr in dados.get("marmoraria", []) if mr.get("ativo", True)],
-    "hidro_nos": [hn for hn in dados.get("hidro_nos", []) if hn.get("ativo", True)],
+    "hidro_nos": dados.get("hidro_nos", []),
     "hidro_pontos": [hp for hp in dados.get("hidro_pontos", []) if hp.get("ativo", True)],
     "telhados": [t for t in dados.get("telhados", []) if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"],
 }
