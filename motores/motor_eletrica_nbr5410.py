@@ -99,7 +99,25 @@ def _obter_cfg_eletrica(cfg_global: dict) -> dict:
     ce.setdefault("incluir_dps", True)
     ce.setdefault("incluir_idr", True)
     ce.setdefault("altura_eletroduto_teto_m", 2.85)
+    ce.setdefault("profundidade_eletroduto_chao_m", 0.40)
     return ce
+
+
+OPCOES_ROTA_ALIMENTADOR = [
+    "Teto / Acima do Gesso",
+    "Embaixo do Chão (Piso / Subterrâneo)",
+]
+
+
+def _normalizar_rota_alimentador(valor: str | None) -> str:
+    s = _norm(str(valor or ""))
+    if any(k in s for k in ("CHAO", "PISO", "SUBTERR", "ENTERR", "SOLO")):
+        return OPCOES_ROTA_ALIMENTADOR[1]
+    return OPCOES_ROTA_ALIMENTADOR[0]
+
+
+def _eh_rota_chao(valor: str | None) -> bool:
+    return _normalizar_rota_alimentador(valor) == OPCOES_ROTA_ALIMENTADOR[1]
 
 
 # ==============================================================================
@@ -129,6 +147,7 @@ def criar_quadro_padrao(
     nome: str = "",
     ambiente: str = "",
     rotacao_graus: float = 0.0,
+    rota_alimentacao: str = "Teto / Acima do Gesso",
 ) -> dict:
     tipo_u = str(tipo or "QDS").upper()
     if tipo_u == "ENTRADA":
@@ -156,6 +175,7 @@ def criar_quadro_padrao(
         "cy": round(float(cy), 4),
         "z_inst": round(float(z_inst), 3),
         "rotacao_graus": round(float(rotacao_graus) % 360.0, 1),
+        "rota_alimentacao": "" if tipo_u == "ENTRADA" else _normalizar_rota_alimentador(rota_alimentacao),
         "distancia_pai_manual_m": 0.0,
         "tem_dps": True,
         "tem_idr": True,
@@ -186,6 +206,7 @@ def normalizar_quadro_dict(q: dict, idx: int = 1) -> dict:
     q["cy"] = round(float(q.get("cy", 2.0)), 4)
     q["z_inst"] = round(max(0.20, min(3.50, float(q.get("z_inst", 1.50)))), 3)
     q["rotacao_graus"] = round(float(q.get("rotacao_graus", 0.0)) % 360.0, 1)
+    q["rota_alimentacao"] = "" if tipo_u == "ENTRADA" else _normalizar_rota_alimentador(q.get("rota_alimentacao"))
     q["distancia_pai_manual_m"] = round(max(0.0, min(300.0, float(q.get("distancia_pai_manual_m", 0.0)))), 2)
     q["tem_dps"] = bool(q.get("tem_dps", True))
     q["tem_idr"] = bool(q.get("tem_idr", True))
@@ -881,6 +902,8 @@ def analisar_sistema_eletrico_nbr5410(dados: dict, cfg_global: dict) -> dict:
     fator_dem = float(ce.get("fator_demanda_geral", 0.70))
     z_piso = float(cfg_global.get("nivel_piso_base", 0.0))
     z_teto = z_piso + float(ce.get("altura_eletroduto_teto_m", 2.85))
+    prof_chao = max(0.05, float(ce.get("profundidade_eletroduto_chao_m", 0.40)))
+    z_chao_base = z_piso - prof_chao
 
     normalizar_pontos_eletricos_projeto(dados, cfg_global)
     quadros = [q for q in dados.get("quadros_eletricos", []) if q.get("ativo", True)]
@@ -1169,12 +1192,15 @@ def analisar_sistema_eletrico_nbr5410(dados: dict, cfg_global: dict) -> dict:
         pot_qds_dem = max(1000.0, pot_qds_inst * fator_dem) if pot_qds_inst > 0 else 2000.0
         pot_por_quadro[pai_id] = pot_por_quadro.get(pai_id, 0.0) + pot_qds_inst
 
+        rota_qds = _normalizar_rota_alimentador(qds.get("rota_alimentacao"))
+        eh_chao_qds = _eh_rota_chao(rota_qds)
+        z_pass_qds = (z_chao_base - 0.04) if eh_chao_qds else (z_teto + 0.04)
         dist_alim = float(qds.get("distancia_pai_manual_m", 0.0))
         if dist_alim <= 0.1:
             dist_alim = _calcular_distancia_segura(
                 float(pai_obj["cx"]), float(pai_obj["cy"]), float(pai_obj["z_inst"]),
                 float(qds["cx"]), float(qds["cy"]), float(qds["z_inst"]),
-                z_teto + 0.04, fator_seg,
+                z_pass_qds, fator_seg,
             )
 
         dim_al = _dimensionar_cabo_e_disjuntor(
@@ -1199,7 +1225,8 @@ def analisar_sistema_eletrico_nbr5410(dados: dict, cfg_global: dict) -> dict:
             "ambientes": qds.get("ambiente") or qds["nome"],
             "pontos": f"{pai_id} → {qds_id}",
             "qtd_pontos": 1,
-            "equipamentos": f"Alimentação {qds['nome']} (P_inst={pot_qds_inst:.0f}W | Dem={pot_qds_dem:.0f}W)",
+            "equipamentos": f"Alimentação {qds['nome']} • {'Embaixo do Chão' if eh_chao_qds else 'Teto/Gesso'} (P_inst={pot_qds_inst:.0f}W | Dem={pot_qds_dem:.0f}W)",
+            "passagem": rota_qds,
             "potencia_w": round(pot_qds_dem, 1),
             "tensao_v": int(v_ff if n_fases_sys >= 2 else v_fn),
             "fase": "+".join(["R", "S", "T"][:n_fases_sys]),
@@ -1225,12 +1252,14 @@ def analisar_sistema_eletrico_nbr5410(dados: dict, cfg_global: dict) -> dict:
             {
                 "origem": pai_id,
                 "destino": qds_id,
-                "label": f"Alimentador {pai_id} → {qds_id} ({dim_al['secao_mm2']:g}mm² | {dn_rot})",
+                "passagem": "chao" if eh_chao_qds else "teto",
+                "passagem_label": rota_qds,
+                "label": f"Alimentador {pai_id} → {qds_id} [{'Chão' if eh_chao_qds else 'Teto'}] ({dim_al['secao_mm2']:g}mm² | {dn_rot})",
                 "pts": [
                     (float(pai_obj["cx"]), float(pai_obj["cy"]), float(pai_obj["z_inst"])),
-                    (float(pai_obj["cx"]), float(pai_obj["cy"]), z_teto + 0.04),
-                    (float(qds["cx"]), float(pai_obj["cy"]), z_teto + 0.04),
-                    (float(qds["cx"]), float(qds["cy"]), z_teto + 0.04),
+                    (float(pai_obj["cx"]), float(pai_obj["cy"]), round(z_pass_qds, 4)),
+                    (float(qds["cx"]), float(pai_obj["cy"]), round(z_pass_qds, 4)),
+                    (float(qds["cx"]), float(qds["cy"]), round(z_pass_qds, 4)),
                     (float(qds["cx"]), float(qds["cy"]), float(qds["z_inst"])),
                 ],
             }
@@ -1242,12 +1271,15 @@ def analisar_sistema_eletrico_nbr5410(dados: dict, cfg_global: dict) -> dict:
     dv_ramal_entrada = 0.0
     dim_ramal = None
     if ent_obj is not None:
+        rota_qdg = _normalizar_rota_alimentador(qdg_obj.get("rota_alimentacao"))
+        eh_chao_qdg = _eh_rota_chao(rota_qdg)
+        z_pass_qdg = (z_chao_base - 0.08) if eh_chao_qdg else (z_teto + 0.08)
         dist_ent = float(qdg_obj.get("distancia_pai_manual_m", 0.0))
         if dist_ent <= 0.1:
             dist_ent = _calcular_distancia_segura(
                 float(ent_obj["cx"]), float(ent_obj["cy"]), float(ent_obj["z_inst"]),
                 float(qdg_obj["cx"]), float(qdg_obj["cy"]), float(qdg_obj["z_inst"]),
-                z_teto + 0.08, fator_seg,
+                z_pass_qdg, fator_seg,
             )
         dim_ramal = _dimensionar_cabo_e_disjuntor(
             potencia_w=max(2000.0, pot_total_demandada),
@@ -1276,7 +1308,8 @@ def analisar_sistema_eletrico_nbr5410(dados: dict, cfg_global: dict) -> dict:
             "ambientes": f"{ent_obj['id']} → {qdg_obj['id']}",
             "pontos": f"Medidor → {qdg_obj['id']}",
             "qtd_pontos": 1,
-            "equipamentos": f"Ramal Alimentador Principal ({sys_nome} | P_dem={pot_total_demandada:.0f}W)",
+            "equipamentos": f"Ramal Alimentador Principal • {'Embaixo do Chão' if eh_chao_qdg else 'Teto/Gesso'} ({sys_nome} | P_dem={pot_total_demandada:.0f}W)",
+            "passagem": rota_qdg,
             "potencia_w": pot_total_demandada,
             "tensao_v": int(v_ff if n_fases_sys >= 2 else v_fn),
             "fase": "+".join(["R", "S", "T"][:n_fases_sys]),
@@ -1303,12 +1336,14 @@ def analisar_sistema_eletrico_nbr5410(dados: dict, cfg_global: dict) -> dict:
             {
                 "origem": ent_obj["id"],
                 "destino": qdg_obj["id"],
-                "label": f"Ramal Entrada → {qdg_obj['id']} ({dim_ramal['secao_mm2']:g}mm² | {dn_rot_e})",
+                "passagem": "chao" if eh_chao_qdg else "teto",
+                "passagem_label": rota_qdg,
+                "label": f"Ramal Entrada → {qdg_obj['id']} [{'Chão' if eh_chao_qdg else 'Teto'}] ({dim_ramal['secao_mm2']:g}mm² | {dn_rot_e})",
                 "pts": [
                     (float(ent_obj["cx"]), float(ent_obj["cy"]), float(ent_obj["z_inst"])),
-                    (float(ent_obj["cx"]), float(ent_obj["cy"]), z_teto + 0.08),
-                    (float(qdg_obj["cx"]), float(ent_obj["cy"]), z_teto + 0.08),
-                    (float(qdg_obj["cx"]), float(qdg_obj["cy"]), z_teto + 0.08),
+                    (float(ent_obj["cx"]), float(ent_obj["cy"]), round(z_pass_qdg, 4)),
+                    (float(qdg_obj["cx"]), float(ent_obj["cy"]), round(z_pass_qdg, 4)),
+                    (float(qdg_obj["cx"]), float(qdg_obj["cy"]), round(z_pass_qdg, 4)),
                     (float(qdg_obj["cx"]), float(qdg_obj["cy"]), float(qdg_obj["z_inst"])),
                 ],
             },
@@ -1333,6 +1368,7 @@ def analisar_sistema_eletrico_nbr5410(dados: dict, cfg_global: dict) -> dict:
                     "quadro": qid,
                     "nome": q["nome"],
                     "alimentado_por": "Concessionária",
+                    "passagem_alimentador": "Ramal Concessionária",
                     "potencia_inst_w": pot_total_instalada,
                     "potencia_dem_w": pot_total_demandada,
                     "disjuntor_geral": f"{polos_g}P {disj_entrada_a}A (C)",
@@ -1382,6 +1418,7 @@ def analisar_sistema_eletrico_nbr5410(dados: dict, cfg_global: dict) -> dict:
                 "quadro": qid,
                 "nome": q["nome"],
                 "alimentado_por": q.get("pai_id") or "ENTRADA",
+                "passagem_alimentador": _normalizar_rota_alimentador(q.get("rota_alimentacao")),
                 "potencia_inst_w": pot_inst_q,
                 "potencia_dem_w": pot_dem_q,
                 "disjuntor_geral": f"{polos_geral}P {disj_geral_a}A (C)",
@@ -1572,6 +1609,25 @@ def analisar_sistema_eletrico_nbr5410(dados: dict, cfg_global: dict) -> dict:
             "NBR 5410 — Item 6.2.11.1.3",
             "⚠️ ALERTA",
             f"Passar circuitos/proteções separados e identificar tensões nos espelhos de: {', '.join(caixas_mistas_v[:10])}.",
+        )
+
+    # 6.12. Encaminhamento dos alimentadores (Teto/Gesso vs Subterrâneo/Piso — NBR 5410 item 6.2.11.6)
+    trechos_sub = [f"{r['origem']}→{r['destino']}" for r in rotas_3d_alimentadores if r.get("passagem") == "chao"]
+    trechos_teto = [f"{r['origem']}→{r['destino']}" for r in rotas_3d_alimentadores if r.get("passagem") != "chao"]
+    if trechos_sub:
+        _add_chk(
+            f"Alimentadores subterrâneos / sob o piso ({', '.join(trechos_sub)})",
+            "NBR 5410 — Item 6.2.11.6",
+            "✅ APROVADO" if prof_chao >= 0.30 else "⚠️ ALERTA",
+            f"Profundidade configurada: -{prof_chao:.2f} m. Utilizar eletroduto PEAD corrugado ou PVC rígido + cabo isolação 0,6/1 kV (EPR/XLPE) com proteção mecânica e fita de aviso"
+            + ("" if prof_chao >= 0.30 else " (recomenda-se ≥ 0,30 m em área interna ou ≥ 0,60 m em solo externo)."),
+        )
+    elif trechos_teto:
+        _add_chk(
+            f"Alimentadores via teto / acima do gesso ({', '.join(trechos_teto)})",
+            "NBR 5410 — Tabela 33",
+            "✅ APROVADO",
+            f"Passagem configurada a +{float(ce.get('altura_eletroduto_teto_m', 2.85)):.2f} m (eletroduto embutido na laje ou sobre forro).",
         )
 
     return {
@@ -1834,7 +1890,11 @@ def gerar_malhas_3d_eletrica_redes(dados: dict, cfg_global: dict) -> dict:
                 "x": cx,
                 "y": cy,
                 "z": round(z0 + alt + 0.08, 4),
-                "info": f"<b>⚡ {q['id']} — {q['nome']}</b> (Rot. Z: {rot_z:.0f}°)<br>{extra_info}",
+                "info": (
+                    f"<b>⚡ {q['id']} — {q['nome']}</b> (Rot. Z: {rot_z:.0f}°)<br>"
+                    + (f"Passagem Alimentador: {_normalizar_rota_alimentador(q.get('rota_alimentacao'))}<br>" if q["tipo"] != "ENTRADA" else "")
+                    + extra_info
+                ),
             }
         )
 
