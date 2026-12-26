@@ -138,6 +138,7 @@ def _prefixo_no(tipo_u: str) -> str:
         "CONEXAO_AQ": "CAQ",
         "TUBO_QUEDA_ESG": "TQ",
         "CONEXAO_ESG": "CESG",
+        "CONEXAO_AP": "CAP",
         "CAIXA_GORDURA": "CXG",
         "CAIXA_INSPECAO": "CXI",
         "CAIXA_PLUVIAL": "CXAP",
@@ -350,6 +351,7 @@ def garantir_estrutura_hidraulica(dados: dict, cfg_global: dict) -> tuple[list[d
     ch = obter_cfg_hidraulica(cfg_global)
     dados.setdefault("hidro_nos", [])
     dados.setdefault("hidro_pontos", [])
+    dados.setdefault("hidro_ligacoes", [])
 
     nos = dados["hidro_nos"]
     pts = dados["hidro_pontos"]
@@ -379,6 +381,309 @@ def garantir_estrutura_hidraulica(dados: dict, cfg_global: dict) -> tuple[list[d
         nos.append(criar_no_hidro("REDE_PUBLICA", idx=1, cx=bx0 - 1.1, cy=by0 - 1.2, z_laje_sup=z_topo, z_piso_base=z_piso))
 
     return nos, pts
+
+
+
+# ==============================================================================
+# CONVERSÃO BIDIRECIONAL (PONTO HDP ↔ NÓ/CONEXÃO HDN) & LIGAÇÕES EM SEQUÊNCIA
+# ==============================================================================
+
+def listar_todos_elementos_hidro(dados: dict, cfg_global: dict | None = None) -> list[dict]:
+    """Retorna lista unificada de TODOS os nós (HDN) e pontos (HDP) ativos para dropdowns universais."""
+    ch = obter_cfg_hidraulica(cfg_global or {})
+    usa_aq = bool(ch.get("usar_aquecimento", True))
+    out = []
+    for n in dados.get("hidro_nos", []):
+        if _no_ativo_no_sistema(n, usa_aq):
+            out.append({
+                "id": n["id"],
+                "classe": "HDN",
+                "sistema": n.get("sistema", "AF"),
+                "label": f"{n['id']} ({n['sistema']} — {n['nome'][:24]})",
+            })
+    for p in dados.get("hidro_pontos", []):
+        if p.get("ativo", True):
+            siss = "/".join(s for s, f in (("AF", p.get("usa_af")), ("AQ", p.get("usa_aq") and usa_aq), ("ESG", p.get("usa_esg")), ("AP", p.get("usa_ap"))) if f) or "-"
+            out.append({
+                "id": p["id"],
+                "classe": "HDP",
+                "sistema": siss,
+                "label": f"{p['id']} ({siss} — {p['peca'][:24]})",
+            })
+    return out
+
+
+def _substituir_referencias_id_hidro(dados: dict, id_antigo: str, id_novo: str) -> None:
+    """Propaga a mudança de ID (conversão HDP ↔ HDN) em todos os nós, pontos e ligações sequenciais."""
+    ant = str(id_antigo or "").strip().upper()
+    nov = str(id_novo or "").strip().upper()
+    if not ant or not nov or ant == nov:
+        return
+    for n in dados.get("hidro_nos", []):
+        for campo in ("pai_id", "jusante_id", "jusante_2_id"):
+            if str(n.get(campo, "")).strip().upper() == ant:
+                n[campo] = nov
+    for p in dados.get("hidro_pontos", []):
+        for campo in ("coluna_af", "coluna_aq", "destino_esg", "destino_ap"):
+            if str(p.get(campo, "")).strip().upper() == ant:
+                p[campo] = nov
+    for lg in dados.get("hidro_ligacoes", []):
+        if str(lg.get("origem", "")).strip().upper() == ant:
+            lg["origem"] = nov
+        if str(lg.get("destino", "")).strip().upper() == ant:
+            lg["destino"] = nov
+
+
+def converter_ponto_para_no(
+    dados: dict,
+    cfg_global: dict,
+    ponto_id: str,
+    novo_tipo_no: str = "CONEXAO_ESG",
+    tipo_conexao: str = "",
+    dn_manual_mm: int = 0,
+) -> tuple[bool, str, str]:
+    """
+    Converte qualquer ponto `HDP` (mesmo que tenha sido importado como Água) em qualquer nó `HDN`
+    (ex.: Conexão Tê de Esgoto `CONEXAO_ESG`, Curva/Tê AF, Caixa de Gordura, Caixa de Inspeção, Subida/Queda).
+    Preserva posição `(cx, cy, z)`, ambiente, rotação e redireciona todas as ligações existentes!
+    """
+    garantir_estrutura_hidraulica(dados, cfg_global)
+    pid_u = str(ponto_id or "").strip().upper()
+    idx_p = next((i for i, p in enumerate(dados["hidro_pontos"]) if str(p.get("id", "")).upper() == pid_u), None)
+    if idx_p is None:
+        return False, f"Ponto '{pid_u}' não encontrado.", ""
+
+    pt = dados["hidro_pontos"].pop(idx_p)
+    tipo_u = str(novo_tipo_no or "CONEXAO_ESG").upper()
+    if tipo_u not in CATALOGO_NOS_HIDRO:
+        tipo_u = "CONEXAO_ESG"
+    spec = CATALOGO_NOS_HIDRO[tipo_u]
+
+    pref = _prefixo_no(tipo_u)
+    usados = {str(n.get("id", "")).upper() for n in dados["hidro_nos"]}
+    prox_n = 1
+    while f"{pref}{prox_n:02d}" in usados:
+        prox_n += 1
+
+    z_piso = float(cfg_global.get("nivel_piso_base", 0.0))
+    z_laje = float(cfg_global.get("nivel_laje_sup", 2.90))
+    esp_ls = float(cfg_global.get("espessura_laje_sup", 0.12)) if cfg_global.get("tem_laje_sup", True) else 0.0
+    z_topo = z_laje + esp_ls
+    amb_map = {a["nome"]: a for a in dados.get("ambientes", [])}
+    z_ref = float(amb_map.get(pt.get("ambiente", ""), {}).get("nivel_piso", z_piso))
+
+    # Preserva cota adequada ao novo sistema
+    sist = spec["sistema"]
+    if sist in ("ESG", "AP"):
+        z_novo = z_ref + float(spec.get("z_padrao_rel_piso", -0.25))
+        pai_ini = ""
+        j1_ini = str(pt.get("destino_esg") if sist == "ESG" else pt.get("destino_ap") or "").strip().upper()
+    elif tipo_u == "RESERVATORIO":
+        z_novo = z_topo + float(spec.get("z_padrao_rel_laje", 0.60))
+        pai_ini = ""
+        j1_ini = ""
+    else:
+        z_novo = z_ref + float(pt.get("altura_m", spec.get("z_padrao_rel_piso", 0.60)))
+        pai_ini = str(pt.get("coluna_af") if sist == "AF" else pt.get("coluna_aq") or "").strip().upper()
+        j1_ini = ""
+
+    dn_ini = int(dn_manual_mm or 0)
+    if dn_ini == 0:
+        dn_ini = int(pt.get("dn_esg_manual_mm" if sist == "ESG" else ("dn_aq_manual_mm" if sist == "AQ" else "dn_af_manual_mm"), 0) or 0)
+
+    con_ini = tipo_conexao or (pt.get("tipo_conexao_esg") if sist == "ESG" else pt.get("tipo_conexao_af")) or spec.get("conexao_padrao", "Tê 90° (Saída Lateral — 2 Jusantes)")
+
+    novo_no = criar_no_hidro(
+        tipo=tipo_u,
+        idx=prox_n,
+        cx=float(pt["cx"]),
+        cy=float(pt["cy"]),
+        z_inst=z_novo,
+        pai_id=pai_ini,
+        jusante_id=j1_ini,
+        jusante_2_id="",
+        nome=f"{spec['nome_padrao']} (ex-{pid_u})",
+        ambiente=pt.get("ambiente", ""),
+        rotacao_graus=float(pt.get("rotacao_graus", 0.0)),
+        volume_l=1000 if tipo_u == "RESERVATORIO" else 0,
+        tipo_conexao=con_ini,
+        dn_manual_mm=dn_ini,
+        z_laje_sup=z_topo,
+        z_piso_base=z_piso,
+    )
+    novo_no["ativo"] = bool(pt.get("ativo", True))
+    dados["hidro_nos"].append(novo_no)
+    _substituir_referencias_id_hidro(dados, pid_u, novo_no["id"])
+    return True, f"Ponto {pid_u} convertido para {novo_no['id']} ({spec['nome_padrao']} — {con_ini})!", novo_no["id"]
+
+
+def converter_no_para_ponto(
+    dados: dict,
+    cfg_global: dict,
+    no_id: str,
+    nova_peca: str = "Ralo Seco / Ralo Linear (Box)",
+) -> tuple[bool, str, str]:
+    """Converte um nó `HDN` em um ponto/peça/ralo `HDP`, preservando coordenadas e redirecionando referências."""
+    garantir_estrutura_hidraulica(dados, cfg_global)
+    nid_u = str(no_id or "").strip().upper()
+    idx_n = next((i for i, n in enumerate(dados["hidro_nos"]) if str(n.get("id", "")).upper() == nid_u), None)
+    if idx_n is None:
+        return False, f"Nó '{nid_u}' não encontrado.", ""
+
+    no = dados["hidro_nos"].pop(idx_n)
+    peca_ok = _resolver_nome_peca(nova_peca)
+    spec_p = CATALOGO_PECAS_HIDRO[peca_ok]
+
+    usados = {str(p.get("id", "")).upper() for p in dados["hidro_pontos"]}
+    prox_p = 1
+    while f"HD{prox_p:02d}" in usados:
+        prox_p += 1
+
+    ch = obter_cfg_hidraulica(cfg_global)
+    usa_aq = bool(ch.get("usar_aquecimento", True))
+    col_af = no.get("pai_id", "AF01") if spec_p["usa_af"] else ""
+    dest_esg = no.get("jusante_id", "CXI01") if spec_p["usa_esg"] else ""
+
+    novo_pt = criar_ponto_hidro(
+        peca=peca_ok,
+        idx=prox_p,
+        cx=float(no["cx"]),
+        cy=float(no["cy"]),
+        ambiente=no.get("ambiente", ""),
+        coluna_af=col_af or "AF01",
+        coluna_aq=no.get("pai_id", "AQC01") if (spec_p["usa_aq"] and usa_aq) else "",
+        destino_esg=dest_esg or "CXI01",
+        destino_ap=no.get("jusante_id", "CXAP01") if spec_p["usa_ap"] else "",
+        rotacao_graus=float(no.get("rotacao_graus", 0.0)),
+        usar_aq_override=None if usa_aq else False,
+    )
+    novo_pt["ativo"] = bool(no.get("ativo", True))
+    dados["hidro_pontos"].append(novo_pt)
+    _substituir_referencias_id_hidro(dados, nid_u, novo_pt["id"])
+    return True, f"Nó {nid_u} convertido para {novo_pt['id']} ({peca_ok})!", novo_pt["id"]
+
+
+def aplicar_sequencia_ligacoes_hidro(
+    dados: dict,
+    cfg_global: dict,
+    pares_orig_dest: list[tuple[str, str]],
+    rede: str = "ESG",
+    dn_mm: int = 0,
+) -> tuple[bool, str]:
+    """
+    Aplica uma sequência de ligações Montante → Jusante `[(A, B), (B, C), ...]` para AF, AQ, ESG ou AP.
+    Funciona entre QUAISQUER combinações de Pontos (`HDP`) e Nós/Conexões/Caixas (`HDN`)!
+    """
+    garantir_estrutura_hidraulica(dados, cfg_global)
+    rede_u = str(rede or "ESG").upper()
+    if rede_u not in ("AF", "AQ", "ESG", "AP"):
+        rede_u = "ESG"
+    dn_val = int(dn_mm or 0)
+
+    mapa_nos = {str(n["id"]).upper(): n for n in dados["hidro_nos"]}
+    mapa_pts = {str(p["id"]).upper(): p for p in dados["hidro_pontos"]}
+    ligs = dados.setdefault("hidro_ligacoes", [])
+
+    adicionadas = 0
+    for orig_raw, dest_raw in pares_orig_dest or []:
+        o_id = str(orig_raw or "").strip().upper()
+        d_id = str(dest_raw or "").strip().upper()
+        if not o_id or not d_id or o_id == d_id:
+            continue
+        if (o_id not in mapa_nos and o_id not in mapa_pts) or (d_id not in mapa_nos and d_id not in mapa_pts):
+            continue
+
+        # 1. Atualiza os campos topológicos diretos nos nós e pontos envolvidos
+        if rede_u in ("ESG", "AP"):
+            # Fluxo por gravidade: Origem (Montante) -> Destino (Jusante)
+            if o_id in mapa_pts:
+                po = mapa_pts[o_id]
+                if rede_u == "ESG":
+                    po["usa_esg"] = True
+                    po["destino_esg"] = d_id
+                    if dn_val > 0:
+                        po["dn_esg_manual_mm"] = dn_val
+                else:
+                    po["usa_ap"] = True
+                    po["destino_ap"] = d_id
+            elif o_id in mapa_nos:
+                no = mapa_nos[o_id]
+                j1 = str(no.get("jusante_id") or "").strip().upper()
+                if not j1 or j1 == d_id:
+                    no["jusante_id"] = d_id
+                elif str(no.get("jusante_2_id") or "").strip().upper() in ("", d_id) and "TÊ" in _norm(no.get("tipo_conexao", "")):
+                    no["jusante_2_id"] = d_id
+                else:
+                    no["jusante_id"] = d_id
+                if dn_val > 0:
+                    no["dn_manual_mm"] = dn_val
+
+            if d_id in mapa_pts and rede_u == "ESG":
+                mapa_pts[d_id]["usa_esg"] = True
+            elif d_id in mapa_pts and rede_u == "AP":
+                mapa_pts[d_id]["usa_ap"] = True
+
+        else:
+            # Água pressurizada (AF / AQ): Origem (Montante) -> Destino (Jusante)
+            if d_id in mapa_pts:
+                pd_pt = mapa_pts[d_id]
+                if rede_u == "AF":
+                    pd_pt["usa_af"] = True
+                    pd_pt["coluna_af"] = o_id
+                    if dn_val > 0:
+                        pd_pt["dn_af_manual_mm"] = dn_val
+                else:
+                    pd_pt["usa_aq"] = True
+                    pd_pt["coluna_aq"] = o_id
+                    if dn_val > 0:
+                        pd_pt["dn_aq_manual_mm"] = dn_val
+            elif d_id in mapa_nos:
+                nd = mapa_nos[d_id]
+                nd["pai_id"] = o_id
+                if dn_val > 0:
+                    nd["dn_manual_mm"] = dn_val
+
+            if o_id in mapa_nos:
+                no = mapa_nos[o_id]
+                j1 = str(no.get("jusante_id") or "").strip().upper()
+                j2 = str(no.get("jusante_2_id") or "").strip().upper()
+                if not j1 or j1 == d_id:
+                    no["jusante_id"] = d_id
+                elif not j2 or j2 == d_id:
+                    no["jusante_2_id"] = d_id
+            elif o_id in mapa_pts:
+                if rede_u == "AF":
+                    mapa_pts[o_id]["usa_af"] = True
+                else:
+                    mapa_pts[o_id]["usa_aq"] = True
+
+        # 2. Registra/atualiza na lista explícita `hidro_ligacoes` (deduplicado por rede+origem+destino)
+        existente = next(
+            (lg for lg in ligs if str(lg.get("rede", "")).upper() == rede_u and str(lg.get("origem", "")).upper() == o_id and str(lg.get("destino", "")).upper() == d_id),
+            None,
+        )
+        if existente is not None:
+            existente["ativo"] = True
+            if dn_val > 0:
+                existente["dn_mm"] = dn_val
+        else:
+            usados_l = {str(x.get("id", "")).upper() for x in ligs}
+            nl = 1
+            while f"LIG{nl:02d}" in usados_l:
+                nl += 1
+            ligs.append({
+                "id": f"LIG{nl:02d}",
+                "ativo": True,
+                "rede": rede_u,
+                "origem": o_id,
+                "destino": d_id,
+                "dn_mm": dn_val,
+            })
+        adicionadas += 1
+
+    if adicionadas == 0:
+        return False, "Nenhuma ligação válida informada na sequência."
+    return True, f"🔗 {adicionadas} trecho(s) conectado(s) em sequência na rede {rede_u}!"
 
 
 def sugerir_layers_hidraulica(layers_disp: list[str]) -> list[str]:
@@ -1145,50 +1450,107 @@ def analisar_sistema_hidrossanitario(dados: dict, cfg_global: dict) -> dict:
     checklist_pv: list[dict] = []
     idx_trecho = 1
 
-    arestas_nos: list[tuple[str, str, str, str]] = []
-    pares_vistos = set()
+    # Mapa unificado de TODOS os elementos ativos (Nós HDN + Pontos HDP) com suas cotas 3D
+    mapa_pts = {p["id"]: p for p in pts_ativos}
+    mapa_todos: dict[str, dict] = {}
+    for n in nos_ativos:
+        mapa_todos[n["id"]] = {
+            "id": n["id"], "classe": "HDN", "obj": n,
+            "cx": float(n["cx"]), "cy": float(n["cy"]),
+            "z_af": float(n["z_inst"]), "z_aq": float(n["z_inst"]),
+            "z_esg": float(n["z_inst"]), "z_ap": float(n["z_inst"]),
+            "sistema": n["sistema"], "ambiente": n.get("ambiente", ""),
+            "nome": n.get("nome", n["id"]), "tipo": n["tipo"],
+            "dn_manual_mm": int(n.get("dn_manual_mm", 0) or 0),
+            "tipo_conexao": n.get("tipo_conexao", "Joelho 90°"),
+        }
+    for p in pts_ativos:
+        sp_p = CATALOGO_PECAS_HIDRO[p["peca"]]
+        amb_p = amb_por_nome.get(p.get("ambiente", ""), {})
+        z_ref_p = float(amb_p.get("nivel_piso", z_piso))
+        z_af_p = z_ref_p + float(p["altura_m"])
+        z_esg_p = z_ref_p + float(sp_p["h_esg_m"]) - (0.12 if float(sp_p["h_esg_m"]) <= 0.05 else 0.0)
+        mapa_todos[p["id"]] = {
+            "id": p["id"], "classe": "HDP", "obj": p,
+            "cx": float(p["cx"]), "cy": float(p["cy"]),
+            "z_af": z_af_p, "z_aq": z_af_p,
+            "z_esg": z_esg_p, "z_ap": z_topo_laje if "Condutor" in p["peca"] else z_ref_p,
+            "sistema": "ESG" if (p["usa_esg"] and not p["usa_af"]) else ("AP" if p["usa_ap"] else ("AQ" if (p["usa_aq"] and not p["usa_af"]) else "AF")),
+            "ambiente": p.get("ambiente", ""),
+            "nome": p["peca"], "tipo": "PONTO",
+            "dn_manual_mm": int(p.get("dn_esg_manual_mm" if (p["usa_esg"] and not p["usa_af"]) else "dn_af_manual_mm", 0) or 0),
+            "tipo_conexao": p.get("tipo_conexao_esg" if (p["usa_esg"] and not p["usa_af"]) else "tipo_conexao_af", "Joelho 90°"),
+        }
+
+    # Consolida TODAS as arestas (de Nós HDN, de Pontos HDP e de Ligações Manuais `hidro_ligacoes`)
+    arestas_nos: list[tuple[str, str, str, str, int]] = []  # (orig, dest, sist, rotulo, dn_ov)
+    pares_vistos: set[tuple[str, str, str]] = set()
+
+    def _add_aresta(orig_id: str, dest_id: str, sist: str, rot: str, dn_ov: int = 0):
+        o = str(orig_id or "").strip().upper()
+        d = str(dest_id or "").strip().upper()
+        s = str(sist or "AF").upper()
+        if not o or not d or o == d or o not in mapa_todos or d not in mapa_todos:
+            return
+        if (s, o, d) in pares_vistos:
+            return
+        pares_vistos.add((s, o, d))
+        arestas_nos.append((o, d, s, rot, int(dn_ov or 0)))
+
+    # 1) Ligações explícitas em sequência (`hidro_ligacoes`) têm prioridade de DN
+    for lg in dados.get("hidro_ligacoes", []):
+        if not lg.get("ativo", True):
+            continue
+        _add_aresta(lg.get("origem", ""), lg.get("destino", ""), lg.get("rede", "ESG"), "Ligação Sequencial", int(lg.get("dn_mm", 0) or 0))
+
+    # 2) Ligações dos Nós (`hidro_nos`: pai_id, jusante_id, jusante_2_id) — agora aceitam tanto HDN quanto HDP!
     for n in nos_ativos:
         nid = n["id"]
         sist = n["sistema"]
+        dn_n = int(n.get("dn_manual_mm", 0) or 0)
         pid = n.get("pai_id", "")
-        if pid and pid in mapa_nos and pid != nid and (pid, nid) not in pares_vistos:
-            pares_vistos.add((pid, nid))
-            arestas_nos.append((pid, nid, sist, "Montante → Nó"))
+        if pid:
+            _add_aresta(pid, nid, sist, "Montante → Nó", dn_n)
         j1 = n.get("jusante_id", "")
-        if j1 and j1 in mapa_nos and j1 != nid and (nid, j1) not in pares_vistos:
-            pares_vistos.add((nid, j1))
-            arestas_nos.append((nid, j1, sist, "Jusante 1 (Direta)"))
+        if j1:
+            _add_aresta(nid, j1, sist, "Jusante 1 (Direta)", dn_n)
         j2 = n.get("jusante_2_id", "")
-        if j2 and j2 in mapa_nos and j2 != nid and (nid, j2) not in pares_vistos:
-            pares_vistos.add((nid, j2))
-            arestas_nos.append((nid, j2, sist, "Jusante 2 (Saída Tê)"))
+        if j2:
+            _add_aresta(nid, j2, sist, "Jusante 2 (Saída Tê)", dn_n)
 
+    # 3) Mapeia pontos por montante (AF/AQ) e por jusante (ESG/AP) — aceita HDN E HDP!
     pts_por_no_af: dict[str, list[dict]] = {}
     pts_por_no_aq: dict[str, list[dict]] = {}
     pts_por_dest_esg: dict[str, list[dict]] = {}
     pts_por_dest_ap: dict[str, list[dict]] = {}
 
     for p in pts_ativos:
+        pid = p["id"]
         if p["usa_af"]:
-            cid = p["coluna_af"] if p["coluna_af"] in mapa_nos else next((n["id"] for n in nos_ativos if n["tipo"] == "COLUNA_AF"), res_no["id"])
+            cid = p["coluna_af"] if (p["coluna_af"] in mapa_todos and p["coluna_af"] != pid) else next((n["id"] for n in nos_ativos if n["tipo"] == "COLUNA_AF"), res_no["id"])
             pts_por_no_af.setdefault(cid, []).append(p)
         if p["usa_aq"] and usa_aq_global:
-            cid = p["coluna_aq"] if p["coluna_aq"] in mapa_nos else next((n["id"] for n in nos_ativos if n["tipo"] in ("AQUECEDOR", "COLUNA_AQ")), "")
-            if cid:
+            cid = p["coluna_aq"] if (p["coluna_aq"] in mapa_todos and p["coluna_aq"] != pid) else next((n["id"] for n in nos_ativos if n["tipo"] in ("AQUECEDOR", "COLUNA_AQ")), "")
+            if cid and cid != pid:
                 pts_por_no_aq.setdefault(cid, []).append(p)
         if p["usa_esg"]:
-            did = p["destino_esg"] if p["destino_esg"] in mapa_nos else next((n["id"] for n in nos_ativos if n["tipo"] == "CAIXA_INSPECAO"), "")
-            if did:
+            did = p["destino_esg"] if (p["destino_esg"] in mapa_todos and p["destino_esg"] != pid) else next((n["id"] for n in nos_ativos if n["tipo"] == "CAIXA_INSPECAO"), "")
+            if did and did != pid:
                 pts_por_dest_esg.setdefault(did, []).append(p)
+                _add_aresta(pid, did, "ESG", "Ramal Descarga / Esgoto", int(p.get("dn_esg_manual_mm", 0) or 0))
         if p["usa_ap"]:
-            did = p["destino_ap"] if p["destino_ap"] in mapa_nos else next((n["id"] for n in nos_ativos if n["tipo"] == "CAIXA_PLUVIAL"), "")
-            if did:
+            did = p["destino_ap"] if (p["destino_ap"] in mapa_todos and p["destino_ap"] != pid) else next((n["id"] for n in nos_ativos if n["tipo"] == "CAIXA_PLUVIAL"), "")
+            if did and did != pid:
                 pts_por_dest_ap.setdefault(did, []).append(p)
+                _add_aresta(pid, did, "AP", "Condutor / Ramal AP", 0)
 
     filhos_por_no: dict[str, list[str]] = {}
-    for orig, dest, sist, _ in arestas_nos:
+    for orig, dest, sist, _, _ in arestas_nos:
         if sist in ("AF", "AQ"):
             filhos_por_no.setdefault(orig, []).append(dest)
+    for col_id_k, lp_k in pts_por_no_af.items():
+        for pk in lp_k:
+            filhos_por_no.setdefault(col_id_k, []).append(pk["id"])
 
     def _coletar_pts_jusante(no_id: str, mapa_pts_local: dict, visitados=None) -> list[dict]:
         if visitados is None:
@@ -1196,18 +1558,37 @@ def analisar_sistema_hidrossanitario(dados: dict, cfg_global: dict) -> dict:
         if no_id in visitados:
             return []
         visitados.add(no_id)
-        out = list(mapa_pts_local.get(no_id, []))
+        out = []
+        if no_id in mapa_pts:
+            out.append(mapa_pts[no_id])
+        out.extend(mapa_pts_local.get(no_id, []))
         for f_id in filhos_por_no.get(no_id, []):
             out.extend(_coletar_pts_jusante(f_id, mapa_pts_local, visitados))
-        return out
+        # Deduplica por ID mantendo ordem
+        vistos_p = set()
+        unicos = []
+        for x in out:
+            if x["id"] not in vistos_p:
+                vistos_p.add(x["id"])
+                unicos.append(x)
+        return unicos
+
+    # 4. Trechos entre Nós / Ligações Sequenciais AF e AQ (exclui pares que já serão desenhados como sub-ramais terminais)
+    pares_subramal_af = {(col_id, p["id"]) for col_id, lp in pts_por_no_af.items() for p in lp}
+    pares_subramal_aq = {(col_id, p["id"]) for col_id, lp in pts_por_no_aq.items() for p in lp}
 
     perda_acum_no: dict[str, float] = {res_no["id"]: 0.0}
-    for orig_id, dest_id, sist, rot_saida in arestas_nos:
+    for orig_id, dest_id, sist, rot_saida, dn_ov in arestas_nos:
         if sist == "AQ" and not usa_aq_global:
             continue
         if sist not in ("AF", "AQ"):
             continue
-        n_o, n_d = mapa_nos[orig_id], mapa_nos[dest_id]
+        if sist == "AF" and (orig_id, dest_id) in pares_subramal_af:
+            continue
+        if sist == "AQ" and (orig_id, dest_id) in pares_subramal_aq:
+            continue
+
+        e_o, e_d = mapa_todos[orig_id], mapa_todos[dest_id]
         eh_aq_tr = (sist == "AQ")
         pts_jus = _coletar_pts_jusante(dest_id, pts_por_no_aq if eh_aq_tr else pts_por_no_af)
 
@@ -1218,37 +1599,40 @@ def analisar_sistema_hidrossanitario(dados: dict, cfg_global: dict) -> dict:
             eh_mist = bool(pj["usa_af"] and pj["usa_aq"] and usa_aq_global)
             fator_m = (frac_aq_mist if eh_aq_tr else frac_af_mist) if eh_mist else 1.0
             soma_p += float(sp_j["peso_aq"] if eh_aq_tr else sp_j["peso_af"]) * fator_m
-            itens_qp.append((float(sp_j["vazao_min_ls"]) * fator_m, float(sp_j["prob_hunter"])))
+            if float(sp_j["vazao_min_ls"]) > 0:
+                itens_qp.append((float(sp_j["vazao_min_ls"]) * fator_m, float(sp_j["prob_hunter"])))
 
         if not itens_qp:
-            soma_p = 0.7
+            soma_p = max(0.3, soma_p or 0.7)
             itens_qp = [(0.25, 0.12)]
 
         q_proj, q_emp, q_hun = _vazao_metodo(soma_p, itens_qp)
         tab_t = TUBOS_AQ_COMERCIAIS if eh_aq_tr else TUBOS_AF_PVC
         dn_min = 22 if eh_aq_tr else 25
-        dn_man = int(n_d.get("dn_manual_mm", 0) or 0)
+        dn_man = dn_ov or int(e_d.get("dn_manual_mm", 0) or 0)
         dn, di, vel, j_u, _ = _selecionar_tubo_por_vazao(q_proj, tab_t, dn_min_mm=dn_min, dn_manual_mm=dn_man, equacao=equacao_perda, eh_aq=eh_aq_tr)
 
-        z_pass = z_barrilete if (n_o["tipo"] == "RESERVATORIO" or n_d["tipo"] == "RESERVATORIO") else max(float(n_o["z_inst"]), float(n_d["z_inst"]))
+        zo = float(e_o["z_aq"] if eh_aq_tr else e_o["z_af"])
+        zd = float(e_d["z_aq"] if eh_aq_tr else e_d["z_af"])
+        z_pass = z_barrilete if (e_o["tipo"] == "RESERVATORIO" or e_d["tipo"] == "RESERVATORIO") else max(zo, zd)
         pts_seg = [
-            (float(n_o["cx"]), float(n_o["cy"]), float(n_o["z_inst"])),
-            (float(n_o["cx"]), float(n_o["cy"]), z_pass),
-            (float(n_d["cx"]), float(n_o["cy"]), z_pass),
-            (float(n_d["cx"]), float(n_d["cy"]), z_pass),
-            (float(n_d["cx"]), float(n_d["cy"]), float(n_d["z_inst"])),
+            (e_o["cx"], e_o["cy"], zo),
+            (e_o["cx"], e_o["cy"], z_pass),
+            (e_d["cx"], e_o["cy"], z_pass),
+            (e_d["cx"], e_d["cy"], z_pass),
+            (e_d["cx"], e_d["cy"], zd),
         ]
         l_real = _comprimento_polilinha_3d(pts_seg)
         n_curvas = _contar_joelhos_polilinha_3d(pts_seg)
-        con_no = n_d.get("tipo_conexao") or "Joelho 90°"
-        con_orig = "Tê 90° (Saída Lateral — 2 Jusantes)" if "Jusante 2" in rot_saida else (n_o.get("tipo_conexao") or "Tê 90° (Passagem Direta)")
+        con_no = e_d.get("tipo_conexao") or "Joelho 90°"
+        con_orig = "Tê 90° (Saída Lateral — 2 Jusantes)" if "Jusante 2" in rot_saida else (e_o.get("tipo_conexao") or "Tê 90° (Passagem Direta)")
         l_eq = obter_leq_conexao_m(con_orig, dn) + obter_leq_conexao_m(con_no, dn) + max(0, n_curvas - 1) * obter_leq_conexao_m("Joelho 90°", dn)
         l_tot = l_real + l_eq
         dh = j_u * l_tot
         dh_acum = perda_acum_no.get(orig_id, 0.0) + dh
         perda_acum_no[dest_id] = dh_acum
 
-        p_est_mca = max(0.0, z_res_na - float(n_d["z_inst"]))
+        p_est_mca = max(0.0, z_res_na - zd)
         p_din_mca = max(0.0, p_est_mca - dh_acum)
         st_tr = "✅ OK" if vel <= 3.0 else f"❌ Vel. {vel:.2f} m/s > 3,0"
 
@@ -1290,9 +1674,10 @@ def analisar_sistema_hidrossanitario(dados: dict, cfg_global: dict) -> dict:
         )
         idx_trecho += 1
 
+    # 5. Água Fria (AF) — sub-ramais até cada ponto (montante pode ser HDN OU HDP!)
     tabela_af: list[dict] = []
     for col_id, lista_p in sorted(pts_por_no_af.items(), key=lambda x: _chave_nat(x[0])):
-        col_no = mapa_nos[col_id]
+        col_el = mapa_todos[col_id]
         soma_p = 0.0
         itens_qp = []
         for p in lista_p:
@@ -1300,13 +1685,14 @@ def analisar_sistema_hidrossanitario(dados: dict, cfg_global: dict) -> dict:
             eh_mist = bool(p["usa_af"] and p["usa_aq"] and usa_aq_global)
             fm = frac_af_mist if eh_mist else 1.0
             soma_p += float(sp["peso_af"]) * fm
-            itens_qp.append((float(sp["vazao_min_ls"]) * fm, float(sp["prob_hunter"])))
+            if float(sp["vazao_min_ls"]) > 0:
+                itens_qp.append((float(sp["vazao_min_ls"]) * fm, float(sp["prob_hunter"])))
 
         tem_valv = any("Válvula" in p["peca"] for p in lista_p)
-        q_col, q_emp_c, q_hun_c = _vazao_metodo(soma_p, itens_qp)
+        q_col, q_emp_c, q_hun_c = _vazao_metodo(soma_p, itens_qp or [(0.15, 0.10)])
         dn_c, di_c, vel_c, j_c, _ = _selecionar_tubo_por_vazao(
             q_col, TUBOS_AF_PVC, dn_min_mm=40 if tem_valv else 25,
-            dn_manual_mm=int(col_no.get("dn_manual_mm", 0) or 0), equacao=equacao_perda, eh_aq=False,
+            dn_manual_mm=int(col_el.get("dn_manual_mm", 0) or 0), equacao=equacao_perda, eh_aq=False,
         )
 
         p_din_min_col = 999.0
@@ -1316,12 +1702,11 @@ def analisar_sistema_hidrossanitario(dados: dict, cfg_global: dict) -> dict:
 
         for p in lista_p:
             sp = CATALOGO_PECAS_HIDRO[p["peca"]]
-            amb = amb_por_nome.get(p.get("ambiente", ""), {})
-            z_p = float(amb.get("nivel_piso", z_piso)) + float(p["altura_m"])
-            z_ramal = float(col_no["z_inst"])
+            z_p = float(mapa_todos[p["id"]]["z_af"])
+            z_ramal = float(col_el["z_af"])
             pts_ram = [
-                (float(col_no["cx"]), float(col_no["cy"]), z_ramal),
-                (float(p["cx"]), float(col_no["cy"]), z_ramal),
+                (col_el["cx"], col_el["cy"], z_ramal),
+                (float(p["cx"]), col_el["cy"], z_ramal),
                 (float(p["cx"]), float(p["cy"]), z_ramal),
                 (float(p["cx"]), float(p["cy"]), z_p),
             ]
@@ -1365,69 +1750,47 @@ def analisar_sistema_hidrossanitario(dados: dict, cfg_global: dict) -> dict:
 
             tabela_trechos.append(
                 {
-                    "trecho": f"T{idx_trecho:02d}",
-                    "rede": "AF",
+                    "trecho": f"T{idx_trecho:02d}", "rede": "AF",
                     "ligacao": f"{col_id} → {p['id']} ({p['peca'][:20]})",
                     "tipo_ramal": f"Sub-ramal ({con_p[:18]})",
                     "soma_pesos": round(float(sp["peso_af"]) * (frac_af_mist if eh_mist else 1.0), 2),
-                    "q_empirico_ls": round(q_min_p, 3),
-                    "q_hunter_ls": round(q_min_p, 3),
-                    "q_projeto_ls": round(q_min_p, 3),
-                    "q_min_norma_ls": round(float(sp["vazao_min_ls"]), 3),
-                    "dn_mm": dn_p,
-                    "di_mm": di_p,
-                    "velocidade_ms": vel_p,
-                    "l_real_m": round(l_real_p, 2),
-                    "l_eq_m": round(l_eq_p, 2),
-                    "l_total_m": round(l_real_p + l_eq_p, 2),
-                    "j_mca_m": j_p,
-                    "perda_dh_mca": round(dh_p, 3),
-                    "p_estatica_mca": round(p_est_p, 2),
-                    "p_dinamica_kpa": p_din_kpa,
-                    "p_min_kpa": p_min_kpa,
-                    "status": st_p,
+                    "q_empirico_ls": round(q_min_p, 3), "q_hunter_ls": round(q_min_p, 3),
+                    "q_projeto_ls": round(q_min_p, 3), "q_min_norma_ls": round(float(sp["vazao_min_ls"]), 3),
+                    "dn_mm": dn_p, "di_mm": di_p, "velocidade_ms": vel_p,
+                    "l_real_m": round(l_real_p, 2), "l_eq_m": round(l_eq_p, 2), "l_total_m": round(l_real_p + l_eq_p, 2),
+                    "j_mca_m": j_p, "perda_dh_mca": round(dh_p, 3),
+                    "p_estatica_mca": round(p_est_p, 2), "p_dinamica_kpa": p_din_kpa, "p_min_kpa": p_min_kpa, "status": st_p,
                 }
             )
             idx_trecho += 1
+            if float(sp["vazao_min_ls"]) > 0:
+                checklist_pv.append(
+                    {
+                        "ponto": f"{p['id']} — {p['peca']}", "ambiente": p.get("ambiente") or "-", "rede": "AF",
+                        "dn_mm": dn_p, "vazao_min_ls": round(float(sp["vazao_min_ls"]), 2), "velocidade_ms": vel_p,
+                        "vel_ok": "✅ OK (≤3,0)" if vel_p <= 3.0 else "❌ >3,0 m/s",
+                        "p_dinamica_kpa": p_din_kpa, "p_min_kpa": p_min_kpa,
+                        "pressao_ok": "✅ OK" if (p_din_kpa >= p_min_kpa and p_est_p <= 40.0) else ("⚠️ VRP (>40 mca)" if p_est_p > 40.0 else "⚠️ Pressurizar"),
+                    }
+                )
 
-            checklist_pv.append(
-                {
-                    "ponto": f"{p['id']} — {p['peca']}",
-                    "ambiente": p.get("ambiente") or "-",
-                    "rede": "AF",
-                    "dn_mm": dn_p,
-                    "vazao_min_ls": round(float(sp["vazao_min_ls"]), 2),
-                    "velocidade_ms": vel_p,
-                    "vel_ok": "✅ OK (≤3,0)" if vel_p <= 3.0 else "❌ >3,0 m/s",
-                    "p_dinamica_kpa": p_din_kpa,
-                    "p_min_kpa": p_min_kpa,
-                    "pressao_ok": "✅ OK" if (p_din_kpa >= p_min_kpa and p_est_p <= 40.0) else ("⚠️ VRP (>40 mca)" if p_est_p > 40.0 else "⚠️ Pressurizar"),
-                }
-            )
-
-        ambs_u = ", ".join(sorted({p["ambiente"] or "-" for p in lista_p}))
         tabela_af.append(
             {
-                "coluna_af": col_id,
-                "ambientes": ambs_u,
-                "qtd_pontos": len(lista_p),
-                "soma_pesos": round(soma_p, 2),
-                "vazao_l_s": q_col,
-                "vazao_empirica_ls": q_emp_c,
-                "vazao_hunter_ls": q_hun_c,
-                "dn_mm": f"{dn_c} mm",
-                "velocidade_m_s": vel_max_col,
-                "pressao_min_mca": round(p_din_min_col if p_din_min_col < 900 else 0.0, 2),
+                "coluna_af": col_id, "ambientes": ", ".join(sorted({p["ambiente"] or "-" for p in lista_p})),
+                "qtd_pontos": len(lista_p), "soma_pesos": round(soma_p, 2), "vazao_l_s": q_col,
+                "vazao_empirica_ls": q_emp_c, "vazao_hunter_ls": q_hun_c, "dn_mm": f"{dn_c} mm",
+                "velocidade_m_s": vel_max_col, "pressao_min_mca": round(p_din_min_col if p_din_min_col < 900 else 0.0, 2),
                 "comprimento_m": round(comp_col_tot, 1),
                 "status": "✅ Conforme" if (p_din_min_col >= 1.0 and vel_max_col <= 3.0) else "⚠️ Verificar Pressão/Vel.",
             }
         )
 
+    # 6. Água Quente (AQ — NBR 7198 / Misturadores)
     tabela_aq: list[dict] = []
     vazao_aq_total_ls = 0.0
     if usa_aq_global:
         for col_id, lista_p in sorted(pts_por_no_aq.items(), key=lambda x: _chave_nat(x[0])):
-            col_no = mapa_nos[col_id]
+            col_el = mapa_todos[col_id]
             soma_p = 0.0
             itens_qp = []
             for p in lista_p:
@@ -1435,13 +1798,14 @@ def analisar_sistema_hidrossanitario(dados: dict, cfg_global: dict) -> dict:
                 eh_mist = bool(p["usa_af"] and p["usa_aq"])
                 fm = frac_aq_mist if eh_mist else 1.0
                 soma_p += float(sp["peso_aq"] or sp["peso_af"]) * fm
-                itens_qp.append((float(sp["vazao_min_ls"]) * fm, float(sp["prob_hunter"])))
+                if float(sp["vazao_min_ls"]) > 0:
+                    itens_qp.append((float(sp["vazao_min_ls"]) * fm, float(sp["prob_hunter"])))
 
-            q_aq, _, _ = _vazao_metodo(soma_p, itens_qp)
+            q_aq, _, _ = _vazao_metodo(soma_p, itens_qp or [(0.15, 0.10)])
             vazao_aq_total_ls += q_aq
             dn_q, di_q, vel_q, j_q, _ = _selecionar_tubo_por_vazao(
                 q_aq, TUBOS_AQ_COMERCIAIS, dn_min_mm=22,
-                dn_manual_mm=int(col_no.get("dn_manual_mm", 0) or 0), equacao=equacao_perda, eh_aq=True,
+                dn_manual_mm=int(col_el.get("dn_manual_mm", 0) or 0), equacao=equacao_perda, eh_aq=True,
             )
             dh_base_aq = perda_acum_no.get(col_id, 0.35)
             comp_aq = 0.0
@@ -1449,12 +1813,11 @@ def analisar_sistema_hidrossanitario(dados: dict, cfg_global: dict) -> dict:
 
             for p in lista_p:
                 sp = CATALOGO_PECAS_HIDRO[p["peca"]]
-                amb = amb_por_nome.get(p.get("ambiente", ""), {})
-                z_p = float(amb.get("nivel_piso", z_piso)) + float(p["altura_m"])
-                z_r = float(col_no["z_inst"])
+                z_p = float(mapa_todos[p["id"]]["z_aq"])
+                z_r = float(col_el["z_aq"])
                 pts_r = [
-                    (float(col_no["cx"]), float(col_no["cy"]), z_r),
-                    (float(p["cx"]), float(col_no["cy"]), z_r),
+                    (col_el["cx"], col_el["cy"], z_r),
+                    (float(p["cx"]), col_el["cy"], z_r),
                     (float(p["cx"]), float(p["cy"]), z_r),
                     (float(p["cx"]), float(p["cy"]), z_p),
                 ]
@@ -1483,58 +1846,37 @@ def analisar_sistema_hidrossanitario(dados: dict, cfg_global: dict) -> dict:
 
                 tabela_trechos.append(
                     {
-                        "trecho": f"T{idx_trecho:02d}",
-                        "rede": "AQ",
+                        "trecho": f"T{idx_trecho:02d}", "rede": "AQ",
                         "ligacao": f"{col_id} → {p['id']} ({p['peca'][:20]})",
                         "tipo_ramal": f"Misturador {int(frac_aq_mist*100)}% AQ",
                         "soma_pesos": round(float(sp["peso_aq"] or sp["peso_af"]) * frac_aq_mist, 2),
-                        "q_empirico_ls": round(q_p_aq, 3),
-                        "q_hunter_ls": round(q_p_aq, 3),
-                        "q_projeto_ls": round(q_p_aq, 3),
-                        "q_min_norma_ls": round(q_p_aq, 3),
-                        "dn_mm": dn_p,
-                        "di_mm": di_p,
-                        "velocidade_ms": vel_p,
-                        "l_real_m": round(l_r, 2),
-                        "l_eq_m": round(l_eq_p, 2),
-                        "l_total_m": round(l_r + l_eq_p, 2),
-                        "j_mca_m": j_p,
-                        "perda_dh_mca": round(dh_p, 3),
-                        "p_estatica_mca": round(p_est_p, 2),
-                        "p_dinamica_kpa": p_din_kpa,
-                        "p_min_kpa": p_min_kpa,
+                        "q_empirico_ls": round(q_p_aq, 3), "q_hunter_ls": round(q_p_aq, 3),
+                        "q_projeto_ls": round(q_p_aq, 3), "q_min_norma_ls": round(q_p_aq, 3),
+                        "dn_mm": dn_p, "di_mm": di_p, "velocidade_ms": vel_p,
+                        "l_real_m": round(l_r, 2), "l_eq_m": round(l_eq_p, 2), "l_total_m": round(l_r + l_eq_p, 2),
+                        "j_mca_m": j_p, "perda_dh_mca": round(dh_p, 3),
+                        "p_estatica_mca": round(p_est_p, 2), "p_dinamica_kpa": p_din_kpa, "p_min_kpa": p_min_kpa,
                         "status": "✅ Conforme" if (p_din_kpa >= p_min_kpa and vel_p <= 3.0) else "⚠️ Pressão/Vel. AQ",
                     }
                 )
                 idx_trecho += 1
-
-                checklist_pv.append(
-                    {
-                        "ponto": f"{p['id']} — {p['peca']}",
-                        "ambiente": p.get("ambiente") or "-",
-                        "rede": "AQ",
-                        "dn_mm": dn_p,
-                        "vazao_min_ls": round(q_p_aq, 2),
-                        "velocidade_ms": vel_p,
-                        "vel_ok": "✅ OK (≤3,0)" if vel_p <= 3.0 else "❌ >3,0 m/s",
-                        "p_dinamica_kpa": p_din_kpa,
-                        "p_min_kpa": p_min_kpa,
-                        "pressao_ok": "✅ OK" if p_din_kpa >= p_min_kpa else "⚠️ Pressurizar AQ",
-                    }
-                )
+                if float(sp["vazao_min_ls"]) > 0:
+                    checklist_pv.append(
+                        {
+                            "ponto": f"{p['id']} — {p['peca']}", "ambiente": p.get("ambiente") or "-", "rede": "AQ",
+                            "dn_mm": dn_p, "vazao_min_ls": round(q_p_aq, 2), "velocidade_ms": vel_p,
+                            "vel_ok": "✅ OK (≤3,0)" if vel_p <= 3.0 else "❌ >3,0 m/s",
+                            "p_dinamica_kpa": p_din_kpa, "p_min_kpa": p_min_kpa,
+                            "pressao_ok": "✅ OK" if p_din_kpa >= p_min_kpa else "⚠️ Pressurizar AQ",
+                        }
+                    )
 
             tabela_aq.append(
                 {
-                    "origem_aq": col_id,
-                    "sistema": sys_aq_nome,
-                    "material": ch["material_aq"],
-                    "qtd_pontos": len(lista_p),
-                    "soma_pesos": round(soma_p, 2),
-                    "vazao_l_s": q_aq,
+                    "origem_aq": col_id, "sistema": sys_aq_nome, "material": ch["material_aq"],
+                    "qtd_pontos": len(lista_p), "soma_pesos": round(soma_p, 2), "vazao_l_s": q_aq,
                     "fracao_mistura_aq": f"{int(frac_aq_mist * 100)}% ({t_quente:.0f}°C→{t_uso:.0f}°C)",
-                    "dn_mm": f"{dn_q} mm",
-                    "velocidade_m_s": vel_q,
-                    "comprimento_m": round(comp_aq, 1),
+                    "dn_mm": f"{dn_q} mm", "velocidade_m_s": vel_q, "comprimento_m": round(comp_aq, 1),
                     "status": "✅ Conforme" if (vel_q <= 3.0 and p_din_min_aq >= 1.0) else "⚠️ Pressurizar/Ajustar DN",
                 }
             )
@@ -1545,55 +1887,97 @@ def analisar_sistema_hidrossanitario(dados: dict, cfg_global: dict) -> dict:
     area_solar_m2 = round(max(2.0, demanda_aq_l_dia / 65.0), 1) if (usa_aq_global and "Solar" in sys_aq_nome) else 0.0
     pot_termica_kw = round(vazao_aq_total_ls * 4.186 * (t_quente - t_fria), 1) if usa_aq_global else 0.0
 
-    tabela_esg: list[dict] = []
-    for dest_id, lista_p in sorted(pts_por_dest_esg.items(), key=lambda x: _chave_nat(x[0])):
-        d_no = mapa_nos[dest_id]
-        soma_uhc = sum(int(CATALOGO_PECAS_HIDRO[p["peca"]]["uhc"]) for p in lista_p)
-        tem_bacia = any(("Bacia" in p["peca"]) or (CATALOGO_PECAS_HIDRO[p["peca"]]["dn_esg_mm"] >= 100) for p in lista_p)
-        dn_sub, decliv_sub, _ = _dim_tubo_esg(
-            soma_uhc, tem_bacia=tem_bacia, dn_min_mm=75 if d_no["tipo"] == "CAIXA_GORDURA" else 50,
-            dn_manual_mm=int(d_no.get("dn_manual_mm", 0) or 0),
-        )
-        comp_esg = 0.0
-        for p in lista_p:
-            sp = CATALOGO_PECAS_HIDRO[p["peca"]]
-            amb = amb_por_nome.get(p.get("ambiente", ""), {})
-            z_p0 = float(amb.get("nivel_piso", z_piso))
-            z_s = z_p0 - 0.12
-            z_d = float(d_no["z_inst"])
-            pts_e = [(float(p["cx"]), float(p["cy"]), z_p0), (float(p["cx"]), float(p["cy"]), z_s), (float(d_no["cx"]), float(d_no["cy"]), z_d)]
-            comp_e = _comprimento_polilinha_3d(pts_e)
-            comp_esg += comp_e
-            dn_ram = int(p.get("dn_esg_manual_mm", 0) or 0) or max(40, int(sp["dn_esg_mm"]))
-            metros_esg_dn[dn_ram] = metros_esg_dn.get(dn_ram, 0.0) + comp_e
-            rotas_3d["esg"].append({"pts": pts_e, "label": f"ESG {p['id']}→{dest_id} (DN {dn_ram}mm)", "dn": dn_ram})
-            _add_con("ESG", p.get("tipo_conexao_esg") or "Joelho 45°", dn_ram, 1)
-            _add_con("ESG", "Junção Y 45°", dn_sub, 1)
+    # 7. Esgoto Sanitário (ESG — NBR 8160) em Grafo Universal (HDP → HDP → Conexão/Tê/Curva → Caixas → Rede Pública!)
+    arestas_esg = [(o, d, rot, dnv) for o, d, s, rot, dnv in arestas_nos if s == "ESG"]
+    entradas_esg_por_no: dict[str, list[str]] = {}
+    for o_e, d_e, _, _ in arestas_esg:
+        entradas_esg_por_no.setdefault(d_e, []).append(o_e)
 
+    def _acumular_uhc_montante(el_id: str, visitados=None) -> tuple[int, bool, set[str], int]:
+        """Percorre todo o ramo a montante de `el_id` acumulando UHC, bacia sanitária, ambientes e qtd de pontos."""
+        if visitados is None:
+            visitados = set()
+        if el_id in visitados or el_id not in mapa_todos:
+            return 0, False, set(), 0
+        visitados.add(el_id)
+        el = mapa_todos[el_id]
+        uhc_tot = 0
+        tem_bac = False
+        ambs = set()
+        qtd_pts = 0
+        if el["ambiente"]:
+            ambs.add(el["ambiente"])
+        if el["classe"] == "HDP":
+            sp_e = CATALOGO_PECAS_HIDRO[el["obj"]["peca"]]
+            uhc_tot += int(sp_e["uhc"])
+            if ("Bacia" in el["obj"]["peca"]) or (int(sp_e["dn_esg_mm"]) >= 100):
+                tem_bac = True
+            qtd_pts += 1
+        for m_id in entradas_esg_por_no.get(el_id, []):
+            u_m, b_m, a_m, q_m = _acumular_uhc_montante(m_id, visitados)
+            uhc_tot += u_m
+            tem_bac = tem_bac or b_m
+            ambs.update(a_m)
+            qtd_pts += q_m
+        return uhc_tot, tem_bac, ambs, qtd_pts
+
+    tabela_esg: list[dict] = []
+    esg_por_destino: dict[str, dict] = {}
+
+    for o_id, d_id, rot_e, dn_ov_e in arestas_esg:
+        e_o, e_d = mapa_todos[o_id], mapa_todos[d_id]
+        uhc_o, bac_o, ambs_o, q_o = _acumular_uhc_montante(o_id)
+        dn_min_o = 75 if e_o["tipo"] == "CAIXA_GORDURA" else (100 if e_o["tipo"] in ("CAIXA_INSPECAO", "TUBO_QUEDA_ESG") else (int(CATALOGO_PECAS_HIDRO[e_o["obj"]["peca"]]["dn_esg_mm"]) if e_o["classe"] == "HDP" else 50))
+        dn_man_o = dn_ov_e or int(e_o["obj"].get("dn_esg_manual_mm", 0) if e_o["classe"] == "HDP" else e_o["obj"].get("dn_manual_mm", 0) or 0)
+        dn_seg, decliv_seg, _ = _dim_tubo_esg(max(1, uhc_o), tem_bacia=bac_o, dn_min_mm=max(40, dn_min_o), dn_manual_mm=dn_man_o)
+
+        zo_e = float(e_o["z_esg"])
+        zd_e = float(e_d["z_esg"])
+        # Se ambos estiverem na mesma cota, aplica queda geométrica mínima visual pela declividade
+        dist_xy_e = math.hypot(e_d["cx"] - e_o["cx"], e_d["cy"] - e_o["cy"])
+        if abs(zo_e - zd_e) < 0.005 and dist_xy_e > 0.05:
+            zd_e = round(zo_e - dist_xy_e * (decliv_seg / 100.0), 4)
+
+        if e_o["classe"] == "HDP":
+            z_piso_o = float(amb_por_nome.get(e_o["ambiente"], {}).get("nivel_piso", z_piso))
+            pts_e = [(e_o["cx"], e_o["cy"], z_piso_o), (e_o["cx"], e_o["cy"], zo_e), (e_d["cx"], e_d["cy"], zd_e)]
+        else:
+            pts_e = [(e_o["cx"], e_o["cy"], zo_e), (e_d["cx"], e_d["cy"], zd_e)]
+
+        comp_e = _comprimento_polilinha_3d(pts_e)
+        metros_esg_dn[dn_seg] = metros_esg_dn.get(dn_seg, 0.0) + comp_e
+        rotas_3d["esg"].append({"pts": pts_e, "label": f"ESG {o_id}→{d_id} (DN {dn_seg}mm | {uhc_o} UHC | i≥{decliv_seg:.0f}%)", "dn": dn_seg})
+
+        con_o = e_o["obj"].get("tipo_conexao_esg") if e_o["classe"] == "HDP" else e_o["obj"].get("tipo_conexao")
+        _add_con("ESG", con_o or "Joelho 45°", dn_seg, 1)
+        if len(entradas_esg_por_no.get(d_id, [])) >= 2 or e_d["tipo"] in ("CONEXAO_ESG", "TUBO_QUEDA_ESG"):
+            _add_con("ESG", e_d.get("tipo_conexao") or "Junção Y 45°", dn_seg, 1)
+
+        agg = esg_por_destino.setdefault(d_id, {"uhc": 0, "bac": False, "ambs": set(), "qtd": 0, "comp": 0.0, "dn_max": 40})
+        agg["uhc"] = max(agg["uhc"], _acumular_uhc_montante(d_id)[0])
+        agg["bac"] = agg["bac"] or bac_o
+        agg["ambs"].update(ambs_o)
+        agg["qtd"] += max(1, q_o)
+        agg["comp"] += comp_e
+        agg["dn_max"] = max(agg["dn_max"], dn_seg)
+
+    for d_id, agg in sorted(esg_por_destino.items(), key=lambda x: _chave_nat(x[0])):
+        ed = mapa_todos[d_id]
+        dn_f, decliv_f, _ = _dim_tubo_esg(agg["uhc"], tem_bacia=agg["bac"], dn_min_mm=agg["dn_max"])
         tabela_esg.append(
             {
-                "destino_caixa": f"{dest_id} ({d_no['tipo']})",
-                "ambientes": ", ".join(sorted({p["ambiente"] or "-" for p in lista_p})),
-                "qtd_pontos": len(lista_p),
-                "soma_uhc": soma_uhc,
-                "dn_subcoletor_mm": f"{dn_sub} mm",
-                "declividade_min_pct": f"{decliv_sub:.0f}%",
-                "comprimento_m": round(comp_esg, 1),
+                "destino_caixa": f"{d_id} ({ed['nome'][:24]})",
+                "ambientes": ", ".join(sorted(agg["ambs"])) or "-",
+                "qtd_pontos": agg["qtd"],
+                "soma_uhc": agg["uhc"],
+                "dn_subcoletor_mm": f"{dn_f} mm",
+                "declividade_min_pct": f"{decliv_f:.0f}%",
+                "comprimento_m": round(agg["comp"], 1),
                 "status": "✅ Conforme (NBR 8160)",
             }
         )
 
-    for orig_id, dest_id, sist, rot_s in arestas_nos:
-        if sist != "ESG":
-            continue
-        n_o, n_d = mapa_nos[orig_id], mapa_nos[dest_id]
-        pts_l = [(float(n_o["cx"]), float(n_o["cy"]), float(n_o["z_inst"])), (float(n_d["cx"]), float(n_d["cy"]), float(n_d["z_inst"]))]
-        comp_l = _comprimento_polilinha_3d(pts_l)
-        dn_l = int(n_o.get("dn_manual_mm", 0) or 0) or (75 if n_o["tipo"] == "CAIXA_GORDURA" else 100)
-        metros_esg_dn[dn_l] = metros_esg_dn.get(dn_l, 0.0) + comp_l
-        rotas_3d["esg"].append({"pts": pts_l, "label": f"Coletor ESG {orig_id}→{dest_id} (DN {dn_l}mm)", "dn": dn_l})
-        _add_con("ESG", n_o.get("tipo_conexao") or "Junção Y 45°", dn_l, 1)
-
+    # 8. Águas Pluviais (AP — NBR 10844) em Grafo Universal
     tabela_ap: list[dict] = []
     area_cobertura_m2 = sum(float(t.get("area", 0.0)) for t in dados.get("telhados", []) if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado")
     if area_cobertura_m2 <= 0.1:
@@ -1606,24 +1990,30 @@ def analisar_sistema_hidrossanitario(dados: dict, cfg_global: dict) -> dict:
     vazao_por_cond = round(vazao_ap_total_lmin / n_cond_ap, 1)
     dn_ap_rec, _ = _dim_condutor_ap(vazao_por_cond)
 
-    for dest_id, lista_p in sorted(pts_por_dest_ap.items(), key=lambda x: _chave_nat(x[0])):
-        d_no = mapa_nos[dest_id]
-        comp_ap = 0.0
-        for p in lista_p:
-            pts_a = [(float(p["cx"]), float(p["cy"]), z_topo_laje), (float(p["cx"]), float(p["cy"]), float(d_no["z_inst"])), (float(d_no["cx"]), float(d_no["cy"]), float(d_no["z_inst"]))]
-            comp_a = _comprimento_polilinha_3d(pts_a)
-            comp_ap += comp_a
-            metros_ap_dn[dn_ap_rec] = metros_ap_dn.get(dn_ap_rec, 0.0) + comp_a
-            rotas_3d["ap"].append({"pts": pts_a, "label": f"AP {p['id']}→{dest_id} (DN {dn_ap_rec}mm)", "dn": dn_ap_rec})
-            _add_con("AP", "Joelho 90°", dn_ap_rec, 2)
+    arestas_ap = [(o, d, rot, dnv) for o, d, s, rot, dnv in arestas_nos if s == "AP"]
+    ap_por_dest: dict[str, dict] = {}
+    for o_id, d_id, _, dn_ov_a in arestas_ap:
+        e_o, e_d = mapa_todos[o_id], mapa_todos[d_id]
+        dn_a = dn_ov_a or dn_ap_rec
+        pts_a = [(e_o["cx"], e_o["cy"], e_o["z_ap"]), (e_o["cx"], e_o["cy"], e_d["z_ap"]), (e_d["cx"], e_d["cy"], e_d["z_ap"])]
+        comp_a = _comprimento_polilinha_3d(pts_a)
+        metros_ap_dn[dn_a] = metros_ap_dn.get(dn_a, 0.0) + comp_a
+        rotas_3d["ap"].append({"pts": pts_a, "label": f"AP {o_id}→{d_id} (DN {dn_a}mm)", "dn": dn_a})
+        _add_con("AP", "Joelho 90°", dn_a, 2)
+        agg_a = ap_por_dest.setdefault(d_id, {"qtd": 0, "comp": 0.0, "dn": dn_a})
+        agg_a["qtd"] += 1
+        agg_a["comp"] += comp_a
+        agg_a["dn"] = max(agg_a["dn"], dn_a)
+
+    for d_id, agg_a in sorted(ap_por_dest.items(), key=lambda x: _chave_nat(x[0])):
         tabela_ap.append(
             {
-                "caixa_pluvial": dest_id,
-                "qtd_condutores": len(lista_p),
-                "area_contrib_m2": round(area_cobertura_m2 * (len(lista_p) / n_cond_ap), 1),
-                "vazao_l_min": round(vazao_por_cond * len(lista_p), 1),
-                "dn_condutor_mm": f"{dn_ap_rec} mm",
-                "comprimento_m": round(comp_ap, 1),
+                "caixa_pluvial": d_id,
+                "qtd_condutores": agg_a["qtd"],
+                "area_contrib_m2": round(area_cobertura_m2 * (agg_a["qtd"] / max(1, len(arestas_ap))), 1),
+                "vazao_l_min": round(vazao_por_cond * agg_a["qtd"], 1),
+                "dn_condutor_mm": f"{agg_a['dn']} mm",
+                "comprimento_m": round(agg_a["comp"], 1),
                 "status": "✅ Conforme (NBR 10844)",
             }
         )
@@ -1830,7 +2220,7 @@ def gerar_malhas_3d_hidraulica(dados: dict, cfg_global: dict) -> dict:
 
     malhas_nos = []
     marc_nos = []
-    tipos_tubo_con = {"SUBIDA_AF", "COLUNA_AF", "CONEXAO_AF", "SUBIDA_AQ", "COLUNA_AQ", "CONEXAO_AQ", "TUBO_QUEDA_ESG", "CONEXAO_ESG"}
+    tipos_tubo_con = {"SUBIDA_AF", "COLUNA_AF", "CONEXAO_AF", "SUBIDA_AQ", "COLUNA_AQ", "CONEXAO_AQ", "TUBO_QUEDA_ESG", "CONEXAO_ESG", "CONEXAO_AP"}
     for n in nos:
         spec = CATALOGO_NOS_HIDRO.get(n["tipo"], CATALOGO_NOS_HIDRO["COLUNA_AF"])
         cx, cy, z_inst = float(n["cx"]), float(n["cy"]), float(n["z_inst"])
