@@ -170,8 +170,76 @@ def renderizar_aba_hidraulica(
                     limpar_cache_fn()
                 st.rerun()
 
-        st.markdown("**Tabela de Nós, Subidas/Quedas, Caixas & Conexões Tê (1 Montante → até 2 Jusantes — também editáveis clicando no 3D `HDN:`):**")
-        ids_nos = [""] + [n["id"] for n in nos]
+        # Conector Rápido em Sequência (Montante -> Jusante) para Esgoto, Água Fria, Água Quente e Pluvial!
+        els_unif = mhidro.listar_todos_elementos_hidro(dados, cfg)
+        mapa_lbl_el = {x["id"]: x["label"] for x in els_unif}
+        ids_todos = [""] + [x["id"] for x in els_unif]
+
+        with st.expander("🔗 Conectar Ramal Inteiro em Sequência (Montante ➔ Jusante: Ralos ➔ Conexões/Tês/Curvas ➔ Caixas ➔ Rede)", expanded=False):
+            st.caption(
+                "Escolha a rede e selecione os pontos/conexões/caixas na **ordem exata do fluxo** "
+                "(ex. Esgoto: `HD16 (Ralo Seco)` → `HD15 (Ralo Sifonado)` → `CESG01 (Tê/Curva)` → `CXI01` → `REDE01`). "
+                "Dica: na aba **🧊 Maquete 3D**, você também pode clicar em **🔗 Ligar Hidráulica em Sequência** para ir clicando nos pontos diretamente no 3D!"
+            )
+            sq1, sq2, sq3 = st.columns([0.9, 0.8, 2.3])
+            rede_seq = sq1.selectbox("Rede:", ["ESG", "AF", "AQ", "AP"], key="hid_seq_rede")
+            dn_seq = sq2.selectbox("DN Manual (mm) [0=Auto]:", chidro.OPCOES_DN_HIDRO_MM, key="hid_seq_dn")
+            seq_escolhida = sq3.multiselect(
+                "Ordem Montante ➔ Jusante (clique na sequência do fluxo):",
+                options=[x["id"] for x in els_unif],
+                format_func=lambda cid: mapa_lbl_el.get(cid, cid),
+                key="hid_seq_ms",
+            )
+            if len(seq_escolhida) >= 2:
+                st.info("Fluxo previsto: **" + " ➔ ".join(seq_escolhida) + "**")
+            if st.button("🔗 Ligar Sequência Completa Agora", type="primary", use_container_width=True, disabled=(len(seq_escolhida) < 2), key="btn_ligar_seq_hid"):
+                pares_s = [(seq_escolhida[i], seq_escolhida[i + 1]) for i in range(len(seq_escolhida) - 1)]
+                ok_s, msg_s = mhidro.aplicar_sequencia_ligacoes_hidro(dados, cfg, pares_s, rede=rede_seq, dn_mm=int(dn_seq))
+                st.session_state["versao_editor_hidro"] = st.session_state.get("versao_editor_hidro", 0) + 1
+                if limpar_cache_fn:
+                    limpar_cache_fn()
+                st.toast(msg_s, icon="🔗" if ok_s else "⚠️")
+                st.rerun()
+
+            ligs_at = dados.get("hidro_ligacoes", [])
+            if ligs_at:
+                st.markdown(f"**Trechos Ligados em Sequência ({len(ligs_at)}):**")
+                df_ligs = pd.DataFrame([
+                    {"ativo": bool(x.get("ativo", True)), "id": x["id"], "rede": x["rede"], "origem": x["origem"], "destino": x["destino"], "dn_mm": int(x.get("dn_mm", 0) or 0)}
+                    for x in ligs_at
+                ])
+                ed_ligs = st.data_editor(
+                    df_ligs,
+                    use_container_width=True,
+                    hide_index=True,
+                    num_rows="dynamic",
+                    key=f"ed_hidro_ligs_v{st.session_state.get('versao_editor_hidro', 0)}",
+                    column_config={
+                        "ativo": st.column_config.CheckboxColumn("Ativo"),
+                        "id": st.column_config.TextColumn("ID", disabled=True),
+                        "rede": st.column_config.SelectboxColumn("Rede", options=["ESG", "AF", "AQ", "AP"]),
+                        "origem": st.column_config.SelectboxColumn("Montante (De)", options=ids_todos),
+                        "destino": st.column_config.SelectboxColumn("Jusante (Para)", options=ids_todos),
+                        "dn_mm": st.column_config.SelectboxColumn("DN (mm)", options=chidro.OPCOES_DN_HIDRO_MM),
+                    },
+                )
+                novas_ligs = []
+                for idx_l, rl in ed_ligs.iterrows():
+                    o_l = str(rl.get("origem") or "").strip().upper()
+                    d_l = str(rl.get("destino") or "").strip().upper()
+                    if o_l and d_l and o_l != d_l:
+                        novas_ligs.append({
+                            "id": str(rl.get("id") or f"LIG{idx_l + 1:02d}").strip().upper(),
+                            "ativo": bool(rl.get("ativo", True)),
+                            "rede": str(rl.get("rede") or "ESG").upper(),
+                            "origem": o_l,
+                            "destino": d_l,
+                            "dn_mm": int(rl.get("dn_mm") or 0),
+                        })
+                dados["hidro_ligacoes"] = novas_ligs
+
+        st.markdown("**Tabela de Nós, Subidas/Quedas, Caixas & Conexões Tê (1 Montante → até 2 Jusantes — aceita qualquer Nó ou Ponto HDP!):**")
+        ids_nos = ids_todos
         df_nos = pd.DataFrame(
             [
                 {
@@ -257,11 +325,43 @@ def renderizar_aba_hidraulica(
                     limpar_cache_fn()
                 st.rerun()
 
+        with st.expander("🔄 Converter Ponto (HDP) em Conexão Tê / Curva / Caixa (HDN) — ou Converter Nó em Ponto", expanded=False):
+            cv1, cv2 = st.columns(2)
+            with cv1:
+                st.markdown("**Ponto (`HDP`) ➔ Nó / Conexão / Tê / Caixa (`HDN`):**")
+                if pts:
+                    pt_conv_sel = st.selectbox("Ponto a converter:", [p["id"] for p in pts], format_func=lambda pid: f"{pid} — {next((x['peca'] for x in pts if x['id']==pid), '')}", key="hid_conv_pt_id")
+                    tp_no_conv = st.selectbox("Novo Tipo de Nó:", chidro.OPCOES_TIPO_NO_HIDRO, index=chidro.OPCOES_TIPO_NO_HIDRO.index("CONEXAO_ESG") if "CONEXAO_ESG" in chidro.OPCOES_TIPO_NO_HIDRO else 0, key="hid_conv_no_tp")
+                    con_conv = st.selectbox("Tipo de Conexão:", chidro.OPCOES_CONEXAO_HIDRO, index=chidro.OPCOES_CONEXAO_HIDRO.index("Tê 90° (Saída Lateral — 2 Jusantes)") if "Tê 90° (Saída Lateral — 2 Jusantes)" in chidro.OPCOES_CONEXAO_HIDRO else 0, key="hid_conv_no_con")
+                    dn_conv = st.selectbox("DN Manual (mm) [0=Auto]:", chidro.OPCOES_DN_HIDRO_MM, key="hid_conv_no_dn")
+                    if st.button("🔄 Converter Ponto em Nó / Conexão", type="primary", use_container_width=True, key="btn_conv_hdp_hdn"):
+                        ok_c, msg_c, _ = mhidro.converter_ponto_para_no(dados, cfg, pt_conv_sel, novo_tipo_no=tp_no_conv, tipo_conexao=con_conv, dn_manual_mm=int(dn_conv))
+                        st.session_state["versao_editor_hidro"] = st.session_state.get("versao_editor_hidro", 0) + 1
+                        if limpar_cache_fn:
+                            limpar_cache_fn()
+                        st.toast(msg_c, icon="🔄" if ok_c else "⚠️")
+                        st.rerun()
+                else:
+                    st.caption("Sem pontos cadastrados.")
+            with cv2:
+                st.markdown("**Nó (`HDN`) ➔ Peça / Ralo / Ramal (`HDP`):**")
+                if nos:
+                    no_conv_sel = st.selectbox("Nó a converter:", [n["id"] for n in nos], format_func=lambda nid: f"{nid} — {next((x['nome'] for x in nos if x['id']==nid), '')}", key="hid_conv_no_id")
+                    pc_conv = st.selectbox("Nova Peça / Ralo / Ramal:", chidro.OPCOES_PECAS_HIDRO, key="hid_conv_pt_pc")
+                    if st.button("🔄 Converter Nó em Ponto / Peça", use_container_width=True, key="btn_conv_hdn_hdp"):
+                        ok_c2, msg_c2, _ = mhidro.converter_no_para_ponto(dados, cfg, no_conv_sel, nova_peca=pc_conv)
+                        st.session_state["versao_editor_hidro"] = st.session_state.get("versao_editor_hidro", 0) + 1
+                        if limpar_cache_fn:
+                            limpar_cache_fn()
+                        st.toast(msg_c2, icon="🔄" if ok_c2 else "⚠️")
+                        st.rerun()
+
         if pts:
-            cols_af_opts = [""] + [n["id"] for n in nos if n["tipo"] in ("COLUNA_AF", "SUBIDA_AF", "CONEXAO_AF", "RESERVATORIO")]
-            cols_aq_opts = [""] + [n["id"] for n in nos if n["tipo"] in ("AQUECEDOR", "COLUNA_AQ", "SUBIDA_AQ", "CONEXAO_AQ")]
-            dest_esg_opts = [""] + [n["id"] for n in nos if n["tipo"] in ("CAIXA_GORDURA", "CAIXA_INSPECAO", "TUBO_QUEDA_ESG", "CONEXAO_ESG", "REDE_PUBLICA")]
-            dest_ap_opts = [""] + [n["id"] for n in nos if n["tipo"] in ("CAIXA_PLUVIAL", "REDE_PUBLICA")]
+            todos_dest_opts = [""] + [n["id"] for n in nos] + [p["id"] for p in pts]
+            cols_af_opts = todos_dest_opts
+            cols_aq_opts = todos_dest_opts
+            dest_esg_opts = todos_dest_opts
+            dest_ap_opts = todos_dest_opts
 
             df_pts = pd.DataFrame(
                 [

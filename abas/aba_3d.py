@@ -60,6 +60,7 @@ def _filtrar_ativos_pavimento(pav: dict) -> dict:
         "marmoraria": [mr for mr in pav.get("marmoraria", []) if mr.get("ativo", True)],
         "hidro_nos": pav.get("hidro_nos", []),
         "hidro_pontos": [hp for hp in pav.get("hidro_pontos", []) if hp.get("ativo", True)],
+        "hidro_ligacoes": [lg for lg in pav.get("hidro_ligacoes", []) if lg.get("ativo", True)],
         "telhados": [
             t for t in pav.get("telhados", [])
             if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"
