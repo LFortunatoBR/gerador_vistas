@@ -954,14 +954,118 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
     return False
 
 
-def _carregar_bytes_dxf(conteudo: bytes):
-    """Carrega o DXF em memória sem apagar dados_planta já abertos do Neon ou .bim.json."""
+def _inspecionar_dxf_fallback_rapido(conteudo: bytes) -> dict:
+    """
+    Fallback resiliente para DXFs muito grandes (20MB+) ou com entidades fora do padrão:
+    extrai layers da seção TABLES / ENTITIES diretamente sem depender de parse estrito,
+    usando ezdxf.recover como segunda tentativa antes do scanner textual.
+    """
+    layers_set: set[str] = set()
+    # Tentativa 1: ezdxf.recover (aceita DXFs corrompidos/exportados de outros CADs)
+    try:
+        import ezdxf
+        from ezdxf import recover
+        with tempfile.NamedTemporaryFile(suffix=".dxf", delete=False) as tf:
+            tf.write(conteudo)
+            tmp_path = tf.name
+        try:
+            doc, _ = recover.readfile(tmp_path)
+            for ly in doc.layers:
+                nome_l = str(getattr(ly.dxf, "name", "") or "").strip()
+                if nome_l:
+                    layers_set.add(nome_l)
+            for ent in doc.modelspace():
+                nome_l = str(getattr(ent.dxf, "layer", "") or "").strip()
+                if nome_l:
+                    layers_set.add(nome_l)
+        finally:
+            try:
+                os.remove(tmp_path)
+            except Exception:
+                pass
+    except Exception:
+        pass
+
+    # Tentativa 2: scanner textual rápido para código de grupo 8 (Layer) em DXF ASCII
+    if not layers_set:
+        try:
+            txt = conteudo.decode("utf-8", errors="ignore")
+            linhas = txt.splitlines()
+            n_l = len(linhas)
+            for idx_l in range(0, n_l - 1, 2):
+                if linhas[idx_l].strip() == "8":
+                    cand = linhas[idx_l + 1].strip()
+                    if cand and len(cand) <= 64 and not cand.startswith("$"):
+                        layers_set.add(cand)
+        except Exception:
+            pass
+
+    layers_ord = sorted(layers_set, key=lambda s: s.upper())
+    sug = {k: [] for k in ("paredes", "portas", "janelas", "soleiras", "telhados", "pilares", "vigas", "eletrica", "textos")}
+    for ly in layers_ord:
+        ln = mdxf.normalizar_texto(ly)
+        if any(k in ln for k in ("PARED", "ALVEN", "WALL")) and not any(ex in ln for ex in ("COTA", "TEXT", "HACH")):
+            sug["paredes"].append(ly)
+        elif any(k in ln for k in ("PORTA", "DOOR")):
+            sug["portas"].append(ly)
+        elif any(k in ln for k in ("JANEL", "WIND", "ESQUAD")):
+            sug["janelas"].append(ly)
+        elif any(k in ln for k in ("SOLEIR", "DIVIS")):
+            sug["soleiras"].append(ly)
+        elif any(k in ln for k in ("TELH", "COBERT", "ROOF")):
+            sug["telhados"].append(ly)
+        elif any(k in ln for k in ("PILAR", "COLUN")):
+            sug["pilares"].append(ly)
+        elif "VIGA" in ln:
+            sug["vigas"].append(ly)
+        elif any(k in ln for k in ("ELETR", "TOMAD", "INTERR")):
+            sug["eletrica"].append(ly)
+        elif any(k in ln for k in ("TEXT", "AMBIENT", "NOME", "TXT")):
+            sug["textos"].append(ly)
+
+    return {"layers": layers_ord, "sugestoes": sug}
+
+
+def _carregar_bytes_dxf(conteudo: bytes, forcar: bool = False):
+    """Carrega e inspeciona o DXF em memória sem apagar dados_planta já abertos do Neon ou .bim.json."""
+    if not conteudo:
+        return
     h = hashlib.md5(conteudo).hexdigest()[:10]
-    if h != st.session_state.dxf_hash:
+    if forcar or h != st.session_state.dxf_hash or not st.session_state.get("inspecao"):
         st.session_state.dxf_bytes = conteudo
         st.session_state.dxf_hash = h
-        st.session_state.inspecao = mdxf.inspecionar_dxf(conteudo)
-        st.session_state.versao_widgets_dxf += 1
+        st.session_state["erro_leitura_dxf"] = ""
+        tam_mb = len(conteudo) / (1024.0 * 1024.0)
+        with st.spinner(f"Lendo e inspecionando arquivo DXF ({tam_mb:.1f} MB)..."):
+            insp_res = None
+            err_msg = ""
+            try:
+                insp_res = mdxf.inspecionar_dxf(conteudo)
+            except Exception as exc:
+                err_msg = f"{type(exc).__name__}: {exc}"
+
+            if not insp_res or not insp_res.get("layers"):
+                try:
+                    insp_fb = _inspecionar_dxf_fallback_rapido(conteudo)
+                    if insp_fb.get("layers"):
+                        insp_res = insp_fb
+                        if err_msg:
+                            st.session_state["erro_leitura_dxf"] = (
+                                f"DXF lido em modo de recuperação ({len(insp_fb['layers'])} layers). Aviso original: {err_msg}"
+                            )
+                except Exception as exc2:
+                    err_msg = f"{err_msg} | Fallback: {type(exc2).__name__}: {exc2}".strip(" |")
+
+            if insp_res and insp_res.get("layers"):
+                st.session_state.inspecao = insp_res
+                st.session_state.versao_widgets_dxf += 1
+            else:
+                st.session_state.inspecao = None
+                st.session_state["erro_leitura_dxf"] = (
+                    f"Não foi possível extrair layers deste DXF ({tam_mb:.1f} MB). "
+                    + (f"Detalhe: {err_msg}. " if err_msg else "")
+                    + "Verifique se o arquivo foi salvo em DXF ASCII (ex.: AutoCAD 2010/2018 DXF) e rode PURGE no AutoCAD para reduzir blocos pesados."
+                )
 
 
 def _defaults_layer_com_memoria(chave: str, layers_disp: list[str], sugestoes: dict, mapa_salvo: dict) -> list[str]:
@@ -1056,7 +1160,7 @@ with st.sidebar:
             )
         up_json = st.file_uploader("Abrir Projeto (.bim.json)", type=["json"], key="up_json_proj")
         if up_json and st.button("Carregar JSON", use_container_width=True):
-            pacote = json.loads(up_json.read().decode("utf-8"))
+            pacote = json.loads(up_json.getvalue().decode("utf-8"))
             st.session_state.dados_planta = pacote["dados_planta"]
             st.session_state.cfg_global = pacote.get("cfg_global", {})
             _garantir_estrutura_cfg()
@@ -1078,9 +1182,26 @@ with st.sidebar:
 
     st.divider()
     st.subheader("📐 Planta Baixa AutoCAD (.DXF)")
-    up_dxf = st.file_uploader("Upload / Atualizar arquivo .dxf", type=["dxf"])
+    up_dxf = st.file_uploader("Upload / Atualizar arquivo .dxf", type=["dxf"], key="up_dxf_planta")
     if up_dxf is not None:
-        _carregar_bytes_dxf(up_dxf.read())
+        raw_dxf = up_dxf.getvalue()
+        if raw_dxf:
+            if len(raw_dxf) > 15 * 1024 * 1024:
+                st.warning(
+                    f"Arquivo DXF grande ({len(raw_dxf) / (1024 * 1024):.1f} MB). "
+                    "A leitura pode levar alguns segundos; no AutoCAD, usar `PURGE` e remover blocos de vegetação deixa a sincronização muito mais rápida."
+                )
+            _carregar_bytes_dxf(raw_dxf)
+            if not st.session_state.inspecao:
+                if st.button("🔍 Tentar Ler / Inspecionar DXF Novamente", use_container_width=True, key="btn_retry_insp_dxf"):
+                    _carregar_bytes_dxf(raw_dxf, forcar=True)
+                    st.rerun()
+
+    if st.session_state.get("erro_leitura_dxf"):
+        if st.session_state.inspecao:
+            st.warning(st.session_state["erro_leitura_dxf"])
+        else:
+            st.error(st.session_state["erro_leitura_dxf"])
 
     if st.button("⚡ Carregar Planta Exemplo (Teste Rápido)", use_container_width=True):
         _carregar_bytes_dxf(mdxf.gerar_dxf_exemplo())
