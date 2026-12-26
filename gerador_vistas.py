@@ -4,7 +4,9 @@ import inspect
 import io
 import json
 import math
+import os
 import re
+import tempfile
 import zipfile
 import pandas as pd
 import plotly.graph_objects as go
@@ -21,7 +23,13 @@ import motor_planta_moveis_2d as mp2d
 import motor_vistas_cortes as mvc
 
 from core import projeto_schema as pschema
-from motores import motor_dxf_otimizador as mdxf_opt
+try:
+    from motores import motor_dxf_otimizador as mdxf_opt
+except Exception:
+    try:
+        import motor_dxf_otimizador as mdxf_opt
+    except Exception:
+        mdxf_opt = None
 from motores import motor_eletrica_nbr5410 as mel
 from motores import motor_gesso_iluminacao as mgl
 from motores import motor_hidraulica as mhidro
@@ -1034,6 +1042,8 @@ def _inspecionar_dxf_fallback_rapido(conteudo: bytes) -> dict:
 
 def _preparar_dxf_para_processamento(dxf_bytes: bytes, mapa_layers: dict) -> bytes:
     """Recorta o DXF somente para as layers mapeadas + blocos referenciados antes de chamar ezdxf."""
+    if mdxf_opt is None:
+        return dxf_bytes
     ent_cfg = st.session_state.cfg_global.get("entrada_dxf", {})
     if not bool(ent_cfg.get("filtrar_layers_no_sync", True)):
         return dxf_bytes
@@ -1053,7 +1063,7 @@ def _carregar_bytes_dxf(conteudo: bytes, forcar: bool = False):
     if not conteudo:
         return
     ent_cfg = st.session_state.cfg_global.get("entrada_dxf", {})
-    usar_otim = bool(ent_cfg.get("otimizar_dxf", True))
+    usar_otim = (mdxf_opt is not None) and bool(ent_cfg.get("otimizar_dxf", True))
     max_ent_blk = int(ent_cfg.get("max_entidades_bloco", 400))
     h_raw = hashlib.md5(conteudo).hexdigest()[:10]
     chave_cfg = f"{h_raw}_{int(usar_otim)}_{max_ent_blk}"
@@ -1063,14 +1073,15 @@ def _carregar_bytes_dxf(conteudo: bytes, forcar: bool = False):
         st.session_state["erro_leitura_dxf"] = ""
         st.session_state["stats_otim_dxf"] = None
         tam_mb = len(conteudo) / (1024.0 * 1024.0)
+        msg_spin = f"Otimizando e inspecionando DXF ({tam_mb:.1f} MB)..." if usar_otim else f"Lendo e inspecionando DXF ({tam_mb:.1f} MB)..."
 
-        with st.spinner(f"Otimizando e inspecionando DXF ({tam_mb:.1f} MB)..."):
+        with st.spinner(msg_spin):
             insp_res = None
             err_msg = ""
             bytes_finais = conteudo
 
             # Caminho 1 (Ultra-rápido em Python puro — não chama ezdxf no arquivo bruto!)
-            if usar_otim and not mdxf_opt.eh_dxf_binario(conteudo):
+            if usar_otim and mdxf_opt is not None and not mdxf_opt.eh_dxf_binario(conteudo):
                 try:
                     res_opt = mdxf_opt.otimizar_e_inspecionar_dxf(
                         conteudo,
@@ -1233,9 +1244,15 @@ with st.sidebar:
     st.subheader("📐 Planta Baixa AutoCAD (.DXF)")
     ent_opt_cfg = st.session_state.cfg_global["entrada_dxf"]
     with st.expander("⚡ Otimização DXF (Vegetação / Blocos Pesados)", expanded=False):
+        if mdxf_opt is None:
+            st.info(
+                "Modo padrão ativo (fallback seguro): `motores/motor_dxf_otimizador.py` não foi encontrado. "
+                "A leitura e a sincronização continuam funcionando normalmente pelo `motor_dxf.py`."
+            )
         ent_opt_cfg["otimizar_dxf"] = st.checkbox(
             "Ignorar vegetação, carros, hachuras e blocos pesados automaticamente",
             value=bool(ent_opt_cfg.get("otimizar_dxf", True)),
+            disabled=(mdxf_opt is None),
             key="chk_otim_dxf_auto",
         )
         ent_opt_cfg["max_entidades_bloco"] = st.number_input(
@@ -1244,11 +1261,13 @@ with st.sidebar:
             max_value=5000,
             value=int(ent_opt_cfg.get("max_entidades_bloco", 400)),
             step=50,
+            disabled=(mdxf_opt is None),
             key="num_max_ent_blk",
         )
         ent_opt_cfg["filtrar_layers_no_sync"] = st.checkbox(
             "Filtrar somente layers mapeadas ao Processar / Sincronizar (muito mais rápido)",
             value=bool(ent_opt_cfg.get("filtrar_layers_no_sync", True)),
+            disabled=(mdxf_opt is None),
             key="chk_filtrar_layers_sync",
         )
 
