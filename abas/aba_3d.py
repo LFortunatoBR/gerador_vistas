@@ -19,7 +19,7 @@ _CHAVES_VIS_3D = {
     "vis3d_hidro_esg": True,
     "vis3d_hidro_ap": True,
     "vis3d_hidro_pecas": True,
-    "vis3d_clash_mep": True,
+    "vis3d_clash_mep": False,
 }
 
 
@@ -39,7 +39,7 @@ def _aplicar_preset_edicao() -> None:
     st.session_state["vis3d_moveis"] = True
     st.session_state["vis3d_infra"] = True
     st.session_state["vis3d_hidro"] = True
-    for k in ("vis3d_hidro_af", "vis3d_hidro_aq", "vis3d_hidro_esg", "vis3d_hidro_ap", "vis3d_hidro_pecas", "vis3d_clash_mep"):
+    for k in ("vis3d_hidro_af", "vis3d_hidro_aq", "vis3d_hidro_esg", "vis3d_hidro_ap", "vis3d_hidro_pecas"):
         st.session_state[k] = True
 
 
