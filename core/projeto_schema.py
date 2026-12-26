@@ -26,6 +26,7 @@ CHAVES_ELEMENTOS_PAVIMENTO = (
     "revestimentos_ambientes",
     "hidro_nos",
     "hidro_pontos",
+    "hidro_ligacoes",
     "detalhes_executivo",
 )
 
