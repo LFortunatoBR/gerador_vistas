@@ -151,6 +151,7 @@ def _montar_catalogos(dados: dict, opcoes_ele_4x2=None, opcoes_ele_4x4=None) -> 
     cat_qdr = {
         "tipos": ["ENTRADA", "QDG", "QDS"],
         "pais": [""] + todos_ids_q,
+        "rotas_alim": ["Teto / Acima do Gesso", "Embaixo do Chão (Piso / Subterrâneo)"],
         "sistemas": sistemas_q,
         "disjuntores_entrada": disjs_ent,
         "sistema_atual": str(ce_atual.get("sistema_fornecimento") or "Bifásico 127/220V (2F+N+T)"),
@@ -319,6 +320,7 @@ def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
             "tipo": str(q.get("tipo") or "QDS").upper(),
             "nome": str(q.get("nome") or q["id"]),
             "pai_id": str(q.get("pai_id") or ""),
+            "rota_alimentacao": str(q.get("rota_alimentacao") or "Teto / Acima do Gesso"),
             "ambiente": str(q.get("ambiente") or ""),
             "cx": round(float(q.get("cx", 2.0)), 4),
             "cy": round(float(q.get("cy", 2.0)), 4),
@@ -858,6 +860,7 @@ _TEMPLATE_HTML_MODAL_3D = """
                 tipo: tipoEl ? tipoEl.value : 'QDS',
                 nome: parentDoc.getElementById('gv-qdr-nome').value,
                 pai_id: ehEnt ? '' : (parentDoc.getElementById('gv-qdr-pai') ? parentDoc.getElementById('gv-qdr-pai').value : 'QDG'),
+                rota_alimentacao: ehEnt ? '' : (parentDoc.getElementById('gv-qdr-rota') ? parentDoc.getElementById('gv-qdr-rota').value : 'Teto / Acima do Gesso'),
                 ambiente_sel: parentDoc.getElementById('gv-qdr-amb-sel').value,
                 novo_nome_amb: parentDoc.getElementById('gv-qdr-amb-rename').value,
                 cx: lerNum('gv-qdr-cx', 2.0),
@@ -1667,6 +1670,12 @@ _TEMPLATE_HTML_MODAL_3D = """
                             <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Reserva (%):</label>
                             <input id="gv-qdr-res" type="number" min="0" max="100" step="5" value="${Number(info.reserva_pct || 25).toFixed(0)}" style="width:100%; box-sizing:border-box; background:#020617; color:#4ade80; border:1px solid #475569; border-radius:6px; padding:6px; text-align:center; font-weight:bold;" />
                         </div>
+                    </div>
+                    <div style="margin-bottom:8px;">
+                        <label style="display:block; font-size:11px; color:#fde047; margin-bottom:3px;">Passagem do Eletroduto Alimentador (Pai → este Quadro):</label>
+                        <select id="gv-qdr-rota" style="width:100%; background:#0f172a; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:6px;">
+                            ${montarOpts(catQ.rotas_alim || ['Teto / Acima do Gesso', 'Embaixo do Chão (Piso / Subterrâneo)'], info.rota_alimentacao || 'Teto / Acima do Gesso')}
+                        </select>
                     </div>
                     <div style="display:flex; gap:16px; font-size:12px; color:#e2e8f0;">
                         <label style="cursor:pointer;"><input id="gv-qdr-dps" type="checkbox" ${info.tem_dps ? 'checked' : ''} /> Proteção Surtos (DPS)</label>

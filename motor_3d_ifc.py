@@ -1088,20 +1088,38 @@ def criar_figura_3d_plotly(
         redes_3d = modelo_3d.get("eletrodutos_3d", {})
         alims_3d = redes_3d.get("alimentadores", [])
         if alims_3d:
-            ax_l, ay_l, az_l = [], [], []
-            for al in alims_3d:
-                for pt in al.get("pts", []):
-                    ax_l.append(pt[0]); ay_l.append(pt[1]); az_l.append(pt[2])
-                ax_l.append(None); ay_l.append(None); az_l.append(None)
-            fig.add_trace(
-                go.Scatter3d(
-                    x=ax_l, y=ay_l, z=az_l, mode="lines",
-                    line=dict(color="#dc2626", width=5.0),
-                    name="Alimentadores Elétricos (Entrada→QDG→QDS)",
-                    legendgroup="eletrodutos_3d",
-                    hoverinfo="skip",
+            al_teto = [al for al in alims_3d if al.get("passagem") != "chao"]
+            al_chao = [al for al in alims_3d if al.get("passagem") == "chao"]
+            if al_teto:
+                ax_l, ay_l, az_l = [], [], []
+                for al in al_teto:
+                    for pt in al.get("pts", []):
+                        ax_l.append(pt[0]); ay_l.append(pt[1]); az_l.append(pt[2])
+                    ax_l.append(None); ay_l.append(None); az_l.append(None)
+                fig.add_trace(
+                    go.Scatter3d(
+                        x=ax_l, y=ay_l, z=az_l, mode="lines",
+                        line=dict(color="#dc2626", width=5.0),
+                        name="Alimentadores Elétricos (Teto / Acima do Gesso)",
+                        legendgroup="eletrodutos_3d",
+                        hoverinfo="skip",
+                    )
                 )
-            )
+            if al_chao:
+                sx_l, sy_l, sz_l = [], [], []
+                for al in al_chao:
+                    for pt in al.get("pts", []):
+                        sx_l.append(pt[0]); sy_l.append(pt[1]); sz_l.append(pt[2])
+                    sx_l.append(None); sy_l.append(None); sz_l.append(None)
+                fig.add_trace(
+                    go.Scatter3d(
+                        x=sx_l, y=sy_l, z=sz_l, mode="lines",
+                        line=dict(color="#991b1b", width=5.5, dash="dash"),
+                        name="Alimentadores Elétricos (Embaixo do Chão / Subterrâneo)",
+                        legendgroup="eletrodutos_3d",
+                        hoverinfo="skip",
+                    )
+                )
 
         circs_3d = redes_3d.get("circuitos", [])
         if circs_3d:

@@ -745,6 +745,8 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         q_alvo["tipo"] = tipo_n
         q_alvo["nome"] = str(cmd.get("nome", q_alvo.get("nome", qid))).strip() or qid
         q_alvo["pai_id"] = "" if tipo_n == "ENTRADA" else str(cmd.get("pai_id", q_alvo.get("pai_id", "QDG"))).strip()
+        if tipo_n != "ENTRADA":
+            q_alvo["rota_alimentacao"] = mel._normalizar_rota_alimentador(cmd.get("rota_alimentacao", q_alvo.get("rota_alimentacao")))
         q_alvo["ambiente"] = amb_final
         q_alvo["cx"] = round(float(cmd.get("cx", q_alvo.get("cx", 2.0))), 4)
         q_alvo["cy"] = round(float(cmd.get("cy", q_alvo.get("cy", 2.0))), 4)
