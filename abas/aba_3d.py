@@ -13,6 +13,13 @@ _CHAVES_VIS_3D = {
     "vis3d_estrutura": True,
     "vis3d_moveis": True,
     "vis3d_infra": True,
+    "vis3d_hidro": True,
+    "vis3d_hidro_af": True,
+    "vis3d_hidro_aq": True,
+    "vis3d_hidro_esg": True,
+    "vis3d_hidro_ap": True,
+    "vis3d_hidro_pecas": True,
+    "vis3d_clash_mep": True,
 }
 
 
@@ -31,6 +38,9 @@ def _aplicar_preset_edicao() -> None:
     st.session_state["vis3d_estrutura"] = True
     st.session_state["vis3d_moveis"] = True
     st.session_state["vis3d_infra"] = True
+    st.session_state["vis3d_hidro"] = True
+    for k in ("vis3d_hidro_af", "vis3d_hidro_aq", "vis3d_hidro_esg", "vis3d_hidro_ap", "vis3d_hidro_pecas", "vis3d_clash_mep"):
+        st.session_state[k] = True
 
 
 def _aplicar_preset_completo() -> None:
@@ -47,6 +57,7 @@ def _filtrar_ativos_pavimento(pav: dict) -> dict:
         "gesso_complexo": [g for g in pav.get("gesso_complexo", []) if g.get("ativo", True)],
         "iluminacao": [il for il in pav.get("iluminacao", []) if il.get("ativo", True)],
         "hvac": [eq for eq in pav.get("hvac", []) if eq.get("ativo", True)],
+        "marmoraria": [mr for mr in pav.get("marmoraria", []) if mr.get("ativo", True)],
         "hidro_nos": [hn for hn in pav.get("hidro_nos", []) if hn.get("ativo", True)],
         "hidro_pontos": [hp for hp in pav.get("hidro_pontos", []) if hp.get("ativo", True)],
         "telhados": [
@@ -72,6 +83,13 @@ def construir_modelo_3d_empilhado(dados: dict, cfg: dict, m3d_mod, modelo_ativo:
     moveis_tot = []
     ilum_tot = []
     hvac_tot = []
+    quadros_tot = []
+    marm_tot = []
+    nos_hid_tot = []
+    pts_hid_tot = []
+    eletrodutos_tot = {"alimentadores": [], "circuitos": []}
+    tubulacoes_tot = {"af": [], "aq": [], "esg": [], "ap": []}
+    colisoes_tot = []
     tel_lista, tel_faces, tel_oitoes = [], [], []
     z_base_tels, z_cum_tels, h_cum_tels = [], [], []
 
@@ -92,6 +110,11 @@ def construir_modelo_3d_empilhado(dados: dict, cfg: dict, m3d_mod, modelo_ativo:
         for k_m, lst_m in mod_p.get("malhas", {}).items():
             malhas_tot.setdefault(k_m, []).extend(lst_m)
         contornos_tot.extend(mod_p.get("contornos_base", []))
+        for ch_e in ("alimentadores", "circuitos"):
+            eletrodutos_tot[ch_e].extend(mod_p.get("eletrodutos_3d", {}).get(ch_e, []))
+        for ch_h in ("af", "aq", "esg", "ap"):
+            tubulacoes_tot[ch_h].extend(mod_p.get("tubulacoes_3d", {}).get(ch_h, []))
+        colisoes_tot.extend(mod_p.get("colisoes_mep", []))
 
         ti = mod_p.get("telhado_info", {})
         if ti.get("lista"):
@@ -110,6 +133,10 @@ def construir_modelo_3d_empilhado(dados: dict, cfg: dict, m3d_mod, modelo_ativo:
             moveis_tot.extend(mod_p.get("pontos_moveis", []))
             ilum_tot.extend(mod_p.get("pontos_iluminacao", []))
             hvac_tot.extend(mod_p.get("pontos_hvac", []))
+            quadros_tot.extend(mod_p.get("pontos_quadros", []))
+            marm_tot.extend(mod_p.get("pontos_marmoraria", []))
+            nos_hid_tot.extend(mod_p.get("pontos_nos_hidro", []))
+            pts_hid_tot.extend(mod_p.get("pontos_pecas_hidro", []))
         else:
             pref_lbl = f"[{pav.get('nome', pav.get('id', 'Pav'))}]"
             for q in mod_p.get("quadros_portas", []):
@@ -146,6 +173,13 @@ def construir_modelo_3d_empilhado(dados: dict, cfg: dict, m3d_mod, modelo_ativo:
         "pontos_moveis": moveis_tot,
         "pontos_iluminacao": ilum_tot,
         "pontos_hvac": hvac_tot,
+        "pontos_quadros": quadros_tot,
+        "pontos_marmoraria": marm_tot,
+        "eletrodutos_3d": eletrodutos_tot,
+        "pontos_nos_hidro": nos_hid_tot,
+        "pontos_pecas_hidro": pts_hid_tot,
+        "tubulacoes_3d": tubulacoes_tot,
+        "colisoes_mep": colisoes_tot,
     }
 
 
@@ -162,10 +196,10 @@ def renderizar_aba_3d(
     _garantir_estado_vis_3d()
 
     st.caption(
-        "Arraste para orbitar • Scroll para zoom • **Clique em qualquer linha azul (Janela), laranja (Porta), caixa vermelha (Elétrica), marcador verde (Móvel) ou marcador do Ambiente** para editar diretamente na tela."
+        "Arraste para orbitar • Scroll para zoom • **Clique em qualquer Porta, Janela, Caixa Elétrica, Quadro, Nó/Tê Hidráulico (`HDN:`), Peça Sanitária (`HDP:`), Móvel, Marmoraria ou Ambiente** para editar diretamente no 3D."
     )
 
-    with st.expander("👁️ Controle Rápido de Camadas 3D (Ocultar Telhados, Paredes, Gesso e Lajes para Editar)", expanded=True):
+    with st.expander("👁️ Controle Rápido de Camadas 3D (Arquitetura, Elétrica, Hidráulica AF/AQ/ESG/AP & Colisões MEP)", expanded=True):
         b1, b2, b3 = st.columns([1.4, 1.1, 1.5])
         b1.button(
             "🎯 Modo Edição Livre (Ocultar Telhados, Paredes, Gesso e Lajes)",
@@ -188,17 +222,26 @@ def renderizar_aba_3d(
                 key="tog_empilhar_pavimentos_3d",
             )
         else:
-            b3.caption("Dica: você também pode clicar na legenda à direita do 3D para ocultar cada camada ou telhado individualmente.")
+            b3.caption("Ative ou desative toda a Hidráulica e cada rede de tubulação separadamente abaixo ou na legenda do 3D.")
 
-        c1, c2, c3, c4, c5, c6, c7, c8 = st.columns(8)
+        c1, c2, c3, c4, c5, c6, c7, c8, c9 = st.columns(9)
         ver_tel = c1.checkbox("Telhados", key="vis3d_telhado")
         ver_par = c2.checkbox("Paredes 3D", key="vis3d_paredes")
         ver_ges = c3.checkbox("Gesso/Sancas", key="vis3d_gesso")
-        ver_lsup = c4.checkbox("Laje Superior", key="vis3d_laje_sup")
+        ver_lsup = c4.checkbox("Laje Sup.", key="vis3d_laje_sup")
         ver_lpis = c5.checkbox("Laje Piso", key="vis3d_laje_piso")
         ver_est = c6.checkbox("Pilares/Vigas", key="vis3d_estrutura")
         ver_mov = c7.checkbox("Móveis", key="vis3d_moveis")
-        ver_inf = c8.checkbox("Elét./Luz/AC", key="vis3d_infra")
+        ver_inf = c8.checkbox("⚡ Elét./Luz/AC", key="vis3d_infra")
+        ver_hid = c9.checkbox("💧 Hidráulica", key="vis3d_hidro")
+
+        h1, h2, h3, h4, h5, h6 = st.columns(6)
+        ver_haf = h1.checkbox("🔵 Tubos AF", key="vis3d_hidro_af", disabled=not ver_hid)
+        ver_haq = h2.checkbox("🔴 Tubos AQ", key="vis3d_hidro_aq", disabled=not ver_hid)
+        ver_hesg = h3.checkbox("🟤 Tubos ESG", key="vis3d_hidro_esg", disabled=not ver_hid)
+        ver_hap = h4.checkbox("🟢 Tubos AP", key="vis3d_hidro_ap", disabled=not ver_hid)
+        ver_hpec = h5.checkbox("🚿 Nós/Peças/Caixas", key="vis3d_hidro_pecas", disabled=not ver_hid)
+        ver_clash = h6.checkbox("⚠️ Colisões MEP", key="vis3d_clash_mep")
 
     camadas_ocultas: set[str] = set()
     if not ver_tel:
@@ -216,7 +259,22 @@ def renderizar_aba_3d(
     if not ver_mov:
         camadas_ocultas.update({"moveis", "bancadas", "moveis_internos"})
     if not ver_inf:
-        camadas_ocultas.update({"eletrica", "iluminacao", "led_indireto", "hvac", "quadros_eletricos", "eletrodutos_3d", "hidro_equipamentos", "hidro_pontos", "hidro_af", "hidro_aq", "hidro_esg", "hidro_ap"})
+        camadas_ocultas.update({"eletrica", "iluminacao", "led_indireto", "hvac", "quadros_eletricos", "eletrodutos_3d"})
+    if not ver_hid:
+        camadas_ocultas.update({"hidro_equipamentos", "hidro_pontos", "hidro_af", "hidro_aq", "hidro_esg", "hidro_ap"})
+    else:
+        if not ver_haf:
+            camadas_ocultas.add("hidro_af")
+        if not ver_haq:
+            camadas_ocultas.add("hidro_aq")
+        if not ver_hesg:
+            camadas_ocultas.add("hidro_esg")
+        if not ver_hap:
+            camadas_ocultas.add("hidro_ap")
+        if not ver_hpec:
+            camadas_ocultas.update({"hidro_equipamentos", "hidro_pontos"})
+    if not ver_clash:
+        camadas_ocultas.add("colisoes_mep")
 
     modelo_exib = modelo_3d_ativo
     if len(pavs) > 1 and empilhar_3d:
