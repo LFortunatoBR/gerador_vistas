@@ -29,6 +29,7 @@ from motores import motor_lajes as mlaj
 from motores import motor_marmoraria as mmarm
 from motores import motor_planta_infra_2d as mpi2d
 from abas import aba_3d as ui_3d
+from abas import aba_caderno_executivo as ui_caderno
 from abas import aba_eletrica_nbr5410 as ui_ele_nbr
 from abas import aba_esquadrias as ui_esq
 from abas import aba_gesso_luz as ui_gesso
@@ -509,6 +510,9 @@ def _renomear_ambiente_em_todo_projeto(dados_atual: dict, nome_antigo: str, nome
     for rv in dados_atual.get("revestimentos_ambientes", []):
         if rv.get("ambiente_nome") == nome_antigo:
             rv["ambiente_nome"] = novo
+    for dt in dados_atual.get("detalhes_executivo", []):
+        if dt.get("ambiente_ref") == nome_antigo:
+            dt["ambiente_ref"] = novo
     return novo
 
 
@@ -1421,7 +1425,7 @@ m5.metric("Pilares / Vigas", f"{len(dados['pilares'])} / {len(dados['vigas'])}")
 m6.metric("Pontos Elétricos", sum(1 for el in dados.get("eletrica", []) if el.get("ativa", True)))
 m7.metric("Móveis Ativos", len(mov_ativos))
 
-aba_3d, aba_esq, aba_moveis, aba_marm, aba_pag, aba_orc, aba_gesso, aba_hvac, aba_ele_nbr, aba_hidro, aba_param, aba_cortes, aba_export = st.tabs(
+aba_3d, aba_esq, aba_moveis, aba_marm, aba_pag, aba_orc, aba_gesso, aba_hvac, aba_ele_nbr, aba_hidro, aba_param, aba_cortes, aba_caderno, aba_export = st.tabs(
     [
         "🧊 Maquete 3D (Raio-X BIM)",
         "🚪🪟 Portas & Janelas",
@@ -1435,6 +1439,7 @@ aba_3d, aba_esq, aba_moveis, aba_marm, aba_pag, aba_orc, aba_gesso, aba_hvac, ab
         "💧 Hidráulica (AF / AQ / ESG / AP)",
         "⚙️ Ambientes, Telhados, Elétrica & Estrutura",
         "✂️ Cortes, Vistas Internas & Fachadas",
+        "📑 Caderno Executivo PDF (A3)",
         "📦 Exportar Lote DXF & Maquete 3D / IFC",
     ]
 )
@@ -2648,6 +2653,21 @@ with aba_3d:
         mm3d,
         OPCOES_FUNCAO_ELE_4X2,
         OPCOES_FUNCAO_ELE_4X4,
+    )
+
+# ==============================================================================
+# ABA CADERNO EXECUTIVO EM PDF A3 (VETORIAL EM ESCALA + CARIMBO ABNT + DETALHES)
+# ==============================================================================
+with aba_caderno:
+    pschema.executar_aba_segura(
+        st,
+        "Caderno Executivo PDF (A3)",
+        ui_caderno.renderizar_aba_caderno_executivo,
+        dados,
+        cfg,
+        telhado_info,
+        st.session_state.cortes_personalizados,
+        _limpar_cache_lotes,
     )
 
 # ==============================================================================
