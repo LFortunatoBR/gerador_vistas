@@ -1830,11 +1830,21 @@ def gerar_malhas_3d_hidraulica(dados: dict, cfg_global: dict) -> dict:
 
     malhas_nos = []
     marc_nos = []
+    tipos_tubo_con = {"SUBIDA_AF", "COLUNA_AF", "CONEXAO_AF", "SUBIDA_AQ", "COLUNA_AQ", "CONEXAO_AQ", "TUBO_QUEDA_ESG", "CONEXAO_ESG"}
     for n in nos:
         spec = CATALOGO_NOS_HIDRO.get(n["tipo"], CATALOGO_NOS_HIDRO["COLUNA_AF"])
-        cx, cy, z0 = float(n["cx"]), float(n["cy"]), float(n["z_inst"])
+        cx, cy, z_inst = float(n["cx"]), float(n["cy"]), float(n["z_inst"])
         rot_z = float(n.get("rotacao_graus", 0.0))
-        v, q = _prisma_rotacionado_z(cx, cy, spec["larg_m"], spec["prof_m"], z0, z0 + spec["alt_m"], rotacao_graus=rot_z)
+        alt_n = float(spec["alt_m"])
+        if n["tipo"] in tipos_tubo_con:
+            z0 = z_inst - 0.5 * alt_n
+            z1 = z_inst + 0.5 * alt_n
+            z_marc = z1 + 0.04
+        else:
+            z0 = z_inst
+            z1 = z_inst + alt_n
+            z_marc = z1 + 0.08
+        v, q = _prisma_rotacionado_z(cx, cy, spec["larg_m"], spec["prof_m"], z0, z1, rotacao_graus=rot_z)
         if v:
             malhas_nos.append((v, q))
         vol_txt = f" | Vol: {n['volume_l']} L" if n["tipo"] == "RESERVATORIO" else ""
@@ -1845,13 +1855,14 @@ def gerar_malhas_3d_hidraulica(dados: dict, cfg_global: dict) -> dict:
                 "id": n["id"],
                 "tipo": n["tipo"],
                 "sistema": n["sistema"],
+                "cor": spec.get("cor_hex", "#0284c7"),
                 "x": cx,
                 "y": cy,
-                "z": round(z0 + spec["alt_m"] + 0.08, 4),
+                "z": round(z_marc, 4),
                 "info": (
                     f"<b>💧 {n['id']} — {n['nome']}</b> ({n['sistema']}{vol_txt}{dn_txt})<br>"
                     f"Conexão: {n.get('tipo_conexao', '-')} | Mont: {n.get('pai_id') or '-'} | {j_txt}<br>"
-                    f"Z={z0:+.2f}m | Rot. Z: {rot_z:.0f}° • <i>Clique para editar nó/Tê</i>"
+                    f"Z={z_inst:+.2f}m | Rot. Z: {rot_z:.0f}° • <i>Clique no ponto para editar nó/Tê</i>"
                 ),
             }
         )
@@ -1864,21 +1875,38 @@ def gerar_malhas_3d_hidraulica(dados: dict, cfg_global: dict) -> dict:
         z_ref = float(amb.get("nivel_piso", z_piso_base))
         cx, cy = float(p["cx"]), float(p["cy"])
         rot_z = float(p.get("rotacao_graus", 0.0))
-        z0 = z_ref if spec["alt_m"] >= 0.40 else (z_ref + float(p["altura_m"]) - 0.06)
-        v, q = _prisma_rotacionado_z(cx, cy, spec["larg_m"], spec["prof_m"], z0, z0 + spec["alt_m"], rotacao_graus=rot_z)
+        h_pt = float(p["altura_m"])
+        alt_p = float(spec["alt_m"])
+        # Centraliza a conexão compacta exatamente na cota do ponto hidráulico (ou rente ao piso para ralos/descarga)
+        if h_pt <= 0.06:
+            z0 = z_ref
+            z1 = z_ref + alt_p
+        else:
+            z0 = max(z_ref, z_ref + h_pt - 0.5 * alt_p)
+            z1 = z0 + alt_p
+        v, q = _prisma_rotacionado_z(cx, cy, spec["larg_m"], spec["prof_m"], z0, z1, rotacao_graus=rot_z)
         if v:
             malhas_pts.append((v, q))
         siss = [s for s, flag in (("AF", p["usa_af"]), ("AQ", p["usa_aq"]), ("ESG", p["usa_esg"]), ("AP", p["usa_ap"])) if flag]
+        if p["usa_ap"] and not p["usa_af"]:
+            cor_pt = "#0d9488"
+        elif p["usa_esg"] and not p["usa_af"]:
+            cor_pt = "#d97706"
+        elif p["usa_aq"] and usa_aq_cfg:
+            cor_pt = "#ef4444"
+        else:
+            cor_pt = "#0ea5e9"
         marc_pts.append(
             {
                 "id": p["id"],
+                "cor": cor_pt,
                 "x": cx,
                 "y": cy,
-                "z": round(z_ref + max(float(p["altura_m"]), 0.25), 4),
+                "z": round(z1 + 0.04, 4),
                 "info": (
                     f"<b>🚿 {p['id']} — {p['peca']}</b> (Q_mín: {spec['vazao_min_ls']:.2f} L/s | P_mín: {spec['pressao_min_kpa']:.0f} kPa)<br>"
                     f"Redes: {' + '.join(siss) or '-'} | Ambiente: {p['ambiente'] or '(Geral)'}<br>"
-                    f"H={float(p['altura_m']):.2f}m | AF:{p['coluna_af'] or '-'} | ESG:{p['destino_esg'] or '-'} • <i>Clique para editar</i>"
+                    f"H={h_pt:.2f}m | AF:{p['coluna_af'] or '-'} | ESG:{p['destino_esg'] or '-'} • <i>Clique no ponto para editar</i>"
                 ),
             }
         )
