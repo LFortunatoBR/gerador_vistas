@@ -41,6 +41,11 @@ try:
 except Exception:
     mlaj = None
 
+try:
+    from motores import motor_paginacao_revestimentos as mpag
+except Exception:
+    mpag = None
+
 
 # ==============================================================================
 # CONFIGURAÇÕES DE LAYERS, CORES E OPÇÕES DE SAÍDA (2D PLOTLY & DXF)
@@ -72,6 +77,7 @@ LAYERS_PADRAO_SAIDA = {
     "led_indireto": ("ARQ_LED_INDIRETO", 2),
     "iluminacao": ("ARQ_ILUMINACAO", 50),
     "hvac": ("ARQ_HVAC_VISTA", 4),
+    "paginacao": ("ARQ_PAGINACAO_REVESTIMENTO", 9),
 }
 
 CORES_PLOTLY_CAMADA = {
@@ -97,6 +103,7 @@ CORES_PLOTLY_CAMADA = {
     "led_indireto": "#facc15",
     "iluminacao": "#fef08a",
     "hvac": "#22d3ee",
+    "paginacao": "#38bdf8",
 }
 
 OPCOES_DXF_PADRAO = {
@@ -104,6 +111,7 @@ OPCOES_DXF_PADRAO = {
     "incluir_cotas": True,
     "cotar_eletrica": True,
     "ocultar_linhas_ocultas": True,
+    "incluir_paginacao_revestimentos": False,
     "layers_ocultas_tracejadas": [],
     "padrao_alvenaria": "ANSI31",
     "escala_alvenaria": 0.25,
@@ -1077,6 +1085,25 @@ def gerar_vista_ou_corte(
                 amb_alvo=amb_alvo,
             )
         )
+
+    if bool(opc.get("incluir_paginacao_revestimentos", False)) and eh_vista_interna and amb_alvo and mpag is not None:
+        try:
+            itens_pag, txts_pag = mpag.projetar_paginacao_para_vista_2d(
+                dados,
+                cfg_global,
+                amb_alvo=amb_alvo,
+                proj_fn=proj,
+                tx_plano=tx,
+                ty_plano=ty,
+                nx_plano=nx,
+                ny_plano=ny,
+                L_plano=L_plano,
+                profundidade=profundidade,
+            )
+            itens_vista.extend(itens_pag)
+            textos.extend(txts_pag)
+        except Exception:
+            pass
 
     for obj in dados.get("objetos_vista", []):
         if eh_fachada and not bool(obj.get("visivel_fachada", False)):

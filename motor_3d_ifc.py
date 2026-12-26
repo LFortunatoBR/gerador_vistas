@@ -45,6 +45,11 @@ try:
 except Exception:
     mmarm = None
 
+try:
+    from motores import motor_quantitativos_ifc as mqifc
+except Exception:
+    mqifc = None
+
 
 # ==============================================================================
 # UTILITÁRIOS GEOMÉTRICOS 3D (VÉRTICES MÍNIMOS / PRISMAS QUADRILÁTEROS)
@@ -1339,8 +1344,10 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
     for vm, qm in malhas.get("paredes", []):
         faces_paredes.extend(_malha_para_faces_3d(vm, qm))
     pl_w, pds_w = criar_superficie_faces(faces_paredes)
+    wall_ent_id = None
     if pl_w and pds_w:
-        elementos.append(add(f"IFCWALL('{_ifc_guid()}',#{owner},'Alvenaria_Geral',$,$,#{pl_w},#{pds_w},$,.STANDARD.)"))
+        wall_ent_id = add(f"IFCWALL('{_ifc_guid()}',#{owner},'Alvenaria_Geral',$,$,#{pl_w},#{pds_w},$,.STANDARD.)")
+        elementos.append(wall_ent_id)
 
     # Vergas
     faces_vg = []
@@ -1384,6 +1391,8 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
             elementos.append(add(f"IFCBEAM('{_ifc_guid()}',#{owner},'{normalizar_texto(vg['id'])}',$,$,#{pl_v},#{pds_v},$,.BEAM.)"))
 
     # Lajes (respeitando ativação/exclusão e geometria real extraída das layers)
+    slab_p_id = None
+    slab_s_id = None
     tem_lp_ifc = bool(cfg_global.get("tem_laje_piso", True))
     tem_ls_ifc = bool(cfg_global.get("tem_laje_sup", True))
     if tem_lp_ifc and malhas.get("laje_piso"):
@@ -1392,7 +1401,8 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
             faces_lp.extend(_malha_para_faces_3d(vm, qm))
         pl_lp, pds_lp = criar_superficie_faces(faces_lp)
         if pl_lp and pds_lp:
-            elementos.append(add(f"IFCSLAB('{_ifc_guid()}',#{owner},'Laje_Piso',$,$,#{pl_lp},#{pds_lp},$,.FLOOR.)"))
+            slab_p_id = add(f"IFCSLAB('{_ifc_guid()}',#{owner},'Laje_Piso',$,$,#{pl_lp},#{pds_lp},$,.FLOOR.)")
+            elementos.append(slab_p_id)
 
     if tem_ls_ifc and malhas.get("laje_sup"):
         faces_ls = []
@@ -1400,7 +1410,8 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
             faces_ls.extend(_malha_para_faces_3d(vm, qm))
         pl_ls, pds_ls = criar_superficie_faces(faces_ls)
         if pl_ls and pds_ls:
-            elementos.append(add(f"IFCSLAB('{_ifc_guid()}',#{owner},'Laje_Superior',$,$,#{pl_ls},#{pds_ls},$,.ROOF.)"))
+            slab_s_id = add(f"IFCSLAB('{_ifc_guid()}',#{owner},'Laje_Superior',$,$,#{pl_ls},#{pds_ls},$,.ROOF.)")
+            elementos.append(slab_s_id)
 
     for amb in dados.get("ambientes", []):
         if not amb.get("tem_gesso", True):
@@ -1412,6 +1423,7 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
             elementos.append(add(f"IFCCOVERING('{_ifc_guid()}',#{owner},'Gesso_{normalizar_texto(amb['nome'])}',$,$,#{pl_g},#{pds_g},$,.CEILING.)"))
 
     # Telhados
+    roof_ids = []
     for t_res in modelo_3d.get("telhado_info", {}).get("lista", []):
         faces_all = list(t_res.get("faces", [])) + list(t_res.get("oitoes", []))
         pl_r, pds_r = criar_superficie_faces(faces_all)
@@ -1419,7 +1431,9 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
             na_r = t_res.get("num_aguas", "2 Águas")
             enum_r = ".SHED_ROOF." if na_r == "1 Água" else (".GABLE_ROOF." if na_r == "2 Águas" else ".HIP_ROOF.")
             nome_r = normalizar_texto(t_res.get("nome", t_res["id"]))
-            elementos.append(add(f"IFCROOF('{_ifc_guid()}',#{owner},'{nome_r}',$,$,#{pl_r},#{pds_r},$,{enum_r})"))
+            rid = add(f"IFCROOF('{_ifc_guid()}',#{owner},'{nome_r}',$,$,#{pl_r},#{pds_r},$,{enum_r})")
+            roof_ids.append(rid)
+            elementos.append(rid)
 
     # Móveis (IFCFURNISHINGELEMENT)
     if mmov is not None:
@@ -1460,6 +1474,36 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
     pl_hv, pds_hv = criar_superficie_faces(faces_hv)
     if pl_hv and pds_hv:
         elementos.append(add(f"IFCFLOWTERMINAL('{_ifc_guid()}',#{owner},'Climatizacao_HVAC',$,$,#{pl_hv},#{pds_hv},$)"))
+
+    # Quantidades padronizadas IFC4 (Qto_*BaseQuantities) para Blender Bonsai / orçamento BIM
+    if mqifc is not None:
+        try:
+            qto = mqifc.calcular_quantitativos_ifc4_modelo(dados, cfg_global)["resumo"]
+
+            def _anexar_qto(alvo_id: int | None, nome_qto: str, q_ids: list[int]):
+                if alvo_id and q_ids:
+                    eq_id = add(f"IFCELEMENTQUANTITY('{_ifc_guid()}',#{owner},'{nome_qto}',$,'GeradorVistasBIM',({','.join(f'#{i}' for i in q_ids)}))")
+                    add(f"IFCRELDEFINESBYPROPERTIES('{_ifc_guid()}',#{owner},$,$,(#{alvo_id}),#{eq_id})")
+
+            if wall_ent_id:
+                qw_area_b = add(f"IFCQUANTITYAREA('GrossSideArea',$,$,{qto['area_paredes_bruta_m2']:.4f},$)")
+                qw_area_n = add(f"IFCQUANTITYAREA('NetSideArea',$,$,{qto['area_paredes_liquida_m2']:.4f},$)")
+                qw_vol = add(f"IFCQUANTITYVOLUME('NetVolume',$,$,{qto['vol_alvenaria_m3']:.4f},$)")
+                qw_len = add(f"IFCQUANTITYLENGTH('Length',$,$,{qto['comp_paredes_eixo_m']:.4f},$)")
+                _anexar_qto(wall_ent_id, "Qto_WallBaseQuantities", [qw_area_b, qw_area_n, qw_vol, qw_len])
+            if slab_p_id:
+                qsp_a = add(f"IFCQUANTITYAREA('NetArea',$,$,{qto['area_laje_piso_m2']:.4f},$)")
+                qsp_v = add(f"IFCQUANTITYVOLUME('NetVolume',$,$,{qto['vol_laje_piso_m3']:.4f},$)")
+                _anexar_qto(slab_p_id, "Qto_SlabBaseQuantities", [qsp_a, qsp_v])
+            if slab_s_id:
+                qss_a = add(f"IFCQUANTITYAREA('NetArea',$,$,{qto['area_laje_sup_m2']:.4f},$)")
+                qss_v = add(f"IFCQUANTITYVOLUME('NetVolume',$,$,{qto['vol_laje_sup_m3']:.4f},$)")
+                _anexar_qto(slab_s_id, "Qto_SlabBaseQuantities", [qss_a, qss_v])
+            if roof_ids and qto["area_telhado_real_m2"] > 0:
+                qr_a = add(f"IFCQUANTITYAREA('TotalSurfaceArea',$,$,{qto['area_telhado_real_m2']:.4f},$)")
+                _anexar_qto(roof_ids[0], "Qto_RoofBaseQuantities", [qr_a])
+        except Exception:
+            pass
 
     if elementos:
         refs = ",".join(f"#{e}" for e in elementos)

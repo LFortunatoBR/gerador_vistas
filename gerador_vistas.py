@@ -34,6 +34,8 @@ from abas import aba_gesso_luz as ui_gesso
 from abas import aba_hvac_analises as ui_hvac
 from abas import aba_marmoraria as ui_marm
 from abas import aba_moveis as ui_moveis
+from abas import aba_orcamento_obra as ui_orc
+from abas import aba_paginacao_revestimentos as ui_pag
 from abas import aba_pavimentos as ui_pav
 
 st.set_page_config(
@@ -500,6 +502,9 @@ def _renomear_ambiente_em_todo_projeto(dados_atual: dict, nome_antigo: str, nome
         for it in dados_atual.get(ch_extra, []):
             if it.get("ambiente") == nome_antigo:
                 it["ambiente"] = novo
+    for rv in dados_atual.get("revestimentos_ambientes", []):
+        if rv.get("ambiente_nome") == nome_antigo:
+            rv["ambiente_nome"] = novo
     return novo
 
 
@@ -1333,12 +1338,14 @@ m5.metric("Pilares / Vigas", f"{len(dados['pilares'])} / {len(dados['vigas'])}")
 m6.metric("Pontos Elétricos", sum(1 for el in dados.get("eletrica", []) if el.get("ativa", True)))
 m7.metric("Móveis Ativos", len(mov_ativos))
 
-aba_3d, aba_esq, aba_moveis, aba_marm, aba_gesso, aba_hvac, aba_ele_nbr, aba_param, aba_cortes, aba_export = st.tabs(
+aba_3d, aba_esq, aba_moveis, aba_marm, aba_pag, aba_orc, aba_gesso, aba_hvac, aba_ele_nbr, aba_param, aba_cortes, aba_export = st.tabs(
     [
         "🧊 Maquete 3D (Raio-X BIM)",
         "🚪🪟 Portas & Janelas",
         "🪑 Móveis & Marcenaria",
         "🪨 Marmoraria (Pedras)",
+        "🧱 Paginação & Pintura",
+        "💰 Quantitativos IFC4 & Orçamento",
         "💡 Gesso Complexo & Iluminação",
         "❄️ AC & Análises (Lux / BTU)",
         "⚡ Elétrica & NBR 5410",
@@ -1380,6 +1387,26 @@ with aba_marm:
         st,
         "Marmoraria",
         ui_marm.renderizar_aba_marmoraria,
+        dados,
+        cfg,
+        _limpar_cache_lotes,
+    )
+
+with aba_pag:
+    pschema.executar_aba_segura(
+        st,
+        "Paginação & Pintura",
+        ui_pag.renderizar_aba_paginacao_revestimentos,
+        dados,
+        cfg,
+        _limpar_cache_lotes,
+    )
+
+with aba_orc:
+    pschema.executar_aba_segura(
+        st,
+        "Quantitativos IFC4 & Orçamento",
+        ui_orc.renderizar_aba_orcamento_obra,
         dados,
         cfg,
         _limpar_cache_lotes,
@@ -2342,11 +2369,16 @@ with aba_cortes:
 
     st.divider()
     opc = cfg["opcoes_dxf"]
-    c_t1, c_t2, c_t3, c_t4 = st.columns(4)
+    c_t1, c_t2, c_t3, c_t4, c_t5 = st.columns(5)
     fundo_esc = c_t1.toggle("Fundo CAD Escuro", value=True)
     opc["ocultar_linhas_ocultas"] = c_t2.toggle("Ocultar Linhas Atrás", value=bool(opc.get("ocultar_linhas_ocultas", True)))
     opc["incluir_hachuras"] = c_t3.toggle("Hachuras em Corte", value=bool(opc["incluir_hachuras"]))
     opc["incluir_cotas"] = c_t4.toggle("Cotas Verticais", value=bool(opc["incluir_cotas"]))
+    opc["incluir_paginacao_revestimentos"] = c_t5.toggle(
+        "Paginação Revestimentos",
+        value=bool(opc.get("incluir_paginacao_revestimentos", False)),
+        help="Projeta as juntas e zonas de revestimentos das paredes nas vistas internas (e no DXF).",
+    )
 
     op_ocultas_map = getattr(mvc, "OPCOES_LAYERS_OCULTAS_TRACEJADAS", {})
     if op_ocultas_map:
@@ -2533,11 +2565,12 @@ with aba_export:
 
         opc = cfg["opcoes_dxf"]
         with st.expander("🎨 Configurar Hachuras Automáticas, Oclusão e Cotas Verticais no DXF", expanded=True):
-            ch1, ch2, ch3, ch4 = st.columns(4)
+            ch1, ch2, ch3, ch4, ch5 = st.columns(5)
             opc["incluir_hachuras"] = ch1.checkbox("Hachuras em Corte", value=bool(opc["incluir_hachuras"]))
             opc["incluir_cotas"] = ch2.checkbox("Cotas Verticais", value=bool(opc["incluir_cotas"]))
             opc["cotar_eletrica"] = ch3.checkbox("Cotar Elétrica", value=bool(opc["cotar_eletrica"]))
             opc["ocultar_linhas_ocultas"] = ch4.checkbox("Ocultar Linhas Atrás", value=bool(opc.get("ocultar_linhas_ocultas", True)))
+            opc["incluir_paginacao_revestimentos"] = ch5.checkbox("Paginação nas Vistas", value=bool(opc.get("incluir_paginacao_revestimentos", False)))
 
             p1, p2, p3 = st.columns(3)
             op_alv = ["ANSI31", "ANSI32", "ANSI37", "SOLID"]
