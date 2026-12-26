@@ -218,16 +218,18 @@ def _montar_catalogos(dados: dict, opcoes_ele_4x2=None, opcoes_ele_4x4=None) -> 
     }
 
     nos_h = dados.get("hidro_nos", [])
+    pts_h = dados.get("hidro_pontos", [])
+    todos_els_h = [""] + [n["id"] for n in nos_h] + [p["id"] for p in pts_h]
     cat_hid = {
-        "tipos_no": list(getattr(chidro, "OPCOES_TIPO_NO_HIDRO", ["RESERVATORIO", "AQUECEDOR", "SUBIDA_AF", "COLUNA_AF", "CONEXAO_AF", "SUBIDA_AQ", "COLUNA_AQ", "CONEXAO_AQ", "TUBO_QUEDA_ESG", "CONEXAO_ESG", "CAIXA_GORDURA", "CAIXA_INSPECAO", "CAIXA_PLUVIAL", "REDE_PUBLICA"])),
+        "tipos_no": list(getattr(chidro, "OPCOES_TIPO_NO_HIDRO", ["RESERVATORIO", "AQUECEDOR", "SUBIDA_AF", "COLUNA_AF", "CONEXAO_AF", "SUBIDA_AQ", "COLUNA_AQ", "CONEXAO_AQ", "TUBO_QUEDA_ESG", "CONEXAO_ESG", "CONEXAO_AP", "CAIXA_GORDURA", "CAIXA_INSPECAO", "CAIXA_PLUVIAL", "REDE_PUBLICA"])),
         "pecas": list(getattr(chidro, "OPCOES_PECAS_HIDRO", ["Torneira de Cozinha", "Torneira de Banheiro (Lavatório)", "Chuveiro (Misturador AF + AQ)"])),
-        "conexoes": list(getattr(chidro, "OPCOES_CONEXAO_HIDRO", ["Joelho 90°", "Joelho 45°", "Curva 90°", "Tê 90° (Passagem Direta)", "Tê 90° (Saída Lateral — 2 Jusantes)", "Junção Y 45°", "Registro de Gaveta", "Registro de Pressão"])),
+        "conexoes": list(getattr(chidro, "OPCOES_CONEXAO_HIDRO", ["Joelho 90°", "Joelho 45°", "Curva 90°", "Tê 90° (Passagem Direta)", "Tê 90° (Saída Lateral — 2 Jusantes)", "Junção Y 45°", "Tê Sanitário / Curva c/ Visita", "Registro de Gaveta", "Registro de Pressão"])),
         "dns_mm": [str(x) for x in getattr(chidro, "OPCOES_DN_HIDRO_MM", [0, 20, 22, 25, 28, 32, 40, 50, 60, 75, 100, 150])],
-        "todos_nos": [""] + [n["id"] for n in nos_h],
-        "cols_af": [""] + [n["id"] for n in nos_h if n.get("tipo") in ("COLUNA_AF", "SUBIDA_AF", "CONEXAO_AF", "RESERVATORIO")],
-        "cols_aq": [""] + [n["id"] for n in nos_h if n.get("tipo") in ("AQUECEDOR", "COLUNA_AQ", "SUBIDA_AQ", "CONEXAO_AQ")],
-        "dest_esg": [""] + [n["id"] for n in nos_h if n.get("tipo") in ("CAIXA_GORDURA", "CAIXA_INSPECAO", "TUBO_QUEDA_ESG", "CONEXAO_ESG", "REDE_PUBLICA")],
-        "dest_ap": [""] + [n["id"] for n in nos_h if n.get("tipo") in ("CAIXA_PLUVIAL", "REDE_PUBLICA")],
+        "todos_nos": todos_els_h,
+        "cols_af": todos_els_h,
+        "cols_aq": todos_els_h,
+        "dest_esg": todos_els_h,
+        "dest_ap": todos_els_h,
     }
     return cat_esq, cat_ele, cat_mov, cat_qdr, cat_mrm, cat_ilu, cat_hvc, cat_hid
 
@@ -476,9 +478,10 @@ def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
 
 
 _TEMPLATE_HTML_MODAL_3D = """
-<div id="gv-status-bar" style="font-family:sans-serif; font-size:12px; color:#94a3b8; background:#0f172a; border:1px solid #334155; border-radius:6px; padding:4px 10px; display:flex; align-items:center; justify-content:space-between;">
-    <span id="gv-status-txt">⏳ Conectando edição 3D e trava de câmera...</span>
-    <span style="font-size:11px; color:#64748b;">render #__RENDER_SEQ__</span>
+<div id="gv-status-bar" style="font-family:sans-serif; font-size:12px; color:#94a3b8; background:#0f172a; border:1px solid #334155; border-radius:6px; padding:4px 10px; display:flex; align-items:center; justify-content:space-between; gap:8px;">
+    <span id="gv-status-txt" style="flex:1; overflow:hidden; text-overflow:ellipsis; white-space:nowrap;">⏳ Conectando edição 3D e trava de câmera...</span>
+    <button id="gv-btn-chain-mode" onclick="window.parent.__gvToggleChainHidro()" style="background:#0284c7; color:#fff; border:none; border-radius:5px; padding:3px 10px; font-size:11.5px; font-weight:bold; cursor:pointer; white-space:nowrap;">🔗 Ligar Hidráulica em Sequência (P1 ➔ P2 ➔ P3)</button>
+    <span style="font-size:10.5px; color:#64748b;">#__RENDER_SEQ__</span>
 </div>
 <script>
 (function() {
@@ -1087,6 +1090,26 @@ _TEMPLATE_HTML_MODAL_3D = """
                 rotacao_graus: lerNum('gv-hdp-rot', 0.0),
                 obs: parentDoc.getElementById('gv-hdp-obs').value,
                 ativo: parentDoc.getElementById('gv-hdp-ativo').checked
+            });
+            parentWin.__gvFecharModal();
+        };
+
+        parentWin.__gvConverterHdpParaHdn = function(pid) {
+            enviarParaStreamlit({
+                action: 'CONVERT_HDP_TO_HDN',
+                id: pid,
+                novo_tipo_no: parentDoc.getElementById('gv-hdp-conv-tipo') ? parentDoc.getElementById('gv-hdp-conv-tipo').value : 'CONEXAO_ESG',
+                tipo_conexao: parentDoc.getElementById('gv-hdp-conv-con') ? parentDoc.getElementById('gv-hdp-conv-con').value : 'Tê 90° (Saída Lateral — 2 Jusantes)',
+                dn_manual_mm: Math.round(lerNum('gv-hdp-conv-dn', 0))
+            });
+            parentWin.__gvFecharModal();
+        };
+
+        parentWin.__gvConverterHdnParaHdp = function(nid) {
+            enviarParaStreamlit({
+                action: 'CONVERT_HDN_TO_HDP',
+                id: nid,
+                nova_peca: parentDoc.getElementById('gv-hdn-conv-peca') ? parentDoc.getElementById('gv-hdn-conv-peca').value : 'Ralo Seco / Ralo Linear (Box)'
             });
             parentWin.__gvFecharModal();
         };
@@ -2291,6 +2314,16 @@ _TEMPLATE_HTML_MODAL_3D = """
                     <label style="cursor:pointer;"><input id="gv-hdn-ativo" type="checkbox" ${info.ativo ? 'checked' : ''} /> Nó ativo no 3D, planta hidráulica e cálculos NBR</label>
                 </div>
 
+                <div style="background:#172554; padding:8px 10px; border-radius:8px; margin-bottom:10px; border:1px dashed #38bdf8;">
+                    <div style="font-size:11px; color:#93c5fd; font-weight:bold; margin-bottom:5px;">🔄 Ou converter este Nó em Peça / Ralo / Ramal (HDP):</div>
+                    <div style="display:flex; gap:6px;">
+                        <select id="gv-hdn-conv-peca" style="flex:1; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; font-size:11.5px;">
+                            ${montarOpts(cat.pecas || ['Ralo Seco / Ralo Linear (Box)'], 'Ralo Seco / Ralo Linear (Box)')}
+                        </select>
+                        <button onclick="window.__gvConverterHdnParaHdp('${escHtml(info.id)}')" style="background:#0f766e; color:#fff; border:none; border-radius:6px; padding:6px 10px; font-size:11.5px; font-weight:bold; cursor:pointer; white-space:nowrap;">🔄 Converter</button>
+                    </div>
+                </div>
+
                 <div style="display:flex; gap:8px;">
                     <button onclick="window.__gvSalvarHdn('${escHtml(info.id)}')" style="flex:2; background:#0284c7; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar Nó e Atualizar 3D</button>
                     <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
@@ -2306,6 +2339,7 @@ _TEMPLATE_HTML_MODAL_3D = """
             const modal = garantirModal();
             const cat = parentWin.__gvCatHid || {};
             const optsAmb = '<option value="">(Sem ambiente)</option>' + montarOpts(parentWin.__gvListaAmbs || [], info.ambiente);
+            const todosSemEu = (cat.todos_nos || ['']).filter(function(x) { return x !== info.id; });
 
             modal.innerHTML = `
                 <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #334155; padding-bottom:10px; margin-bottom:10px;">
@@ -2331,19 +2365,19 @@ _TEMPLATE_HTML_MODAL_3D = """
                     <div style="display:grid; grid-template-columns:1fr 1fr; gap:6px;">
                         <div>
                             <label style="display:block; font-size:10.5px; color:#93c5fd;">Coluna AF:</label>
-                            <select id="gv-hdp-caf" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(cat.cols_af, info.coluna_af)}</select>
+                            <select id="gv-hdp-caf" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(todosSemEu, info.coluna_af)}</select>
                         </div>
                         <div>
                             <label style="display:block; font-size:10.5px; color:#fca5a5;">Aquecedor/Col. AQ:</label>
-                            <select id="gv-hdp-caq" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(cat.cols_aq, info.coluna_aq)}</select>
+                            <select id="gv-hdp-caq" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(todosSemEu, info.coluna_aq)}</select>
                         </div>
                         <div>
                             <label style="display:block; font-size:10.5px; color:#fcd34d;">Destino Esgoto:</label>
-                            <select id="gv-hdp-desg" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(cat.dest_esg, info.destino_esg)}</select>
+                            <select id="gv-hdp-desg" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(todosSemEu, info.destino_esg)}</select>
                         </div>
                         <div>
                             <label style="display:block; font-size:10.5px; color:#5eead4;">Destino Pluvial:</label>
-                            <select id="gv-hdp-dap" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(cat.dest_ap, info.destino_ap)}</select>
+                            <select id="gv-hdp-dap" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(todosSemEu, info.destino_ap)}</select>
                         </div>
                     </div>
                     <div style="display:grid; grid-template-columns:1.35fr 1.35fr; gap:6px; margin-top:7px;">
@@ -2419,6 +2453,22 @@ _TEMPLATE_HTML_MODAL_3D = """
                     <label style="cursor:pointer;"><input id="gv-hdp-ativo" type="checkbox" ${info.ativo ? 'checked' : ''} /> Ponto hidráulico ativo no 3D, redes e orçamento</label>
                 </div>
 
+                <div style="background:#451a03; padding:9px 11px; border-radius:8px; margin-bottom:10px; border:1px solid #f59e0b;">
+                    <div style="font-size:11px; color:#fde047; font-weight:bold; margin-bottom:6px;">🔄 Transformar este Ponto em Conexão (Tê Esgoto / Curva / Caixa / Subida / Queda):</div>
+                    <div style="display:grid; grid-template-columns:1.1fr 1.2fr 0.65fr; gap:5px; margin-bottom:6px;">
+                        <select id="gv-hdp-conv-tipo" style="width:100%; background:#0f172a; color:#fff; border:1px solid #f59e0b; border-radius:5px; padding:4px; font-size:11px;">
+                            ${montarOpts(cat.tipos_no || ['CONEXAO_ESG', 'CONEXAO_AF', 'CAIXA_GORDURA', 'CAIXA_INSPECAO'], 'CONEXAO_ESG')}
+                        </select>
+                        <select id="gv-hdp-conv-con" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px;">
+                            ${montarOpts(cat.conexoes || ['Tê 90° (Saída Lateral — 2 Jusantes)', 'Junção Y 45°', 'Curva 90°'], 'Tê 90° (Saída Lateral — 2 Jusantes)')}
+                        </select>
+                        <select id="gv-hdp-conv-dn" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px; font-size:11px;">
+                            ${montarOpts(cat.dns_mm || ['0','40','50','75','100'], '0')}
+                        </select>
+                    </div>
+                    <button onclick="window.__gvConverterHdpParaHdn('${escHtml(info.id)}')" style="width:100%; background:#d97706; color:#fff; border:none; border-radius:6px; padding:6px; font-size:12px; font-weight:bold; cursor:pointer;">🔄 Converter ${escHtml(info.id)} em Nó / Conexão Agora</button>
+                </div>
+
                 <div style="display:flex; gap:8px;">
                     <button onclick="window.__gvSalvarHdp('${escHtml(info.id)}')" style="flex:2; background:#0284c7; color:#fff; border:none; border-radius:8px; padding:10px; font-size:14px; font-weight:bold; cursor:pointer;">💾 Salvar Ponto e Atualizar 3D</button>
                     <button onclick="window.__gvFecharModal()" style="flex:0.8; background:#475569; color:#fff; border:none; border-radius:8px; padding:10px; cursor:pointer;">Cancelar</button>
@@ -2427,11 +2477,184 @@ _TEMPLATE_HTML_MODAL_3D = """
             modal.style.display = 'block';
         }
 
+        // ---- Modo Ligar Hidráulica em Sequência (P1 -> P2 -> P3...) direto no 3D ----
+        if (typeof parentWin.__gvChainAtivo !== 'boolean') parentWin.__gvChainAtivo = false;
+        if (!parentWin.__gvChainRede) parentWin.__gvChainRede = 'ESG';
+        if (!parentWin.__gvChainDn) parentWin.__gvChainDn = '0';
+        if (!parentWin.__gvChainAnchor) parentWin.__gvChainAnchor = null;
+        if (!Array.isArray(parentWin.__gvChainPares)) parentWin.__gvChainPares = [];
+        if (typeof parentWin.__gvChainTempTraces !== 'number') parentWin.__gvChainTempTraces = 0;
+
+        function obterCoordHidro3D(idH) {
+            const mN = parentWin.__gvMetaHdn && parentWin.__gvMetaHdn[idH];
+            if (mN) return { x: Number(mN.cx), y: Number(mN.cy), z: Number(mN.z_inst) };
+            const mP = parentWin.__gvMetaHdp && parentWin.__gvMetaHdp[idH];
+            if (mP) return { x: Number(mP.cx), y: Number(mP.cy), z: Number(mP.altura_m || 0) };
+            return null;
+        }
+
+        function garantirHudChain() {
+            let hud = parentDoc.getElementById('gv-hud-chain-hidro');
+            if (!hud) {
+                hud = parentDoc.createElement('div');
+                hud.id = 'gv-hud-chain-hidro';
+                hud.style.cssText = 'display:none; position:fixed; bottom:18px; left:50%; transform:translateX(-50%); background:rgba(15,23,42,0.97); color:#f8fafc; border:2px solid #f59e0b; border-radius:10px; padding:9px 14px; z-index:999990; box-shadow:0 12px 32px rgba(0,0,0,0.72); font-family:sans-serif; font-size:12.5px; align-items:center; gap:8px; flex-wrap:wrap; max-width:96vw;';
+                parentDoc.body.appendChild(hud);
+            }
+            return hud;
+        }
+
+        function limparTracesTempChain() {
+            const p3 = obterPlot3D();
+            if (p3 && parentWin.Plotly && parentWin.__gvChainTempTraces > 0) {
+                const tot = p3.data ? p3.data.length : 0;
+                const idxs = [];
+                for (let k = 0; k < parentWin.__gvChainTempTraces; k++) {
+                    if (tot - 1 - k >= 0) idxs.push(tot - 1 - k);
+                }
+                if (idxs.length > 0) {
+                    try { parentWin.Plotly.deleteTraces(p3, idxs); } catch (_) {}
+                }
+            }
+            parentWin.__gvChainTempTraces = 0;
+        }
+
+        parentWin.__gvAtualizarHudChain = function() {
+            const hud = garantirHudChain();
+            const btnBar = document.getElementById('gv-btn-chain-mode');
+            if (!parentWin.__gvChainAtivo) {
+                hud.style.display = 'none';
+                if (btnBar) { btnBar.textContent = '🔗 Ligar Hidráulica em Sequência (P1 ➔ P2 ➔ P3)'; btnBar.style.background = '#0284c7'; }
+                return;
+            }
+            if (btnBar) { btnBar.textContent = '🟢 Modo Sequência ATIVO (Clique p/ Sair)'; btnBar.style.background = '#d97706'; }
+            const r = parentWin.__gvChainRede || 'ESG';
+            const dn = parentWin.__gvChainDn || '0';
+            const anc = parentWin.__gvChainAnchor || 'Clique no 1º ponto (Montante)';
+            const nPares = parentWin.__gvChainPares.length;
+            hud.style.display = 'flex';
+            hud.innerHTML = `
+                <span style="font-weight:bold; color:#fde047;">🔗 Ligar em Sequência:</span>
+                <select onchange="window.__gvSetChainRede(this.value)" style="background:#1e293b; color:#fff; border:1px solid #f59e0b; border-radius:5px; padding:4px 6px; font-weight:bold;">
+                    <option value="ESG"${r==='ESG'?' selected':''}>🟤 Esgoto (ESG)</option>
+                    <option value="AF"${r==='AF'?' selected':''}>🔵 Água Fria (AF)</option>
+                    <option value="AQ"${r==='AQ'?' selected':''}>🔴 Água Quente (AQ)</option>
+                    <option value="AP"${r==='AP'?' selected':''}>🟢 Pluvial (AP)</option>
+                </select>
+                <select onchange="window.__gvSetChainDn(this.value)" style="background:#1e293b; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px 6px;">
+                    <option value="0"${dn==='0'?' selected':''}>DN Auto ABNT</option>
+                    <option value="20"${dn==='20'?' selected':''}>DN 20mm</option>
+                    <option value="22"${dn==='22'?' selected':''}>DN 22mm</option>
+                    <option value="25"${dn==='25'?' selected':''}>DN 25mm</option>
+                    <option value="32"${dn==='32'?' selected':''}>DN 32mm</option>
+                    <option value="40"${dn==='40'?' selected':''}>DN 40mm</option>
+                    <option value="50"${dn==='50'?' selected':''}>DN 50mm</option>
+                    <option value="75"${dn==='75'?' selected':''}>DN 75mm</option>
+                    <option value="100"${dn==='100'?' selected':''}>DN 100mm</option>
+                    <option value="150"${dn==='150'?' selected':''}>DN 150mm</option>
+                </select>
+                <span>📍 <b>Atual:</b> <code style="color:#38bdf8;">${escHtml(anc)}</code></span>
+                <button onclick="window.__gvChainUndo()" title="Desfaz último clique (Backspace)" style="background:#b45309; color:#fff; border:none; border-radius:5px; padding:5px 9px; cursor:pointer; font-weight:bold;">↩️ Voltar</button>
+                <button onclick="window.__gvChainNovoRamal()" title="Solta ponta p/ começar outro ramal (ESC)" style="background:#475569; color:#fff; border:none; border-radius:5px; padding:5px 9px; cursor:pointer;">✂️ Novo Ramal</button>
+                <button onclick="window.__gvChainSalvar()" style="background:${nPares>0?'#16a34a':'#334155'}; color:#fff; border:1px solid #22c55e; border-radius:5px; padding:5px 11px; cursor:pointer; font-weight:bold;">💾 Gravar ${nPares} Trecho(s)</button>
+                <button onclick="window.__gvToggleChainHidro()" style="background:#991b1b; color:#fff; border:none; border-radius:5px; padding:5px 8px; cursor:pointer;">✖</button>
+            `;
+        };
+
+        parentWin.__gvSetChainRede = function(val) { parentWin.__gvChainRede = val; parentWin.__gvAtualizarHudChain(); };
+        parentWin.__gvSetChainDn = function(val) { parentWin.__gvChainDn = val; parentWin.__gvAtualizarHudChain(); };
+        parentWin.__gvChainNovoRamal = function() { parentWin.__gvChainAnchor = null; parentWin.__gvAtualizarHudChain(); };
+
+        parentWin.__gvChainUndo = function() {
+            if (parentWin.__gvChainPares.length > 0) {
+                const ult = parentWin.__gvChainPares.pop();
+                parentWin.__gvChainAnchor = ult[0];
+                const p3 = obterPlot3D();
+                if (p3 && parentWin.Plotly && parentWin.__gvChainTempTraces > 0) {
+                    try { parentWin.Plotly.deleteTraces(p3, -1); parentWin.__gvChainTempTraces--; } catch (_) {}
+                }
+            } else {
+                parentWin.__gvChainAnchor = null;
+            }
+            parentWin.__gvAtualizarHudChain();
+        };
+
+        parentWin.__gvToggleChainHidro = function() {
+            parentWin.__gvChainAtivo = !parentWin.__gvChainAtivo;
+            if (!parentWin.__gvChainAtivo) {
+                limparTracesTempChain();
+                parentWin.__gvChainPares = [];
+                parentWin.__gvChainAnchor = null;
+            }
+            parentWin.__gvAtualizarHudChain();
+        };
+
+        parentWin.__gvChainSalvar = function() {
+            if (!parentWin.__gvChainPares.length) return;
+            const paresCopia = parentWin.__gvChainPares.slice();
+            const redeEnv = parentWin.__gvChainRede || 'ESG';
+            const dnEnv = parseInt(parentWin.__gvChainDn || '0', 10) || 0;
+            limparTracesTempChain();
+            parentWin.__gvChainPares = [];
+            parentWin.__gvChainAnchor = null;
+            parentWin.__gvAtualizarHudChain();
+            enviarParaStreamlit({
+                action: 'CHAIN_HIDRO',
+                rede: redeEnv,
+                dn_mm: dnEnv,
+                pares: paresCopia
+            });
+        };
+
+        function processarCliqueChainHidro(idAlvo) {
+            if (!idAlvo) return;
+            const anc = parentWin.__gvChainAnchor;
+            if (!anc) {
+                parentWin.__gvChainAnchor = idAlvo;
+                parentWin.__gvAtualizarHudChain();
+                setStatus('🔗 Montante definido: ' + idAlvo + ' — agora clique no próximo ponto/conexão/caixa (Jusante)!', '#fde047');
+                return;
+            }
+            if (anc === idAlvo) {
+                parentWin.__gvChainUndo();
+                return;
+            }
+            const c1 = obterCoordHidro3D(anc);
+            const c2 = obterCoordHidro3D(idAlvo);
+            const p3 = obterPlot3D();
+            if (c1 && c2 && p3 && parentWin.Plotly) {
+                const r = parentWin.__gvChainRede || 'ESG';
+                const corL = r === 'ESG' ? '#d97706' : (r === 'AQ' ? '#ef4444' : (r === 'AP' ? '#14b8a6' : '#3b82f6'));
+                try {
+                    parentWin.Plotly.addTraces(p3, [{
+                        type: 'scatter3d',
+                        mode: 'lines+markers',
+                        x: [c1.x, c2.x], y: [c1.y, c2.y], z: [c1.z, c2.z],
+                        line: { color: corL, width: 7 },
+                        marker: { size: 4, color: '#22c55e' },
+                        name: '🔗 ' + anc + ' ➔ ' + idAlvo,
+                        showlegend: false
+                    }]);
+                    parentWin.__gvChainTempTraces++;
+                } catch (_) {}
+            }
+            parentWin.__gvChainPares.push([anc, idAlvo]);
+            parentWin.__gvChainAnchor = idAlvo;
+            parentWin.__gvAtualizarHudChain();
+            setStatus('🔗 Conectado: ' + anc + ' ➔ ' + idAlvo + ' — continue clicando ou clique em 💾 Gravar!', '#4ade80');
+        }
+
+        parentWin.__gvAtualizarHudChain();
+
         // ---- Roteamento centralizado de cliques ----
         parentWin.__gvAbrirPorCodigo = function(cod) {
             if (!cod) return;
             try {
                 const s = String(cod);
+                if (parentWin.__gvChainAtivo && (s.startsWith('HDN:') || s.startsWith('HDP:'))) {
+                    processarCliqueChainHidro(s.slice(4));
+                    return;
+                }
                 if (s.startsWith('QDR:')) abrirModalQdr(s.slice(4));
                 else if (s.startsWith('HDN:')) abrirModalHdn(s.slice(4));
                 else if (s.startsWith('HDP:')) abrirModalHdp(s.slice(4));
@@ -2483,9 +2706,17 @@ _TEMPLATE_HTML_MODAL_3D = """
         if (!parentWin.__gvEscListener) {
             parentWin.__gvEscListener = true;
             parentWin.addEventListener('keydown', function(e) {
+                const tag = (e.target && e.target.tagName) ? e.target.tagName.toUpperCase() : '';
+                if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
                 if (e.key === 'Escape') {
                     const m = parentDoc.getElementById('gv-modal-edit-3d');
                     if (m) m.style.display = 'none';
+                    if (parentWin.__gvChainAtivo && typeof parentWin.__gvChainNovoRamal === 'function') {
+                        parentWin.__gvChainNovoRamal();
+                    }
+                } else if (e.key === 'Backspace' && parentWin.__gvChainAtivo && typeof parentWin.__gvChainUndo === 'function') {
+                    e.preventDefault();
+                    parentWin.__gvChainUndo();
                 }
             });
         }

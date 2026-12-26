@@ -975,6 +975,55 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         st.toast(f"🚿 Ponto {pid} ({p_alvo['peca']}) atualizado no 3D e na Hidráulica!", icon="🚿")
         return True
 
+    if acao == "CONVERT_HDP_TO_HDN":
+        pid = str(cmd.get("id", ""))
+        ok_cv, msg_cv, _ = mhidro.converter_ponto_para_no(
+            dados_atual,
+            st.session_state.cfg_global,
+            pid,
+            novo_tipo_no=str(cmd.get("novo_tipo_no", "CONEXAO_ESG")),
+            tipo_conexao=str(cmd.get("tipo_conexao", "")),
+            dn_manual_mm=int(cmd.get("dn_manual_mm", 0) or 0),
+        )
+        if ok_cv:
+            st.session_state.versao_editor_hidro += 1
+            _limpar_cache_lotes()
+            st.toast(msg_cv, icon="🔄")
+            return True
+        return False
+
+    if acao == "CONVERT_HDN_TO_HDP":
+        nid = str(cmd.get("id", ""))
+        ok_cv, msg_cv, _ = mhidro.converter_no_para_ponto(
+            dados_atual,
+            st.session_state.cfg_global,
+            nid,
+            nova_peca=str(cmd.get("nova_peca", "Ralo Seco / Ralo Linear (Box)")),
+        )
+        if ok_cv:
+            st.session_state.versao_editor_hidro += 1
+            _limpar_cache_lotes()
+            st.toast(msg_cv, icon="🔄")
+            return True
+        return False
+
+    if acao == "CHAIN_HIDRO":
+        pares_raw = cmd.get("pares") or []
+        pares_ok = [(str(pr[0]), str(pr[1])) for pr in pares_raw if isinstance(pr, (list, tuple)) and len(pr) >= 2]
+        ok_ch, msg_ch = mhidro.aplicar_sequencia_ligacoes_hidro(
+            dados_atual,
+            st.session_state.cfg_global,
+            pares_ok,
+            rede=str(cmd.get("rede", "ESG")),
+            dn_mm=int(cmd.get("dn_mm", 0) or 0),
+        )
+        if ok_ch:
+            st.session_state.versao_editor_hidro += 1
+            _limpar_cache_lotes()
+            st.toast(msg_ch, icon="🔗")
+            return True
+        return False
+
     return False
 
 
@@ -2598,6 +2647,7 @@ dados_ativos = {
     "marmoraria": [mr for mr in dados.get("marmoraria", []) if mr.get("ativo", True)],
     "hidro_nos": dados.get("hidro_nos", []),
     "hidro_pontos": [hp for hp in dados.get("hidro_pontos", []) if hp.get("ativo", True)],
+    "hidro_ligacoes": [lg for lg in dados.get("hidro_ligacoes", []) if lg.get("ativo", True)],
     "telhados": [t for t in dados.get("telhados", []) if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"],
 }
 
