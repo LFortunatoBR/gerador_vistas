@@ -917,6 +917,10 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         n_alvo["tipo"] = str(cmd.get("tipo", n_alvo.get("tipo", "COLUNA_AF"))).upper()
         n_alvo["nome"] = str(cmd.get("nome", n_alvo.get("nome", nid))).strip() or nid
         n_alvo["pai_id"] = str(cmd.get("pai_id", n_alvo.get("pai_id", ""))).strip().upper()
+        n_alvo["jusante_id"] = str(cmd.get("jusante_id", n_alvo.get("jusante_id", ""))).strip().upper()
+        n_alvo["jusante_2_id"] = str(cmd.get("jusante_2_id", n_alvo.get("jusante_2_id", ""))).strip().upper()
+        n_alvo["tipo_conexao"] = str(cmd.get("tipo_conexao", n_alvo.get("tipo_conexao", "Joelho 90°"))).strip()
+        n_alvo["dn_manual_mm"] = int(cmd.get("dn_manual_mm", n_alvo.get("dn_manual_mm", 0)) or 0)
         n_alvo["ambiente"] = amb_final
         n_alvo["cx"] = float(cmd.get("cx", n_alvo.get("cx", 2.0)))
         n_alvo["cy"] = float(cmd.get("cy", n_alvo.get("cy", 2.0)))
@@ -951,6 +955,12 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         p_alvo["coluna_aq"] = str(cmd.get("coluna_aq", p_alvo.get("coluna_aq", ""))).strip().upper()
         p_alvo["destino_esg"] = str(cmd.get("destino_esg", p_alvo.get("destino_esg", ""))).strip().upper()
         p_alvo["destino_ap"] = str(cmd.get("destino_ap", p_alvo.get("destino_ap", ""))).strip().upper()
+        p_alvo["tipo_conexao_af"] = str(cmd.get("tipo_conexao_af", p_alvo.get("tipo_conexao_af", "Joelho 90° c/ Bucha Latão"))).strip()
+        p_alvo["tipo_conexao_aq"] = str(cmd.get("tipo_conexao_aq", p_alvo.get("tipo_conexao_aq", "Joelho 90° c/ Bucha Latão"))).strip()
+        p_alvo["tipo_conexao_esg"] = str(cmd.get("tipo_conexao_esg", p_alvo.get("tipo_conexao_esg", "Joelho 45°"))).strip()
+        p_alvo["dn_af_manual_mm"] = int(cmd.get("dn_af_manual_mm", p_alvo.get("dn_af_manual_mm", 0)) or 0)
+        p_alvo["dn_aq_manual_mm"] = int(cmd.get("dn_aq_manual_mm", p_alvo.get("dn_aq_manual_mm", 0)) or 0)
+        p_alvo["dn_esg_manual_mm"] = int(cmd.get("dn_esg_manual_mm", p_alvo.get("dn_esg_manual_mm", 0)) or 0)
         p_alvo["ambiente"] = amb_final
         p_alvo["cx"] = float(cmd.get("cx", p_alvo.get("cx", 2.0)))
         p_alvo["cy"] = float(cmd.get("cy", p_alvo.get("cy", 2.0)))
@@ -1482,9 +1492,9 @@ with st.sidebar:
                     qds_ext = mel.extrair_quadros_dxf(dxf_proc, l_quadros_ele, escala=escala, ambientes=dados_sync.get("ambientes", []))
                     if qds_ext:
                         dados_sync["quadros_eletricos"] = qds_ext
-                    hid_ext = mhidro.extrair_pontos_hidro_dxf(dxf_proc, l_hidraulica, escala=escala, ambientes=dados_sync.get("ambientes", []))
-                if hid_ext:
-                    dados_sync["hidro_pontos"] = hid_ext
+                    nos_h_ext, pts_h_ext = mhidro.extrair_hidraulica_completa_dxf(dxf_proc, l_hidraulica, cfg_global=st.session_state.cfg_global, escala=escala, ambientes=dados_sync.get("ambientes", []))
+                if nos_h_ext or pts_h_ext:
+                    mhidro.mesclar_hidraulica_extraida_no_projeto(dados_sync, st.session_state.cfg_global, nos_h_ext, pts_h_ext)
                 ui_pav.aplicar_dxf_no_pavimento_ativo(st.session_state.dados_planta, dados_sync, st.session_state.cfg_global, preservar_moveis=True)
                 st.session_state.historico_ambientes = []
                 st.session_state.versao_editor_esq += 1
@@ -1524,9 +1534,9 @@ with st.sidebar:
                     qds_ext = mel.extrair_quadros_dxf(dxf_proc, l_quadros_ele, escala=escala, ambientes=dados_zero.get("ambientes", []))
                     if qds_ext:
                         dados_zero["quadros_eletricos"] = qds_ext
-                    hid_ext = mhidro.extrair_pontos_hidro_dxf(dxf_proc, l_hidraulica, escala=escala, ambientes=dados_zero.get("ambientes", []))
-                if hid_ext:
-                    dados_zero["hidro_pontos"] = hid_ext
+                    nos_h_ext, pts_h_ext = mhidro.extrair_hidraulica_completa_dxf(dxf_proc, l_hidraulica, cfg_global=st.session_state.cfg_global, escala=escala, ambientes=dados_zero.get("ambientes", []))
+                if nos_h_ext or pts_h_ext:
+                    mhidro.mesclar_hidraulica_extraida_no_projeto(dados_zero, st.session_state.cfg_global, nos_h_ext, pts_h_ext)
                 ui_pav.aplicar_dxf_no_pavimento_ativo(st.session_state.dados_planta, dados_zero, st.session_state.cfg_global, preservar_moveis=False)
                 st.session_state.operacoes_ambientes = []
                 st.session_state.historico_ambientes = []
@@ -1562,9 +1572,9 @@ with st.sidebar:
                     qds_ext = mel.extrair_quadros_dxf(dxf_proc, l_quadros_ele, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []))
                     if qds_ext:
                         st.session_state.dados_planta["quadros_eletricos"] = qds_ext
-                    hid_ext = mhidro.extrair_pontos_hidro_dxf(dxf_proc, l_hidraulica, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []))
-                if hid_ext:
-                    st.session_state.dados_planta["hidro_pontos"] = hid_ext
+                    nos_h_ext, pts_h_ext = mhidro.extrair_hidraulica_completa_dxf(dxf_proc, l_hidraulica, cfg_global=st.session_state.cfg_global, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []))
+                if nos_h_ext or pts_h_ext:
+                    mhidro.mesclar_hidraulica_extraida_no_projeto(st.session_state.dados_planta, st.session_state.cfg_global, nos_h_ext, pts_h_ext)
                 st.session_state.operacoes_ambientes = []
                 st.session_state.historico_ambientes = []
                 st.session_state.resumo_sync_dxf = ""

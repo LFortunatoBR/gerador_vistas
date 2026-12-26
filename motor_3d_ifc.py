@@ -55,6 +55,11 @@ try:
 except Exception:
     mhidro = None
 
+try:
+    from motores import motor_clash_mep as mclash
+except Exception:
+    mclash = None
+
 
 # ==============================================================================
 # UTILITÁRIOS GEOMÉTRICOS 3D (VÉRTICES MÍNIMOS / PRISMAS QUADRILÁTEROS)
@@ -763,6 +768,19 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         except Exception:
             pass
 
+    # 10e. Confrontação Elétrica × Hidráulica (Clash Detection 3D)
+    colisoes_mep = []
+    if mclash is not None and (dados.get("eletrica") or dados.get("quadros_eletricos")) and (dados.get("hidro_pontos") or dados.get("hidro_nos")):
+        try:
+            res_cl = mclash.detectar_colisoes_eletrica_hidraulica(
+                dados, cfg_global,
+                analise_ele={"rotas_3d": eletrodutos_3d},
+                analise_hid={"rotas_3d": tubulacoes_3d},
+            )
+            colisoes_mep = res_cl.get("colisoes", [])
+        except Exception:
+            colisoes_mep = []
+
     # 11. Múltiplos Telhados
     telhado_info = gerar_geometria_telhados(dados, cfg_global, z_base_padrao=z_topo_laje)
     malhas["telhado"] = telhado_info["faces"]
@@ -785,6 +803,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "pontos_nos_hidro": pontos_nos_hidro,
         "pontos_pecas_hidro": pontos_pecas_hidro,
         "tubulacoes_3d": tubulacoes_3d,
+        "colisoes_mep": colisoes_mep,
     }
 
 
@@ -1202,6 +1221,34 @@ def criar_figura_3d_plotly(
                 name=nome_t, legendgroup=grp_t, hoverinfo="skip",
             )
         )
+
+    # 8d. Marcadores de Colisões 3D (Confrontação Elétrica × Hidráulica)
+    if "colisoes_mep" not in ocultas:
+        cls_mep = modelo_3d.get("colisoes_mep", [])
+        if cls_mep:
+            fig.add_trace(
+                go.Scatter3d(
+                    x=[c["x"] for c in cls_mep],
+                    y=[c["y"] for c in cls_mep],
+                    z=[c["z"] for c in cls_mep],
+                    mode="markers+text",
+                    text=[c["id"] for c in cls_mep],
+                    textposition="top center",
+                    textfont=dict(size=9.5, color="#dc2626"),
+                    marker=dict(size=9.5, color="#ef4444", symbol="x", line=dict(color="#fef08a", width=2.0)),
+                    hovertext=[
+                        f"<b>⚠️ {c['id']} — {c['severidade']}</b><br>"
+                        f"Elétrica: {c['elemento_eletrico']}<br>"
+                        f"Hidráulica: {c['elemento_hidraulico']}<br>"
+                        f"Distância: {c['distancia_cm']:.1f} cm | Z={c['z']:.2f}m<br>"
+                        f"<i>{c['sugestao']}</i>"
+                        for c in cls_mep
+                    ],
+                    hoverinfo="text",
+                    name=f"⚠️ Colisões Elét. × Hidro ({len(cls_mep)})",
+                    legendgroup="colisoes_mep",
+                )
+            )
 
     # 9. Múltiplos Telhados (legendgroup individual por telhado + showlegend=True!)
     if "telhado" not in ocultas:

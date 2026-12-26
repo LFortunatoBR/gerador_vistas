@@ -219,12 +219,14 @@ def _montar_catalogos(dados: dict, opcoes_ele_4x2=None, opcoes_ele_4x4=None) -> 
 
     nos_h = dados.get("hidro_nos", [])
     cat_hid = {
-        "tipos_no": list(getattr(chidro, "OPCOES_TIPO_NO_HIDRO", ["RESERVATORIO", "AQUECEDOR", "COLUNA_AF", "COLUNA_AQ", "CAIXA_GORDURA", "CAIXA_INSPECAO", "CAIXA_PLUVIAL", "REDE_PUBLICA"])),
-        "pecas": list(getattr(chidro, "OPCOES_PECAS_HIDRO", ["Bacia Sanitária c/ Caixa Acoplada", "Lavatório / Cuba de Banheiro", "Chuveiro / Ducha (Misturador)", "Pia de Cozinha / Área Gourmet"])),
+        "tipos_no": list(getattr(chidro, "OPCOES_TIPO_NO_HIDRO", ["RESERVATORIO", "AQUECEDOR", "SUBIDA_AF", "COLUNA_AF", "CONEXAO_AF", "SUBIDA_AQ", "COLUNA_AQ", "CONEXAO_AQ", "TUBO_QUEDA_ESG", "CONEXAO_ESG", "CAIXA_GORDURA", "CAIXA_INSPECAO", "CAIXA_PLUVIAL", "REDE_PUBLICA"])),
+        "pecas": list(getattr(chidro, "OPCOES_PECAS_HIDRO", ["Torneira de Cozinha", "Torneira de Banheiro (Lavatório)", "Chuveiro (Misturador AF + AQ)"])),
+        "conexoes": list(getattr(chidro, "OPCOES_CONEXAO_HIDRO", ["Joelho 90°", "Joelho 45°", "Curva 90°", "Tê 90° (Passagem Direta)", "Tê 90° (Saída Lateral — 2 Jusantes)", "Junção Y 45°", "Registro de Gaveta", "Registro de Pressão"])),
+        "dns_mm": [str(x) for x in getattr(chidro, "OPCOES_DN_HIDRO_MM", [0, 20, 22, 25, 28, 32, 40, 50, 60, 75, 100, 150])],
         "todos_nos": [""] + [n["id"] for n in nos_h],
-        "cols_af": [""] + [n["id"] for n in nos_h if n.get("tipo") in ("COLUNA_AF", "RESERVATORIO")],
-        "cols_aq": [""] + [n["id"] for n in nos_h if n.get("tipo") in ("AQUECEDOR", "COLUNA_AQ")],
-        "dest_esg": [""] + [n["id"] for n in nos_h if n.get("tipo") in ("CAIXA_GORDURA", "CAIXA_INSPECAO", "REDE_PUBLICA")],
+        "cols_af": [""] + [n["id"] for n in nos_h if n.get("tipo") in ("COLUNA_AF", "SUBIDA_AF", "CONEXAO_AF", "RESERVATORIO")],
+        "cols_aq": [""] + [n["id"] for n in nos_h if n.get("tipo") in ("AQUECEDOR", "COLUNA_AQ", "SUBIDA_AQ", "CONEXAO_AQ")],
+        "dest_esg": [""] + [n["id"] for n in nos_h if n.get("tipo") in ("CAIXA_GORDURA", "CAIXA_INSPECAO", "TUBO_QUEDA_ESG", "CONEXAO_ESG", "REDE_PUBLICA")],
         "dest_ap": [""] + [n["id"] for n in nos_h if n.get("tipo") in ("CAIXA_PLUVIAL", "REDE_PUBLICA")],
     }
     return cat_esq, cat_ele, cat_mov, cat_qdr, cat_mrm, cat_ilu, cat_hvc, cat_hid
@@ -424,6 +426,10 @@ def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
             "tipo": str(n.get("tipo") or "COLUNA_AF"),
             "nome": str(n.get("nome") or n["id"]),
             "pai_id": str(n.get("pai_id") or ""),
+            "jusante_id": str(n.get("jusante_id") or ""),
+            "jusante_2_id": str(n.get("jusante_2_id") or ""),
+            "tipo_conexao": str(n.get("tipo_conexao") or "Joelho 90°"),
+            "dn_manual_mm": int(n.get("dn_manual_mm", 0) or 0),
             "ambiente": str(n.get("ambiente") or ""),
             "cx": round(float(n.get("cx", 2.0)), 4),
             "cy": round(float(n.get("cy", 2.0)), 4),
@@ -439,7 +445,7 @@ def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
     meta_hdp = {
         p["id"]: {
             "id": p["id"],
-            "peca": str(p.get("peca") or "Lavatório / Cuba de Banheiro"),
+            "peca": str(p.get("peca") or "Torneira de Banheiro (Lavatório)"),
             "ambiente": str(p.get("ambiente") or ""),
             "cx": round(float(p.get("cx", 2.0)), 4),
             "cy": round(float(p.get("cy", 2.0)), 4),
@@ -453,6 +459,12 @@ def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
             "coluna_aq": str(p.get("coluna_aq") or ""),
             "destino_esg": str(p.get("destino_esg") or ""),
             "destino_ap": str(p.get("destino_ap") or ""),
+            "tipo_conexao_af": str(p.get("tipo_conexao_af") or "Joelho 90° c/ Bucha Latão"),
+            "tipo_conexao_aq": str(p.get("tipo_conexao_aq") or "Joelho 90° c/ Bucha Latão"),
+            "tipo_conexao_esg": str(p.get("tipo_conexao_esg") or "Joelho 45°"),
+            "dn_af_manual_mm": int(p.get("dn_af_manual_mm", 0) or 0),
+            "dn_aq_manual_mm": int(p.get("dn_aq_manual_mm", 0) or 0),
+            "dn_esg_manual_mm": int(p.get("dn_esg_manual_mm", 0) or 0),
             "obs": str(p.get("obs") or ""),
             "ativo": bool(p.get("ativo", True)),
         }
@@ -1031,6 +1043,10 @@ _TEMPLATE_HTML_MODAL_3D = """
                 tipo: parentDoc.getElementById('gv-hdn-tipo').value,
                 nome: parentDoc.getElementById('gv-hdn-nome').value,
                 pai_id: parentDoc.getElementById('gv-hdn-pai').value,
+                jusante_id: parentDoc.getElementById('gv-hdn-j1') ? parentDoc.getElementById('gv-hdn-j1').value : '',
+                jusante_2_id: parentDoc.getElementById('gv-hdn-j2') ? parentDoc.getElementById('gv-hdn-j2').value : '',
+                tipo_conexao: parentDoc.getElementById('gv-hdn-con') ? parentDoc.getElementById('gv-hdn-con').value : 'Joelho 90°',
+                dn_manual_mm: Math.round(lerNum('gv-hdn-dn', 0)),
                 ambiente_sel: parentDoc.getElementById('gv-hdn-amb-sel').value,
                 novo_nome_amb: parentDoc.getElementById('gv-hdn-amb-rename').value,
                 cx: lerNum('gv-hdn-cx', 2.0),
@@ -1057,6 +1073,12 @@ _TEMPLATE_HTML_MODAL_3D = """
                 coluna_aq: parentDoc.getElementById('gv-hdp-caq').value,
                 destino_esg: parentDoc.getElementById('gv-hdp-desg').value,
                 destino_ap: parentDoc.getElementById('gv-hdp-dap').value,
+                tipo_conexao_af: parentDoc.getElementById('gv-hdp-con-af') ? parentDoc.getElementById('gv-hdp-con-af').value : 'Joelho 90° c/ Bucha Latão',
+                tipo_conexao_aq: parentDoc.getElementById('gv-hdp-con-af') ? parentDoc.getElementById('gv-hdp-con-af').value : 'Joelho 90° c/ Bucha Latão',
+                tipo_conexao_esg: parentDoc.getElementById('gv-hdp-con-esg') ? parentDoc.getElementById('gv-hdp-con-esg').value : 'Joelho 45°',
+                dn_af_manual_mm: Math.round(lerNum('gv-hdp-dn-af', 0)),
+                dn_aq_manual_mm: Math.round(lerNum('gv-hdp-dn-aq', 0)),
+                dn_esg_manual_mm: Math.round(lerNum('gv-hdp-dn-esg', 0)),
                 ambiente_sel: parentDoc.getElementById('gv-hdp-amb-sel').value,
                 novo_nome_amb: parentDoc.getElementById('gv-hdp-amb-rename').value,
                 cx: lerNum('gv-hdp-cx', 2.0),
@@ -2186,16 +2208,45 @@ _TEMPLATE_HTML_MODAL_3D = """
                     </div>
                 </div>
 
-                <div style="display:grid; grid-template-columns:1fr 1fr; gap:8px; margin-bottom:10px;">
-                    <div>
-                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Ligado ao Nó Pai / Destino:</label>
-                        <select id="gv-hdn-pai" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
-                            ${montarOpts(pais, info.pai_id)}
-                        </select>
+                <div style="background:#1e293b; padding:9px 11px; border-radius:8px; margin-bottom:10px; border:1px solid #334155;">
+                    <div style="font-size:11px; color:#38bdf8; font-weight:bold; margin-bottom:6px;">🔗 Topologia Montante → Jusante (Tê aceita 2 Jusantes) & Conexão:</div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; margin-bottom:8px;">
+                        <div>
+                            <label style="display:block; font-size:10.5px; color:#cbd5e1; margin-bottom:2px;">Montante (Entrada):</label>
+                            <select id="gv-hdn-pai" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px;">
+                                ${montarOpts(pais, info.pai_id)}
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:10.5px; color:#93c5fd; margin-bottom:2px;">Jusante 1 (Direta):</label>
+                            <select id="gv-hdn-j1" style="width:100%; background:#0f172a; color:#fff; border:1px solid #38bdf8; border-radius:5px; padding:5px;">
+                                ${montarOpts(pais, info.jusante_id || '')}
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:10.5px; color:#fde047; margin-bottom:2px;">Jusante 2 (Tê Lat.):</label>
+                            <select id="gv-hdn-j2" style="width:100%; background:#0f172a; color:#fff; border:1px solid #facc15; border-radius:5px; padding:5px;">
+                                ${montarOpts(pais, info.jusante_2_id || '')}
+                            </select>
+                        </div>
                     </div>
-                    <div>
-                        <label style="display:block; font-size:11px; color:#4ade80; margin-bottom:3px;">Volume Reservatório (L):</label>
-                        <input id="gv-hdn-vol" type="number" min="0" max="50000" step="500" value="${Number(info.volume_l || 0)}" style="width:100%; box-sizing:border-box; background:#020617; color:#4ade80; border:1px solid #475569; border-radius:6px; padding:6px; text-align:center; font-weight:bold;" />
+                    <div style="display:grid; grid-template-columns:1.5fr 0.75fr 0.85fr; gap:6px;">
+                        <div>
+                            <label style="display:block; font-size:10.5px; color:#cbd5e1; margin-bottom:2px;">Tipo de Conexão:</label>
+                            <select id="gv-hdn-con" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px;">
+                                ${montarOpts(cat.conexoes || ['Joelho 90°'], info.tipo_conexao || 'Joelho 90°')}
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:10.5px; color:#cbd5e1; margin-bottom:2px;">DN(mm) 0=Auto:</label>
+                            <select id="gv-hdn-dn" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px;">
+                                ${montarOpts(cat.dns_mm || ['0','20','22','25','28','32','40','50','75','100'], String(info.dn_manual_mm || 0))}
+                            </select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:10.5px; color:#4ade80; margin-bottom:2px;">Vol. Res. (L):</label>
+                            <input id="gv-hdn-vol" type="number" min="0" max="50000" step="500" value="${Number(info.volume_l || 0)}" style="width:100%; box-sizing:border-box; background:#020617; color:#4ade80; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center; font-weight:bold;" />
+                        </div>
                     </div>
                 </div>
 
@@ -2293,6 +2344,30 @@ _TEMPLATE_HTML_MODAL_3D = """
                         <div>
                             <label style="display:block; font-size:10.5px; color:#5eead4;">Destino Pluvial:</label>
                             <select id="gv-hdp-dap" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(cat.dest_ap, info.destino_ap)}</select>
+                        </div>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1.35fr 1.35fr; gap:6px; margin-top:7px;">
+                        <div>
+                            <label style="display:block; font-size:10.5px; color:#93c5fd;">Conexão AF / AQ:</label>
+                            <select id="gv-hdp-con-af" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(cat.conexoes || ['Joelho 90° c/ Bucha Latão'], info.tipo_conexao_af || 'Joelho 90° c/ Bucha Latão')}</select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:10.5px; color:#fcd34d;">Conexão Esgoto:</label>
+                            <select id="gv-hdp-con-esg" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(cat.conexoes || ['Joelho 45°'], info.tipo_conexao_esg || 'Joelho 45°')}</select>
+                        </div>
+                    </div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr 1fr; gap:6px; margin-top:6px;">
+                        <div>
+                            <label style="display:block; font-size:10px; color:#93c5fd;">DN AF (0=Auto):</label>
+                            <select id="gv-hdp-dn-af" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(cat.dns_mm || ['0','20','25','32','40','50'], String(info.dn_af_manual_mm || 0))}</select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:10px; color:#fca5a5;">DN AQ (0=Auto):</label>
+                            <select id="gv-hdp-dn-aq" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(cat.dns_mm || ['0','20','22','25','28','32'], String(info.dn_aq_manual_mm || 0))}</select>
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:10px; color:#fcd34d;">DN ESG (0=Auto):</label>
+                            <select id="gv-hdp-dn-esg" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:5px; padding:4px;">${montarOpts(cat.dns_mm || ['0','40','50','75','100','150'], String(info.dn_esg_manual_mm || 0))}</select>
                         </div>
                     </div>
                 </div>
