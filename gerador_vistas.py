@@ -590,11 +590,22 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         if material_n:
             esq_alvo["material"] = material_n
         esq_alvo["sentido_abertura"] = sentido_n
+        al_def_n = 0.07 if tipo_novo == "Porta" else 0.05
+        ai_l_n = round(max(0.0, min(0.30, float(cmd.get("alizar_int_larg", esq_alvo.get("alizar_int_larg", al_def_n))))), 4)
+        ai_e_n = round(max(0.0, min(0.10, float(cmd.get("alizar_int_esp", esq_alvo.get("alizar_int_esp", 0.015))))), 4)
+        ae_l_n = round(max(0.0, min(0.30, float(cmd.get("alizar_ext_larg", esq_alvo.get("alizar_ext_larg", al_def_n))))), 4)
+        ae_e_n = round(max(0.0, min(0.10, float(cmd.get("alizar_ext_esp", esq_alvo.get("alizar_ext_esp", 0.015))))), 4)
+
         esq_alvo["bandeira_fixa"] = bandeira_n
         esq_alvo["altura_bandeira"] = round(alt_band_n, 3)
         esq_alvo["obs_manual"] = obs_manual_n
+        esq_alvo["alizar_int_larg"] = ai_l_n
+        esq_alvo["alizar_int_esp"] = ai_e_n
+        esq_alvo["alizar_ext_larg"] = ae_l_n
+        esq_alvo["alizar_ext_esp"] = ae_e_n
         mesq.normalizar_esquadria_campos(esq_alvo)
 
+        ids_alizar_sync = {eid.upper()}
         if aplicar_amb and amb_final:
             for e in dados_atual.get("esquadrias", []):
                 if e.get("ambiente") == amb_final and e.get("tipo") == tipo_novo:
@@ -610,7 +621,20 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
                     e["sentido_abertura"] = sentido_n
                     e["bandeira_fixa"] = bandeira_n
                     e["altura_bandeira"] = round(alt_band_n, 3)
+                    e["alizar_int_larg"] = ai_l_n
+                    e["alizar_int_esp"] = ai_e_n
+                    e["alizar_ext_larg"] = ae_l_n
+                    e["alizar_ext_esp"] = ae_e_n
                     mesq.normalizar_esquadria_campos(e)
+                    ids_alizar_sync.add(str(e.get("id", "")).upper())
+
+        # Sincroniza alizares nos blocos de humanização importados da mesma esquadria
+        for hm_e in dados_atual.get("humanizacao", []):
+            if str(hm_e.get("origem_esq_id") or "").upper() in ids_alizar_sync:
+                hm_e["alizar_int_larg"] = ai_l_n
+                hm_e["alizar_int_esp"] = ai_e_n
+                hm_e["alizar_ext_larg"] = ae_l_n
+                hm_e["alizar_ext_esp"] = ae_e_n
 
         st.session_state.versao_editor_esq += 1
         st.session_state.versao_editor_amb += 1
@@ -1679,6 +1703,11 @@ cfg = st.session_state.cfg_global
 for e_chk in dados.get("esquadrias", []):
     e_chk.setdefault("ativa", True)
     e_chk.setdefault("largura_dxf", e_chk.get("largura", 0.80))
+    al_pad_i = 0.07 if e_chk.get("tipo") == "Porta" else 0.05
+    e_chk.setdefault("alizar_int_larg", al_pad_i)
+    e_chk.setdefault("alizar_int_esp", 0.015)
+    e_chk.setdefault("alizar_ext_larg", al_pad_i)
+    e_chk.setdefault("alizar_ext_esp", 0.015)
     mesq.normalizar_esquadria_campos(e_chk)
 for el_chk in dados.get("eletrica", []):
     el_chk.setdefault("ativa", True)

@@ -462,6 +462,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "vergas": [],
         "portas": [],
         "soleiras": [],
+        "alizares": [],
         "janelas": [],
         "pilares": [],
         "vigas": [],
@@ -567,6 +568,56 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         v_f, q_f = _prisma_retangular_inclinado(p1, p2, 0.04, z_inf, z_sup, z_sup)
         if v_f:
             malhas["portas" if eh_porta else "janelas"].append((v_f, q_f))
+
+        # Alizares / Guarnições 3D (Interno voltado ao ambiente + Externo na face oposta)
+        # Evita sobreposição se a esquadria já foi importada e está ativa na Humanização 3D!
+        ja_em_hum = any(
+            h.get("ativo", True) and str(h.get("origem_esq_id") or "").upper() == str(esq.get("id", "")).upper()
+            for h in dados.get("humanizacao", [])
+        )
+        if not ja_em_hum:
+            ai_w = max(0.0, float(esq.get("alizar_int_larg", 0.07 if eh_porta else 0.05)))
+            ai_e = max(0.0, float(esq.get("alizar_int_esp", 0.015)))
+            ae_w = max(0.0, float(esq.get("alizar_ext_larg", 0.07 if eh_porta else 0.05)))
+            ae_e = max(0.0, float(esq.get("alizar_ext_esp", 0.015)))
+            ux_e, uy_e = (p2[0] - p1[0]) / L_vao, (p2[1] - p1[1]) / L_vao
+            nx_e, ny_e = -uy_e, ux_e
+            mx_e, my_e = 0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1])
+            side_int = 1.0
+            if amb and "cx" in amb and "cy" in amb:
+                dot_a = (float(amb["cx"]) - mx_e) * nx_e + (float(amb["cy"]) - my_e) * ny_e
+                side_int = 1.0 if dot_a >= 0.0 else -1.0
+
+            for al_w, al_e, sgn in ((ai_w, ai_e, side_int), (ae_w, ae_e, -side_int)):
+                if al_w <= 0.002 or al_e <= 0.001:
+                    continue
+                off_c = sgn * (esp_w / 2.0 + al_e / 2.0)
+                ov = min(0.015, al_w * 0.4)
+                z_ba = z_inf if eh_porta else max(z_piso_base, z_inf - al_w)
+                z_ta = min(z_lim, z_sup + al_w)
+                # Montante esquerdo
+                pa_l = (p1[0] - ux_e * al_w + nx_e * off_c, p1[1] - uy_e * al_w + ny_e * off_c)
+                pb_l = (p1[0] + ux_e * ov + nx_e * off_c, p1[1] + uy_e * ov + ny_e * off_c)
+                vl, ql = _prisma_retangular_inclinado(pa_l, pb_l, al_e, z_ba, z_ta, z_ta)
+                if vl:
+                    malhas["alizares"].append((vl, ql))
+                # Montante direito
+                pa_r = (p2[0] - ux_e * ov + nx_e * off_c, p2[1] - uy_e * ov + ny_e * off_c)
+                pb_r = (p2[0] + ux_e * al_w + nx_e * off_c, p2[1] + uy_e * al_w + ny_e * off_c)
+                vr, qr = _prisma_retangular_inclinado(pa_r, pb_r, al_e, z_ba, z_ta, z_ta)
+                if vr:
+                    malhas["alizares"].append((vr, qr))
+                # Cabeceira superior
+                pa_t = (p1[0] + ux_e * ov + nx_e * off_c, p1[1] + uy_e * ov + ny_e * off_c)
+                pb_t = (p2[0] - ux_e * ov + nx_e * off_c, p2[1] - uy_e * ov + ny_e * off_c)
+                vt_a, qt_a = _prisma_retangular_inclinado(pa_t, pb_t, al_e, max(z_inf, z_sup - ov), z_ta, z_ta)
+                if vt_a:
+                    malhas["alizares"].append((vt_a, qt_a))
+                # Guarnição inferior em janelas
+                if not eh_porta:
+                    vb_a, qb_a = _prisma_retangular_inclinado(pa_t, pb_t, al_e, z_ba, min(z_sup, z_inf + ov), min(z_sup, z_inf + ov))
+                    if vb_a:
+                        malhas["alizares"].append((vb_a, qb_a))
 
         tip_txt = esq.get("tipologia") or ""
         mat_txt = esq.get("material") or ""
@@ -966,6 +1017,7 @@ def criar_figura_3d_plotly(
     camadas_extras = [
         ("vergas", "Vergas / Contravergas", "#64748b", 0.45, "#334155", 1.2, "legendonly"),
         ("soleiras", "Soleiras de Portas", "#6d4c41", 0.75, "#4e342e", 1.2, True),
+        ("alizares", "Alizares / Guarnições (Int. & Ext.)", "#8d6e63", 0.85, "#4e342e", 1.3, True),
         ("pilares", "Pilares Estruturais", "#334155", 0.70, "#1e293b", 2.0, True),
         ("vigas", "Vigas Estruturais", "#8d6e63", 0.55, "#4e342e", 1.8, True),
         ("gesso", "Forro de Gesso (1,5 cm)", "#e0f7fa", 0.25, "#00acc1", 1.0, True),
@@ -1386,6 +1438,7 @@ def exportar_maquete_3d_dxf(modelo_3d: dict) -> bytes:
         "vergas": ("3D_VERGAS_CONTRAVERGAS", 8),
         "portas": ("3D_PORTAS", 30),
         "soleiras": ("3D_SOLEIRAS", 42),
+        "alizares": ("3D_ALIZARES", 34),
         "janelas": ("3D_JANELAS", 4),
         "pilares": ("3D_PILARES", 9),
         "vigas": ("3D_VIGAS", 32),
@@ -1542,6 +1595,14 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
     if pl_w and pds_w:
         wall_ent_id = add(f"IFCWALL('{_ifc_guid()}',#{owner},'Alvenaria_Geral',$,$,#{pl_w},#{pds_w},$,.STANDARD.)")
         elementos.append(wall_ent_id)
+
+    # Alizares / Guarnições (IFCCOVERING .MOLDING.)
+    faces_al = []
+    for vm, qm in malhas.get("alizares", []):
+        faces_al.extend(_malha_para_faces_3d(vm, qm))
+    pl_al, pds_al = criar_superficie_faces(faces_al)
+    if pl_al and pds_al:
+        elementos.append(add(f"IFCCOVERING('{_ifc_guid()}',#{owner},'Alizares_Guarnicoes',$,$,#{pl_al},#{pds_al},$,.MOLDING.)"))
 
     # Vergas
     faces_vg = []

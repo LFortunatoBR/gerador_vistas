@@ -250,6 +250,10 @@ def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
             "altura": round(float(e.get("altura", 2.10)), 3),
             "peitoril": round(float(e.get("peitoril", 0.0)), 3),
             "soleira": round(float(e.get("soleira", 0.0)), 3),
+            "alizar_int_larg": round(float(e.get("alizar_int_larg", 0.07 if e.get("tipo") == "Porta" else 0.05)), 4),
+            "alizar_int_esp": round(float(e.get("alizar_int_esp", 0.015)), 4),
+            "alizar_ext_larg": round(float(e.get("alizar_ext_larg", 0.07 if e.get("tipo") == "Porta" else 0.05)), 4),
+            "alizar_ext_esp": round(float(e.get("alizar_ext_esp", 0.015)), 4),
             "ativa": bool(e.get("ativa", True)),
             "layer": e.get("layer", ""),
         }
@@ -664,6 +668,12 @@ _TEMPLATE_HTML_MODAL_3D = """
                 preencherSelect(selTip, ehP ? cat.tip_porta : cat.tip_janela, selTip ? selTip.value : '');
                 preencherSelect(selMat, ehP ? cat.mat_porta : cat.mat_janela, selMat ? selMat.value : '');
             }
+        };
+
+        parentWin.__gvPresetAlizarEsq = function(aiL, aiE, aeL, aeE) {
+            const setF = function(id, v) { const el = parentDoc.getElementById(id); if (el) el.value = Number(v).toFixed(3); };
+            setF('gv-esq-ai-l', aiL); setF('gv-esq-ai-e', aiE);
+            setF('gv-esq-ae-l', aeL); setF('gv-esq-ae-e', aeE);
         };
 
         parentWin.__gvToggleBandeiraEsq = function() {
@@ -1131,6 +1141,10 @@ _TEMPLATE_HTML_MODAL_3D = """
                 peit_sol: lerNum('gv-esq-peitsol', 0.0),
                 altura: lerNum('gv-esq-alt', 1.20),
                 largura: lerNum('gv-esq-larg', 0.80),
+                alizar_int_larg: lerNum('gv-esq-ai-l', 0.07),
+                alizar_int_esp: lerNum('gv-esq-ai-e', 0.015),
+                alizar_ext_larg: lerNum('gv-esq-ae-l', 0.07),
+                alizar_ext_esp: lerNum('gv-esq-ae-e', 0.015),
                 ativa: parentDoc.getElementById('gv-esq-ativa').checked,
                 aplicar_ambiente: parentDoc.getElementById('gv-esq-all-amb').checked
             });
@@ -1306,8 +1320,36 @@ _TEMPLATE_HTML_MODAL_3D = """
                     </div>
                 </div>
 
+                <div style="background:#1e293b; padding:9px 11px; border-radius:8px; margin-bottom:11px; border:1px solid #334155;">
+                    <div style="font-size:11.5px; color:#fde047; font-weight:bold; margin-bottom:6px;">🖼️ Alizares / Guarnições — Interno e Externo (m) [0 = Sem]:</div>
+                    <div style="display:grid; grid-template-columns:1fr 1fr 1fr 1fr; gap:6px; margin-bottom:6px;">
+                        <div>
+                            <label style="display:block; font-size:10.5px; color:#93c5fd;">Int. Larg:</label>
+                            <input id="gv-esq-ai-l" type="number" step="0.005" min="0" max="0.30" value="${Number(info.alizar_int_larg !== undefined ? info.alizar_int_larg : (ehPorta ? 0.07 : 0.05)).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #38bdf8; border-radius:5px; padding:5px; text-align:center;" />
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:10.5px; color:#93c5fd;">Int. Esp:</label>
+                            <input id="gv-esq-ai-e" type="number" step="0.005" min="0" max="0.10" value="${Number(info.alizar_int_esp !== undefined ? info.alizar_int_esp : 0.015).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:10.5px; color:#fdba74;">Ext. Larg:</label>
+                            <input id="gv-esq-ae-l" type="number" step="0.005" min="0" max="0.30" value="${Number(info.alizar_ext_larg !== undefined ? info.alizar_ext_larg : (ehPorta ? 0.07 : 0.05)).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #f59e0b; border-radius:5px; padding:5px; text-align:center;" />
+                        </div>
+                        <div>
+                            <label style="display:block; font-size:10.5px; color:#fdba74;">Ext. Esp:</label>
+                            <input id="gv-esq-ae-e" type="number" step="0.005" min="0" max="0.10" value="${Number(info.alizar_ext_esp !== undefined ? info.alizar_ext_esp : 0.015).toFixed(3)}" style="width:100%; box-sizing:border-box; background:#020617; color:#fff; border:1px solid #475569; border-radius:5px; padding:5px; text-align:center;" />
+                        </div>
+                    </div>
+                    <div style="display:flex; gap:5px;">
+                        <button onclick="window.__gvPresetAlizarEsq(0.07, 0.015, 0.07, 0.015)" style="flex:1; background:#0f172a; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:3px; font-size:10.5px; cursor:pointer;">Padrão 7cm</button>
+                        <button onclick="window.__gvPresetAlizarEsq(0.05, 0.015, 0.05, 0.015)" style="flex:1; background:#0f172a; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:3px; font-size:10.5px; cursor:pointer;">Fino 5cm</button>
+                        <button onclick="window.__gvPresetAlizarEsq(0.07, 0.015, 0.0, 0.0)" style="flex:1; background:#0f172a; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:3px; font-size:10.5px; cursor:pointer;">Só Interno</button>
+                        <button onclick="window.__gvPresetAlizarEsq(0.0, 0.0, 0.0, 0.0)" style="flex:1; background:#0f172a; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:3px; font-size:10.5px; cursor:pointer;">Sem Alizar</button>
+                    </div>
+                </div>
+
                 <div style="margin-bottom:14px; display:flex; flex-direction:column; gap:6px; font-size:12px; color:#cbd5e1;">
-                    <label style="cursor:pointer;"><input id="gv-esq-all-amb" type="checkbox" /> Aplicar medidas, tipologia e material a todas as ${ehPorta ? 'Portas' : 'Janelas'} deste ambiente</label>
+                    <label style="cursor:pointer;"><input id="gv-esq-all-amb" type="checkbox" /> Aplicar medidas, alizares, tipologia e material a todas as ${ehPorta ? 'Portas' : 'Janelas'} deste ambiente</label>
                     <label style="cursor:pointer;"><input id="gv-esq-ativa" type="checkbox" ${info.ativa ? 'checked' : ''} /> Esquadria ativa no 3D e nas vistas (desmarque para remover)</label>
                 </div>
 

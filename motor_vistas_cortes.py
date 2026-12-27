@@ -406,11 +406,31 @@ def _desenhar_esquadria_vista_segs(
     eh_porta: bool,
     sol: float,
     esq: dict | None = None,
+    eh_fachada: bool = False,
 ) -> list[dict]:
-    """Gera segmentos 2D da elevação da porta/janela delegando ao `motor_esquadrias.py` quando disponível."""
+    """Gera segmentos 2D da elevação da porta/janela (incluindo alizar interno ou externo + meia-esquadria 45°)."""
     segs = []
     if eh_porta and sol > 0.002 and z_inf > z_ref + 0.001:
         segs.extend(_retangulo_linhas(e_min, z_ref, e_max, z_inf, "esquadrias_vista"))
+
+    # Alizar (Guarnição) visível nesta face: externo em fachadas, interno em vistas internas/cortes
+    if esq is not None:
+        al_pad = 0.07 if eh_porta else 0.05
+        al_w = max(0.0, float(esq.get("alizar_ext_larg", al_pad) if eh_fachada else esq.get("alizar_int_larg", al_pad)))
+        if al_w > 0.002:
+            if eh_porta:
+                segs.append({
+                    "camada": "esquadrias_vista",
+                    "pts": [(e_min - al_w, z_inf), (e_min - al_w, z_sup + al_w), (e_max + al_w, z_sup + al_w), (e_max + al_w, z_inf)],
+                })
+                segs.append({"camada": "esquadrias_vista", "pts": [(e_min, z_sup), (e_min - al_w, z_sup + al_w)]})
+                segs.append({"camada": "esquadrias_vista", "pts": [(e_max, z_sup), (e_max + al_w, z_sup + al_w)]})
+            else:
+                segs.extend(_retangulo_linhas(e_min - al_w, z_inf - al_w, e_max + al_w, z_sup + al_w, "esquadrias_vista"))
+                segs.append({"camada": "esquadrias_vista", "pts": [(e_min, z_sup), (e_min - al_w, z_sup + al_w)]})
+                segs.append({"camada": "esquadrias_vista", "pts": [(e_max, z_sup), (e_max + al_w, z_sup + al_w)]})
+                segs.append({"camada": "esquadrias_vista", "pts": [(e_min, z_inf), (e_min - al_w, z_inf - al_w)]})
+                segs.append({"camada": "esquadrias_vista", "pts": [(e_max, z_inf), (e_max + al_w, z_inf - al_w)]})
 
     if mesq is not None and esq is not None:
         for fn_name in ("gerar_segmentos_esquadria_vista", "desenhar_esquadria_vista_segs", "gerar_segmentos_elevacao_esquadria"):
@@ -842,6 +862,20 @@ def gerar_vista_ou_corte(
 
                     segmentos.extend(_retangulo_linhas(uc - hw, z_inf, uc + hw, z_sup, "esquadrias_corte"))
                     segmentos.append({"camada": "esquadrias_corte", "pts": [(uc, z_inf), (uc, z_sup)]})
+                    # Perfil cortado dos alizares interno e externo nas duas faces da parede
+                    al_p_c = 0.07 if eh_porta else 0.05
+                    ai_lc = max(0.0, float(esq.get("alizar_int_larg", al_p_c)))
+                    ai_ec = max(0.0, float(esq.get("alizar_int_esp", 0.015)))
+                    ae_lc = max(0.0, float(esq.get("alizar_ext_larg", al_p_c)))
+                    ae_ec = max(0.0, float(esq.get("alizar_ext_esp", 0.015)))
+                    if ai_lc > 0.002 and ai_ec > 0.001:
+                        segmentos.extend(_retangulo_linhas(uc - hw - ai_ec, z_sup - 0.01, uc - hw, min(z_topo_esq_lim, z_sup + ai_lc), "esquadrias_corte"))
+                        if not eh_porta:
+                            segmentos.extend(_retangulo_linhas(uc - hw - ai_ec, max(z_piso_base, z_inf - ai_lc), uc - hw, z_inf + 0.01, "esquadrias_corte"))
+                    if ae_lc > 0.002 and ae_ec > 0.001:
+                        segmentos.extend(_retangulo_linhas(uc + hw, z_sup - 0.01, uc + hw + ae_ec, min(z_topo_esq_lim, z_sup + ae_lc), "esquadrias_corte"))
+                        if not eh_porta:
+                            segmentos.extend(_retangulo_linhas(uc + hw, max(z_piso_base, z_inf - ae_lc), uc + hw + ae_ec, z_inf + 0.01, "esquadrias_corte"))
                     if z_tvg > z_sup + 0.005:
                         segmentos.extend(_retangulo_linhas(uc - hw, z_sup, uc + hw, z_tvg, "vergas_corte"))
                         add_hachura(uc - hw, z_sup, uc + hw, z_tvg, "concreto")
@@ -1310,7 +1344,7 @@ def gerar_vista_ou_corte(
             poly_ab = it["poly_ab"]
             vis_ab = poly_ab.difference(occ_ativo) if (ocultar_ocultas and occ_ativo is not None) else poly_ab
             frac_vis = vis_ab.area / max(poly_ab.area, 1e-6)
-            segs_esq = _desenhar_esquadria_vista_segs(e_min, e_max, z_ref, z_inf, z_sup, eh_porta, sol, esq=esq)
+            segs_esq = _desenhar_esquadria_vista_segs(e_min, e_max, z_ref, z_inf, z_sup, eh_porta, sol, esq=esq, eh_fachada=eh_fachada)
 
             if ocultar_ocultas and frac_vis < 0.15:
                 if "esquadrias_vista" in camadas_tracejadas:
