@@ -555,11 +555,19 @@ function iniciarPasseio() {
     new THREE.MeshStandardMaterial({ color: '#cbd5e1', roughness: 0.95, metalness: 0.0 })
   );
   ground.rotation.x = -Math.PI / 2;
-  ground.position.set(cxB, (CENA_DATA.start ? CENA_DATA.start.z_piso : 0) - 0.16, -cyB);
+  // Posiciona plano base abaixo do elemento mais baixo da cena (suporta subsolos e jardins com Z negativo)
+  let minYScene = (CENA_DATA.start ? Number(CENA_DATA.start.z_piso) : 0.0) - 0.16;
+  (CENA_DATA.meshes || []).forEach(function(m) {
+    const p = m.pos || [];
+    for (let k = 1; k < p.length; k += 3) {
+      if (p[k] - 0.04 < minYScene) minYScene = p[k] - 0.04;
+    }
+  });
+  ground.position.set(cxB, minYScene - 0.02, -cyB);
   scene.add(ground);
 
   const grid = new THREE.GridHelper(spanB, Math.min(80, Math.round(spanB)), '#94a3b8', '#cbd5e1');
-  grid.position.set(cxB, (CENA_DATA.start ? CENA_DATA.start.z_piso : 0) - 0.15, -cyB);
+  grid.position.set(cxB, minYScene - 0.01, -cyB);
   grid.material.opacity = 0.35;
   grid.material.transparent = true;
   scene.add(grid);
@@ -720,8 +728,8 @@ function iniciarPasseio() {
     else if (k === 's' || e.key === 'ArrowDown') { acts.back = true; e.preventDefault(); }
     else if (k === 'a' || e.key === 'ArrowLeft') { acts.left = true; e.preventDefault(); }
     else if (k === 'd' || e.key === 'ArrowRight') { acts.right = true; e.preventDefault(); }
-    else if (k === 'q') { st.eyeH = Math.max(0.5, st.eyeH - 0.08); window.__vpSetEye(st.eyeH); }
-    else if (k === 'e') { st.eyeH = Math.min(3.5, st.eyeH + 0.08); window.__vpSetEye(st.eyeH); }
+    else if (k === 'q') { st.zPiso = Math.max(-15.0, st.zPiso - 0.10); }
+    else if (k === 'e') { st.zPiso = Math.min(30.0, st.zPiso + 0.10); }
     else if (e.key === 'Shift') { acts.fast = true; }
   });
   window.addEventListener('keyup', function(e) {

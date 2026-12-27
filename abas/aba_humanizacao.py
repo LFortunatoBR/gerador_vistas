@@ -108,7 +108,7 @@ _TEMPLATE_HTML_PLANTA_HUM_2D = r"""<!DOCTYPE html>
         <div><label>Alt (m)</label><input id="in-h" type="number" step="0.05" min="0.01" value="1.12" /></div>
       </div>
       <div class="grid3">
-        <div><label>Base Z (m)</label><input id="in-z" type="number" step="0.05" min="0.00" value="0.00" /></div>
+        <div><label>Base Z (m)</label><input id="in-z" type="number" step="0.05" min="-15.00" max="30.00" value="0.00" /></div>
         <div><label>Lugares</label><input id="in-lug" type="number" step="1" min="0" max="14" value="2" /></div>
         <div><label>Rot (°)</label><input id="in-rot" type="number" step="15" value="0" /></div>
       </div>
@@ -138,7 +138,7 @@ _TEMPLATE_HTML_PLANTA_HUM_2D = r"""<!DOCTYPE html>
         <div><label>Alt (m)</label><input id="ed-h" type="number" step="0.05" min="0.01" /></div>
       </div>
       <div class="grid3">
-        <div><label>Base Z (m)</label><input id="ed-z" type="number" step="0.05" min="0.00" /></div>
+        <div><label>Base Z (m)</label><input id="ed-z" type="number" step="0.05" min="-15.00" max="30.00" /></div>
         <div><label>Lugares</label><input id="ed-lug" type="number" step="1" min="0" max="14" /></div>
         <div><label>Rot (°)</label><input id="ed-rot" type="number" step="15" /></div>
       </div>
@@ -263,6 +263,15 @@ function escHtml(s) {
     .replace(/"/g, '&quot;');
 }
 
+function lerNumRange(id, pad, minV, maxV) {
+  const el = document.getElementById(id);
+  if (!el) return pad;
+  const raw = String(el.value || '').replace(',', '.').trim();
+  const v = parseFloat(raw);
+  if (!Number.isFinite(v)) return pad;
+  return Math.max(minV, Math.min(maxV, v));
+}
+
 window.filtrarModelos = function() {
   const catSel = document.getElementById('sel-cat').value;
   const filtrados = MODELS_LIST.filter(function(m) { return catSel === 'Todas' || CAT[m].categoria === catSel; });
@@ -331,7 +340,7 @@ function lerGhostObj() {
     largura: Math.max(0.10, parseFloat(document.getElementById('in-w').value) || 1.0),
     profundidade: Math.max(0.03, parseFloat(document.getElementById('in-d').value) || 1.0),
     altura: Math.max(0.01, parseFloat(document.getElementById('in-h').value) || 0.8),
-    z_base: Math.max(0.0, parseFloat(document.getElementById('in-z').value) || 0.0),
+    z_base: lerNumRange('in-z', 0.0, -15.0, 30.0),
     qtd_lugares: Math.max(0, parseInt(document.getElementById('in-lug').value || '0', 10) || 0),
     rotacao_graus: parseFloat(document.getElementById('in-rot').value || '0') || 0,
     espelhar_x: Boolean(ghostMirrorX),
@@ -392,7 +401,7 @@ window.salvarEdicaoSel = function() {
   o.largura = Math.max(0.10, parseFloat(document.getElementById('ed-w').value) || o.largura);
   o.profundidade = Math.max(0.03, parseFloat(document.getElementById('ed-d').value) || o.profundidade);
   o.altura = Math.max(0.01, parseFloat(document.getElementById('ed-h').value) || o.altura);
-  o.z_base = Math.max(0.0, parseFloat(document.getElementById('ed-z').value) || 0.0);
+  o.z_base = lerNumRange('ed-z', 0.0, -15.0, 30.0);
   o.qtd_lugares = Math.max(0, parseInt(document.getElementById('ed-lug').value || '0', 10) || 0);
   o.rotacao_graus = (((parseFloat(document.getElementById('ed-rot').value || '0') || 0) % 360) + 360) % 360;
   o.cor = document.getElementById('ed-cor').value;
@@ -947,7 +956,7 @@ def renderizar_aba_humanizacao(dados: dict, cfg: dict, mmov_mod=None, limpar_cac
                     "largura": st.column_config.NumberColumn("Larg (m)", min_value=0.10, max_value=8.0, step=0.05, format="%.2f"),
                     "profundidade": st.column_config.NumberColumn("Prof (m)", min_value=0.03, max_value=8.0, step=0.05, format="%.2f"),
                     "altura": st.column_config.NumberColumn("Alt (m)", min_value=0.01, max_value=4.0, step=0.05, format="%.2f"),
-                    "z_base": st.column_config.NumberColumn("Base Z (m)", min_value=0.0, max_value=3.5, step=0.05, format="%.2f"),
+                    "z_base": st.column_config.NumberColumn("Base Z (m)", min_value=-15.0, max_value=30.0, step=0.05, format="%.2f"),
                     "qtd_lugares": st.column_config.NumberColumn("Lugares", min_value=0, max_value=14, step=1),
                     "rotacao_graus": st.column_config.NumberColumn("Rot (°)", min_value=0.0, max_value=360.0, step=15.0, format="%.0f"),
                     "espelhar_x": st.column_config.CheckboxColumn("Esp. H"),
