@@ -126,7 +126,7 @@ def criar_objeto_humanizacao(
         "largura": round(max(0.10, float(spec["largura"] if largura is None else largura)), 3),
         "profundidade": round(max(0.03, float(spec["profundidade"] if profundidade is None else profundidade)), 3),
         "altura": round(max(0.01, float(spec["altura"] if altura is None else altura)), 3),
-        "z_base": round(max(0.0, float(spec["z_base"] if z_base is None else z_base)), 3),
+        "z_base": round(max(-15.0, min(30.0, float(spec["z_base"] if z_base is None else z_base))), 3),
         "rotacao_graus": round(float(rotacao_graus) % 360.0, 1),
         "espelhar_x": bool(espelhar_x),
         "espelhar_y": bool(espelhar_y),
@@ -149,7 +149,7 @@ def normalizar_objeto_humanizacao(obj: dict, idx: int = 1) -> dict:
     obj["largura"] = round(max(0.10, min(8.0, float(obj.get("largura", spec["largura"])))), 3)
     obj["profundidade"] = round(max(0.03, min(8.0, float(obj.get("profundidade", spec["profundidade"])))), 3)
     obj["altura"] = round(max(0.01, min(4.0, float(obj.get("altura", spec["altura"])))), 3)
-    obj["z_base"] = round(max(0.0, min(3.5, float(obj.get("z_base", spec["z_base"])))), 3)
+    obj["z_base"] = round(max(-15.0, min(30.0, float(obj.get("z_base", spec["z_base"])))), 3)
     obj["rotacao_graus"] = round(float(obj.get("rotacao_graus", 0.0)) % 360.0, 1)
     obj["espelhar_x"] = bool(obj.get("espelhar_x", False))
     obj["espelhar_y"] = bool(obj.get("espelhar_y", False))
@@ -632,7 +632,7 @@ def gerar_malhas_3d_humanizacao(dados: dict, cfg_global: dict | None = None) -> 
             "z": round(z0 + h + 0.06, 4),
             "info": (
                 f"<b>🛋️ {o['id']} — {o['nome']}</b> ({o['categoria']})<br>"
-                f"Dim: {w:.2f} × {d:.2f} × {h:.2f}m | Base Z: +{o['z_base']:.2f}m | Rot: {ang:.0f}°<br>"
+                f"Dim: {w:.2f} × {d:.2f} × {h:.2f}m | Base Z: {o['z_base']:+.2f}m | Rot: {ang:.0f}°<br>"
                 f"Ambiente: {o['ambiente'] or '(Geral)'}"
             ),
         })
