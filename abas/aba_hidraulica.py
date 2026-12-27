@@ -192,13 +192,28 @@ def renderizar_aba_hidraulica(
             )
             if len(seq_escolhida) >= 2:
                 st.info("Fluxo previsto: **" + " ➔ ".join(seq_escolhida) + "**")
-            if st.button("🔗 Ligar Sequência Completa Agora", type="primary", use_container_width=True, disabled=(len(seq_escolhida) < 2), key="btn_ligar_seq_hid"):
+            bc_s1, bc_s2, bc_s3 = st.columns([1.4, 1.1, 1.0])
+            if bc_s1.button("🔗 Ligar Sequência Completa Agora", type="primary", use_container_width=True, disabled=(len(seq_escolhida) < 2), key="btn_ligar_seq_hid"):
                 pares_s = [(seq_escolhida[i], seq_escolhida[i + 1]) for i in range(len(seq_escolhida) - 1)]
                 ok_s, msg_s = mhidro.aplicar_sequencia_ligacoes_hidro(dados, cfg, pares_s, rede=rede_seq, dn_mm=int(dn_seq))
                 st.session_state["versao_editor_hidro"] = st.session_state.get("versao_editor_hidro", 0) + 1
                 if limpar_cache_fn:
                     limpar_cache_fn()
                 st.toast(msg_s, icon="🔗" if ok_s else "⚠️")
+                st.rerun()
+            if bc_s2.button("🧹 Limpar Só Padrões Antigos", use_container_width=True, key="btn_limpar_pad_hid"):
+                _, msg_lp = mhidro.limpar_ligacoes_padrao_preservando_manuais(dados, cfg)
+                st.session_state["versao_editor_hidro"] = st.session_state.get("versao_editor_hidro", 0) + 1
+                if limpar_cache_fn:
+                    limpar_cache_fn()
+                st.toast(msg_lp, icon="🧹")
+                st.rerun()
+            if bc_s3.button("🗑️ Zerar Todas Ligações", use_container_width=True, key="btn_zerar_todas_lig_hid"):
+                _, msg_zt = mhidro.limpar_todas_ligacoes_hidro(dados, cfg)
+                st.session_state["versao_editor_hidro"] = st.session_state.get("versao_editor_hidro", 0) + 1
+                if limpar_cache_fn:
+                    limpar_cache_fn()
+                st.toast(msg_zt, icon="🗑️")
                 st.rerun()
 
             ligs_at = dados.get("hidro_ligacoes", [])
@@ -289,9 +304,16 @@ def renderizar_aba_hidraulica(
         )
         for i, row in ed_nos.iterrows():
             ni = dados["hidro_nos"][i]
+            ant_p, ant_j1, ant_j2 = str(ni.get("pai_id", "")), str(ni.get("jusante_id", "")), str(ni.get("jusante_2_id", ""))
             for col in ("ativo", "tipo", "nome", "pai_id", "jusante_id", "jusante_2_id", "tipo_conexao", "dn_manual_mm", "ambiente", "cx", "cy", "z_inst", "rotacao_graus", "volume_l"):
                 ni[col] = row[col]
             mhidro.normalizar_no_hidro(ni, idx=i + 1)
+            if (ni["pai_id"], ni["jusante_id"], ni["jusante_2_id"]) != (ant_p, ant_j1, ant_j2):
+                ni["ligacao_manual"] = True
+                mhidro.sincronizar_edicao_links_elemento(
+                    dados, ni["id"],
+                    [(ni["sistema"], "origem", ant_p, ni["pai_id"]), (ni["sistema"], "destino", ant_j1, ni["jusante_id"]), (ni["sistema"], "destino", ant_j2, ni["jusante_2_id"])],
+                )
 
     with sub_pts:
         with st.expander("➕ Inserir Novo Equipamento, Ramal de Descarga (Bacia / Pia-Tanque) ou Ralo", expanded=False):
@@ -424,6 +446,7 @@ def renderizar_aba_hidraulica(
             )
             for i, row in ed_pts.iterrows():
                 pi = dados["hidro_pontos"][i]
+                ant_lks = (str(pi.get("coluna_af", "")), str(pi.get("coluna_aq", "")), str(pi.get("destino_esg", "")), str(pi.get("destino_ap", "")))
                 for col in (
                     "ativo", "ambiente", "peca", "usa_af", "usa_aq", "usa_esg", "usa_ap",
                     "coluna_af", "coluna_aq", "destino_esg", "destino_ap",
@@ -432,6 +455,13 @@ def renderizar_aba_hidraulica(
                 ):
                     pi[col] = row[col]
                 mhidro.normalizar_ponto_hidro(pi, idx=i + 1)
+                nov_lks = (pi["coluna_af"], pi["coluna_aq"], pi["destino_esg"], pi["destino_ap"])
+                if nov_lks != ant_lks:
+                    pi["ligacao_manual"] = True
+                    mhidro.sincronizar_edicao_links_elemento(
+                        dados, pi["id"],
+                        [("AF", "origem", ant_lks[0], nov_lks[0]), ("AQ", "origem", ant_lks[1], nov_lks[1]), ("ESG", "destino", ant_lks[2], nov_lks[2]), ("AP", "destino", ant_lks[3], nov_lks[3])],
+                    )
         else:
             st.info("Nenhum ponto hidrossanitário cadastrado ainda. Clique em **✨ Sugerir Kit Hidrossanitário Automático** na Sub-aba 1 ou adicione manualmente acima.")
 
