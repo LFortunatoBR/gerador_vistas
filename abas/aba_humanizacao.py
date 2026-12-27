@@ -98,6 +98,8 @@ _TEMPLATE_HTML_PLANTA_HUM_2D = r"""<!DOCTYPE html>
     <!-- Catálogo p/ Posicionamento por Clique -->
     <div class="card" id="card-place">
       <div class="card-title">🛋️ Bloco para Posicionar (Clique na Planta)</div>
+      <label>Buscar Bloco (opcional):</label>
+      <input id="in-busca-mod" type="text" placeholder="Ex: carro, eames, árvore, porta..." oninput="filtrarModelos()" />
       <label>Categoria:</label>
       <select id="sel-cat" onchange="filtrarModelos()"></select>
       <label>Modelo / Bloco Paramétrico:</label>
@@ -274,8 +276,15 @@ function lerNumRange(id, pad, minV, maxV) {
 
 window.filtrarModelos = function() {
   const catSel = document.getElementById('sel-cat').value;
-  const filtrados = MODELS_LIST.filter(function(m) { return catSel === 'Todas' || CAT[m].categoria === catSel; });
-  document.getElementById('sel-mod').innerHTML = filtrados.map(function(m) { return '<option value="' + escHtml(m) + '">' + escHtml(m) + '</option>'; }).join('');
+  const qEl = document.getElementById('in-busca-mod');
+  const q = qEl ? String(qEl.value || '').trim().toLowerCase() : '';
+  const filtrados = MODELS_LIST.filter(function(m) {
+    const okCat = (catSel === 'Todas') || (CAT[m].categoria === catSel);
+    const okQ = !q || m.toLowerCase().indexOf(q) >= 0 || String(CAT[m].categoria || '').toLowerCase().indexOf(q) >= 0;
+    return okCat && okQ;
+  });
+  const lista = filtrados.length > 0 ? filtrados : MODELS_LIST;
+  document.getElementById('sel-mod').innerHTML = lista.map(function(m) { return '<option value="' + escHtml(m) + '">' + escHtml(m) + '</option>'; }).join('');
   carregarSpecModelo();
 };
 
@@ -478,7 +487,13 @@ function desenharBlocoCAD(o, ehGhost, ehSel) {
     ctx.restore();
   }
 
-  if (forma === 'cama') {
+  function arco(lx, ly, r, a0Deg, a1Deg) {
+    ctx.beginPath();
+    ctx.arc(lx, ly, r, a0Deg * Math.PI / 180.0, a1Deg * Math.PI / 180.0);
+    ctx.stroke();
+  }
+
+  if (forma === 'cama' || forma === 'beliche' || forma === 'berco') {
     rect(-hw, -hd, hw, hd, true);
     line(-hw, hd - 0.10, hw, hd - 0.10);
     line(-hw, 0.12 * d, hw, 0.12 * d);
@@ -490,6 +505,7 @@ function desenharBlocoCAD(o, ehGhost, ehSel) {
       const tx0 = -hw + 0.08 + k * (tw + 0.08);
       rect(tx0, hd - 0.48, tx0 + tw, hd - 0.14, true);
     }
+    if (forma === 'berco') rect(-hw + 0.05, -hd + 0.05, hw - 0.05, hd - 0.05, false);
   } else if (forma === 'sofa_reto') {
     const br = Math.min(0.16, w * 0.10), enc = Math.min(0.22, d * 0.25);
     rect(-hw, -hd, hw, hd, true);
@@ -510,12 +526,75 @@ function desenharBlocoCAD(o, ehGhost, ehSel) {
     line(-hw, hd - enc, hw, hd - enc);
     line(-hw + br, yFc, -hw + br, hd);
     line(hw - br, -hd, hw - br, hd);
-  } else if (forma === 'poltrona') {
-    const br = Math.min(0.13, w * 0.16), enc = Math.min(0.18, d * 0.24);
+  } else if (forma === 'poltrona' || forma === 'poltrona_mole' || forma === 'poltrona_barcelona' || forma === 'poltrona_paulistano' || forma === 'poltrona_costela') {
+    const br = Math.min(0.14, w * 0.17), enc = Math.min(0.20, d * 0.25);
     rect(-hw, -hd, hw, hd, true);
-    rect(-hw, -hd, -hw + br, hd, false);
-    rect(hw - br, -hd, hw, hd, false);
-    rect(-hw + br, hd - enc, hw - br, hd, false);
+    if (forma === 'poltrona_barcelona') {
+      line(-hw, hd - 0.16, hw, hd - 0.16);
+      line(-hw + w / 3, -hd, -hw + w / 3, hd - 0.16);
+      line(-hw + 2 * w / 3, -hd, -hw + 2 * w / 3, hd - 0.16);
+      line(-hw, -hd * 0.2, hw, -hd * 0.2);
+    } else if (forma === 'poltrona_costela') {
+      for (let k = 1; k < 6; k++) line(-hw + 0.04, -hd + k * d / 6, hw - 0.04, -hd + k * d / 6);
+    } else {
+      rect(-hw, -hd, -hw + br, hd, false);
+      rect(hw - br, -hd, hw, hd, false);
+      rect(-hw + br, hd - enc, hw - br, hd, false);
+    }
+  } else if (forma === 'poltrona_eames') {
+    rect(-hw, -0.05 * hd, hw, hd, true);
+    rect(-hw + 0.12, hd - 0.26, hw - 0.12, hd - 0.04, false);
+    rect(-hw * 0.80, -hd, hw * 0.80, -0.32 * hd, true);
+    line(-hw * 0.80, -0.66 * hd, hw * 0.80, -0.66 * hd);
+  } else if (forma === 'poltrona_egg') {
+    const r = 0.5 * Math.min(w, d);
+    circ(0, 0, r, true);
+    arco(0, 0.02 * d, r * 0.72, 15, 165);
+    line(-r * 0.65, -r * 0.25, r * 0.65, -r * 0.25);
+  } else if (forma === 'poltrona_balanco') {
+    rect(-hw, -hd, -hw + 0.06, hd, true);
+    rect(hw - 0.06, -hd, hw, hd, true);
+    rect(-hw + 0.06, -hd * 0.72, hw - 0.06, hd * 0.72, true);
+    rect(-hw + 0.08, hd * 0.42, hw - 0.08, hd * 0.72, false);
+  } else if (forma === 'chaise_jardim' || forma === 'espreguicadeira') {
+    rect(-hw, -hd, hw, hd, true);
+    line(-hw, hd * 0.34, hw, hd * 0.34);
+    rect(-hw + 0.08, hd - 0.26, hw - 0.08, hd - 0.06, false);
+    if (forma === 'espreguicadeira') {
+      line(-hw, -hd * 0.18, hw, -hd * 0.18);
+      circ(-hw + 0.05, hd - 0.08, 0.05, false);
+      circ(hw - 0.05, hd - 0.08, 0.05, false);
+    }
+  } else if (forma === 'ombrelone') {
+    const r = 0.5 * Math.min(w, d);
+    circ(0, 0, r, true);
+    circ(0, 0, r * 0.12, false);
+    for (let k = 0; k < 8; k++) { const a = 2 * Math.PI * k / 8; line(0, 0, r * Math.cos(a), r * Math.sin(a)); }
+  } else if (forma === 'spa_externo' || forma === 'banheira') {
+    rect(-hw, -hd, hw, hd, true);
+    ctx.fillStyle = '#38bdf8';
+    rect(-hw + 0.14, -hd + 0.14, hw - 0.14, hd - 0.14, true);
+    if (forma === 'spa_externo') circ(0, 0, Math.min(hw, hd) * 0.35, false);
+  } else if (forma === 'mesa_centro_red') {
+    const r = 0.5 * Math.min(w, d);
+    circ(0, 0, r, true);
+    circ(0, 0, r * 0.84, false);
+  } else if (forma === 'lareira_eco') {
+    rect(-hw, -hd, hw, hd, true);
+    ctx.fillStyle = '#f97316';
+    rect(-hw * 0.70, -hd * 0.30, hw * 0.70, hd * 0.30, true);
+    line(-hw * 0.55, 0, hw * 0.55, 0);
+  } else if (forma === 'lareira_chamine' || forma === 'churrasqueira') {
+    rect(-hw, -hd, hw, hd, true);
+    ctx.fillStyle = '#f97316';
+    rect(-hw + 0.12, -hd + 0.10, hw - 0.12, hd - 0.12, true);
+    line(-hw + 0.14, -hd + 0.12, hw - 0.14, hd - 0.14);
+    line(-hw + 0.14, hd - 0.14, hw - 0.14, -hd + 0.12);
+  } else if (forma === 'fogo_chao') {
+    const r = 0.5 * Math.min(w, d);
+    circ(0, 0, r, true);
+    ctx.fillStyle = '#f97316';
+    circ(0, 0, r * 0.55, true);
   } else if (forma === 'mesa_ret') {
     rect(-hw, -hd, hw, hd, true);
     const nL = Number(o.qtd_lugares || 0);
@@ -544,6 +623,11 @@ function desenharBlocoCAD(o, ehGhost, ehSel) {
     }
   } else if (forma === 'cadeira') {
     chair(0, 0, 180, w, d);
+  } else if (forma === 'cadeira_escritorio') {
+    const r = 0.5 * Math.min(w, d);
+    circ(0, 0, r * 0.90, false);
+    rect(-hw * 0.72, -hd * 0.68, hw * 0.72, hd * 0.72, true);
+    line(-hw * 0.72, hd * 0.52, hw * 0.72, hd * 0.52);
   } else if (forma === 'escrivaninha') {
     rect(-hw, -hd, hw, hd, true);
     chair(0, -hd - 0.24, 0, 0.44, 0.44);
@@ -560,18 +644,88 @@ function desenharBlocoCAD(o, ehGhost, ehSel) {
   } else if (forma === 'lavadora') {
     rect(-hw, -hd, hw, hd, true);
     circ(0, 0, Math.min(hw, hd) * 0.68, false);
-  } else if (forma === 'planta_red') {
+  } else if (forma === 'planta_red' || forma === 'arbusto_red' || forma === 'arvore_grande' || forma === 'palmeira_alta') {
     const r = 0.5 * Math.min(w, d);
-    circ(0, 0, r * 0.72, true);
-    for (let k = 0; k < 8; k++) {
-      const a = 2 * Math.PI * k / 8;
-      line(0, 0, r * Math.cos(a), r * Math.sin(a));
+    circ(0, 0, r, true);
+    if (forma === 'arvore_grande') {
+      circ(0, 0, r * 0.70, false);
+      circ(0, 0, r * 0.14, false);
+      for (let k = 0; k < 12; k++) { const a = 2 * Math.PI * k / 12; line(r * 0.16 * Math.cos(a), r * 0.16 * Math.sin(a), r * 0.96 * Math.cos(a), r * 0.96 * Math.sin(a)); }
+    } else if (forma === 'palmeira_alta') {
+      circ(0, 0, r * 0.12, false);
+      for (let k = 0; k < 10; k++) { const a = 2 * Math.PI * k / 10; line(0, 0, r * Math.cos(a), r * Math.sin(a)); }
+    } else {
+      circ(0, 0, r * 0.62, false);
+      for (let k = 0; k < 8; k++) { const a = 2 * Math.PI * k / 8; line(0, 0, r * Math.cos(a), r * Math.sin(a)); }
     }
-  } else if (forma === 'jardineira') {
+  } else if (forma === 'jardineira' || forma === 'arbusto_linear') {
     rect(-hw, -hd, hw, hd, true);
-    const nPl = Math.max(2, Math.round(w / 0.38));
-    const rP = Math.min(hd * 0.82, (w / nPl) * 0.42);
+    const nPl = Math.max(2, Math.round(w / 0.42));
+    const rP = Math.min(hd * 0.88, (w / nPl) * 0.45);
     for (let k = 0; k < nPl; k++) circ(-hw + (k + 0.5) * (w / nPl), 0, rP, false);
+  } else if (forma === 'carro' || forma === 'carro_suv') {
+    rect(-hw * 0.92, -hd, hw * 0.92, hd, true);
+    ctx.fillStyle = '#38bdf8';
+    rect(-hw * 0.74, -hd * 0.36, hw * 0.74, hd * 0.42, true);
+    line(-hw * 0.88, -hd * 0.55, -hw * 0.74, -hd * 0.36);
+    line(hw * 0.88, -hd * 0.55, hw * 0.74, -hd * 0.36);
+    line(-hw * 0.86, hd * 0.65, -hw * 0.74, hd * 0.42);
+    line(hw * 0.86, hd * 0.65, hw * 0.74, hd * 0.42);
+    rect(-hw, -hd * 0.32, -hw * 0.92, -hd * 0.22, false);
+    rect(hw * 0.92, -hd * 0.32, hw, -hd * 0.22, false);
+  } else if (forma === 'moto' || forma === 'bicicleta') {
+    const wt = forma === 'moto' ? 0.09 : 0.04;
+    rect(-wt, -hd, wt, -hd * 0.44, true);
+    rect(-wt, hd * 0.44, wt, hd, true);
+    rect(forma === 'moto' ? -hw * 0.35 : -0.05, -hd * 0.44, forma === 'moto' ? hw * 0.35 : 0.05, hd * 0.44, true);
+    line(-hw, -hd * 0.48, hw, -hd * 0.48);
+  } else if (forma === 'pessoa_pe' || forma === 'pessoa_sentada') {
+    rect(-hw, -hd * 0.55, hw, hd * 0.55, true);
+    ctx.fillStyle = '#e2b89b';
+    circ(0, 0, Math.min(hw * 0.46, 0.12), true);
+    if (forma === 'pessoa_sentada') rect(-hw * 0.85, -hd, hw * 0.85, -hd * 0.10, false);
+  } else if (forma === 'casal_pe') {
+    [-hw * 0.48, hw * 0.48].forEach(function(ox) {
+      rect(ox - 0.22, -hd * 0.50, ox + 0.22, hd * 0.50, true);
+      circ(ox, 0, 0.11, false);
+    });
+  } else if (forma === 'cachorro' || forma === 'gato') {
+    rect(-hw * 0.72, -hd * 0.45, hw * 0.72, hd * 0.55, true);
+    circ(0, -hd * 0.68, Math.min(hw * 0.62, hd * 0.24), true);
+    line(0, hd * 0.55, 0, hd);
+  } else if (forma === 'esq_porta_abrir') {
+    rect(-hw, -hd, -hw + 0.05, hd, true);
+    rect(hw - 0.05, -hd, hw, hd, true);
+    rect(-hw, -hd - w, -hw + 0.04, -hd, true);
+    arco(-hw, -hd, w, 270, 360);
+  } else if (forma === 'esq_porta_2f') {
+    rect(-hw, -hd, -hw + 0.05, hd, true);
+    rect(hw - 0.05, -hd, hw, hd, true);
+    rect(-hw, -hd - hw, -hw + 0.04, -hd, true);
+    rect(hw - 0.04, -hd - hw, hw, -hd, true);
+    arco(-hw, -hd, hw, 270, 360);
+    arco(hw, -hd, hw, 180, 270);
+  } else if (forma === 'esq_porta_pivot') {
+    rect(-hw, -hd, -hw + 0.05, hd, true);
+    rect(hw - 0.05, -hd, hw, hd, true);
+    const px = -hw + w * 0.18;
+    rect(px - 0.025, -hd - w * 0.82, px + 0.025, hd + w * 0.18, true);
+    arco(px, 0, w * 0.82, 270, 360);
+  } else if (forma === 'esq_correr' || forma === 'esq_basculante' || forma === 'esq_fixa' || forma === 'esq_portao') {
+    rect(-hw, -hd, hw, hd, true);
+    ctx.strokeStyle = '#38bdf8';
+    if (forma === 'esq_correr') {
+      const nf = Math.max(2, Math.min(6, o.qtd_lugares || 2));
+      const fw = w / nf;
+      for (let k = 0; k < nf; k++) {
+        const yk = (k % 2 === 0) ? -hd * 0.28 : hd * 0.28;
+        line(-hw + k * fw, yk, -hw + (k + 1) * fw + 0.03, yk);
+      }
+    } else if (forma === 'esq_basculante') {
+      line(-hw, 0, hw, 0); line(-hw, -hd, hw, hd);
+    } else {
+      line(-hw, 0, hw, 0);
+    }
   } else if (forma === 'banqueta' || forma === 'pufe' || forma === 'utensilio_red' || forma === 'fruteira' || forma === 'luminaria_piso') {
     const r = 0.5 * Math.min(w, d);
     circ(0, 0, r, true);
@@ -854,19 +1008,34 @@ def renderizar_aba_humanizacao(dados: dict, cfg: dict, mmov_mod=None, limpar_cac
     st.text_input("BRIDGE_HUM_2D_INPUT", key="bridge_hum_2d_input", label_visibility="collapsed")
 
     ativos = [o for o in dados["humanizacao"] if o.get("ativo", True)]
-    c1, c2, c3, c4 = st.columns([1.0, 1.0, 1.2, 1.2])
+    n_esqs_proj = sum(1 for e in dados.get("esquadrias", []) if e.get("ativa", True))
+    c1, c2, c3, c4, c5 = st.columns([0.75, 0.75, 1.45, 1.25, 1.05])
     c1.metric("Blocos na Planta", len(ativos))
-    c2.metric("Categorias Usadas", len({o["categoria"] for o in ativos}))
+    c2.metric("Catálogo", f"{len(chum.CATALOGO_HUMANIZACAO)} blocos")
+    if c3.button(
+        f"🚪🪟 Importar Esquadrias do Projeto ({n_esqs_proj})",
+        type="primary",
+        use_container_width=True,
+        disabled=(n_esqs_proj == 0),
+        key="btn_importar_esqs_hum",
+        help="Insere ou atualiza todas as portas e janelas do projeto diretamente em suas posições exatas na planta 2D, vistas e 3D.",
+    ):
+        _, _, msg_imp = mhum.importar_esquadrias_projeto_para_humanizacao(dados, cfg)
+        st.session_state["versao_editor_hum"] = st.session_state.get("versao_editor_hum", 0) + 1
+        if limpar_cache_fn:
+            limpar_cache_fn()
+        st.toast(msg_imp, icon="🚪")
+        st.rerun()
     dxf_bytes = mhum.exportar_planta_humanizada_dxf(dados)
-    c3.download_button(
-        "⬇️ Exportar Planta Baixa Humanizada (.DXF)",
+    c4.download_button(
+        "⬇️ Exportar Planta Humanizada (.DXF)",
         data=dxf_bytes,
         file_name="planta_baixa_humanizada_2d.dxf",
         mime="application/dxf",
         use_container_width=True,
         key="dl_planta_humanizada_dxf",
     )
-    if c4.button("🗑️ Limpar Todos os Blocos de Humanização", use_container_width=True, disabled=not dados["humanizacao"], key="btn_limpar_toda_hum"):
+    if c5.button("🗑️ Limpar Blocos", use_container_width=True, disabled=not dados["humanizacao"], key="btn_limpar_toda_hum"):
         dados["humanizacao"] = []
         st.session_state["versao_editor_hum"] = st.session_state.get("versao_editor_hum", 0) + 1
         if limpar_cache_fn:
@@ -953,9 +1122,9 @@ def renderizar_aba_humanizacao(dados: dict, cfg: dict, mmov_mod=None, limpar_cac
                     "modelo": st.column_config.SelectboxColumn("Modelo", options=chum.OPCOES_MODELOS_HUM),
                     "nome": st.column_config.TextColumn("Nome"),
                     "ambiente": st.column_config.TextColumn("Ambiente"),
-                    "largura": st.column_config.NumberColumn("Larg (m)", min_value=0.10, max_value=8.0, step=0.05, format="%.2f"),
-                    "profundidade": st.column_config.NumberColumn("Prof (m)", min_value=0.03, max_value=8.0, step=0.05, format="%.2f"),
-                    "altura": st.column_config.NumberColumn("Alt (m)", min_value=0.01, max_value=4.0, step=0.05, format="%.2f"),
+                    "largura": st.column_config.NumberColumn("Larg (m)", min_value=0.10, max_value=12.0, step=0.05, format="%.2f"),
+                    "profundidade": st.column_config.NumberColumn("Prof (m)", min_value=0.03, max_value=12.0, step=0.05, format="%.2f"),
+                    "altura": st.column_config.NumberColumn("Alt (m)", min_value=0.01, max_value=15.0, step=0.05, format="%.2f"),
                     "z_base": st.column_config.NumberColumn("Base Z (m)", min_value=-15.0, max_value=30.0, step=0.05, format="%.2f"),
                     "qtd_lugares": st.column_config.NumberColumn("Lugares", min_value=0, max_value=14, step=1),
                     "rotacao_graus": st.column_config.NumberColumn("Rot (°)", min_value=0.0, max_value=360.0, step=15.0, format="%.0f"),
