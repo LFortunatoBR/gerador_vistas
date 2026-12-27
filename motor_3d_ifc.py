@@ -60,6 +60,11 @@ try:
 except Exception:
     mclash = None
 
+try:
+    from motores import motor_humanizacao as mhum
+except Exception:
+    mhum = None
+
 
 # ==============================================================================
 # UTILITÁRIOS GEOMÉTRICOS 3D (VÉRTICES MÍNIMOS / PRISMAS QUADRILÁTEROS)
@@ -467,6 +472,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "moveis": [],
         "bancadas": [],
         "moveis_internos": [],
+        "humanizacao": [],
         "gesso_complexo": [],
         "led_indireto": [],
         "iluminacao": [],
@@ -718,6 +724,18 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         malhas["moveis_internos"] = mov_3d["malhas"].get("moveis_internos", [])
         pontos_moveis = mov_3d.get("pontos_moveis", [])
 
+    # 8b. Humanização Paramétrica 2D/3D (camas, sofás, mesas, cadeiras, eletros, plantas)
+    humanizacao_3d = []
+    pontos_humanizacao = []
+    if mhum is not None and dados.get("humanizacao"):
+        try:
+            hum_res = mhum.gerar_malhas_3d_humanizacao(dados, cfg_global)
+            malhas["humanizacao"] = hum_res.get("malhas", [])
+            humanizacao_3d = hum_res.get("humanizacao_3d", [])
+            pontos_humanizacao = hum_res.get("pontos_humanizacao", [])
+        except Exception:
+            pass
+
     # 9. Gesso complexo + Iluminação LED/Spots/Plafons (motores/motor_gesso_iluminacao.py)
     pontos_iluminacao = []
     if mgl is not None and (dados.get("gesso_complexo") or dados.get("iluminacao")):
@@ -804,6 +822,8 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "pontos_pecas_hidro": pontos_pecas_hidro,
         "tubulacoes_3d": tubulacoes_3d,
         "colisoes_mep": colisoes_mep,
+        "humanizacao_3d": humanizacao_3d,
+        "pontos_humanizacao": pontos_humanizacao,
     }
 
 
@@ -955,6 +975,7 @@ def criar_figura_3d_plotly(
         ("moveis", "Móveis / Marcenaria (Portas e Caixaria)", "#a1887f", 0.72, "#5d4037", 1.6, True),
         ("bancadas", "Bancadas / Tampos", "#607d8b", 0.82, "#263238", 1.8, True),
         ("moveis_internos", "Marcenaria Interna (Prat. / Gavetas)", "#ffb74d", 0.45, "#ef6c00", 1.2, "legendonly"),
+        ("humanizacao", "Humanização (Camas, Sofás, Mesas, Plantas)", "#c084fc", 0.72, "#6b21a8", 1.4, True),
         ("gesso_complexo", "Gesso Complexo / Sancas", "#bae6fd", 0.48, "#0284c7", 1.5, True),
         ("led_indireto", "Fitas / Perfis LED", "#facc15", 0.92, "#eab308", 2.4, True),
         ("iluminacao", "Luminárias (Spots / Plafons)", "#fef08a", 0.88, "#ca8a04", 1.6, True),
@@ -1375,6 +1396,7 @@ def exportar_maquete_3d_dxf(modelo_3d: dict) -> bytes:
         "moveis": ("3D_MOVEIS", 32),
         "bancadas": ("3D_BANCADAS", 8),
         "moveis_internos": ("3D_MOVEIS_INTERNOS", 40),
+        "humanizacao": ("3D_HUMANIZACAO", 140),
         "gesso_complexo": ("3D_GESSO_COMPLEXO", 140),
         "led_indireto": ("3D_LED_INDIRETO", 2),
         "iluminacao": ("3D_ILUMINACAO", 50),
@@ -1622,6 +1644,14 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
             if pl_m and pds_m:
                 nome_m = normalizar_texto(mov_n.get("nome", mov_n["id"]))
                 elementos.append(add(f"IFCFURNISHINGELEMENT('{_ifc_guid()}',#{owner},'{nome_m}',$,$,#{pl_m},#{pds_m},$)"))
+
+    # Humanização 3D (IFCFURNISHINGELEMENT — Camas, Sofás, Mesas, Plantas, Eletros)
+    faces_hm = []
+    for vm, qm in malhas.get("humanizacao", []):
+        faces_hm.extend(_malha_para_faces_3d(vm, qm))
+    pl_hm, pds_hm = criar_superficie_faces(faces_hm)
+    if pl_hm and pds_hm:
+        elementos.append(add(f"IFCFURNISHINGELEMENT('{_ifc_guid()}',#{owner},'Humanizacao_Mobiliario_Decor',$,$,#{pl_hm},#{pds_hm},$)"))
 
     # Marmoraria (IFCFURNISHINGELEMENT — Bancadas, Ilhargas, Soleiras, Peitoris)
     faces_mr = []

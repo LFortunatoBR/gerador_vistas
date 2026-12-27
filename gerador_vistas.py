@@ -33,6 +33,7 @@ except Exception:
 from motores import motor_eletrica_nbr5410 as mel
 from motores import motor_gesso_iluminacao as mgl
 from motores import motor_hidraulica as mhidro
+from motores import motor_humanizacao as mhum
 from motores import motor_infra_hvac as mhvac
 from motores import motor_lajes as mlaj
 from motores import motor_marmoraria as mmarm
@@ -43,6 +44,7 @@ from abas import aba_eletrica_nbr5410 as ui_ele_nbr
 from abas import aba_esquadrias as ui_esq
 from abas import aba_gesso_luz as ui_gesso
 from abas import aba_hidraulica as ui_hidro
+from abas import aba_humanizacao as ui_hum
 from abas import aba_hvac_analises as ui_hvac
 from abas import aba_marmoraria as ui_marm
 from abas import aba_moveis as ui_moveis
@@ -92,6 +94,10 @@ if "versao_editor_marm" not in st.session_state:
     st.session_state.versao_editor_marm = 0
 if "versao_editor_hidro" not in st.session_state:
     st.session_state.versao_editor_hidro = 0
+if "versao_editor_hum" not in st.session_state:
+    st.session_state.versao_editor_hum = 0
+if "ultimo_cmd_hum_proc" not in st.session_state:
+    st.session_state.ultimo_cmd_hum_proc = ""
 if "versao_widgets_dxf" not in st.session_state:
     st.session_state.versao_widgets_dxf = 0
 if "historico_ambientes" not in st.session_state:
@@ -516,7 +522,7 @@ def _renomear_ambiente_em_todo_projeto(dados_atual: dict, nome_antigo: str, nome
     for el in dados_atual.get("eletrica", []):
         if el.get("ambiente") == nome_antigo:
             el["ambiente"] = novo
-    for ch_extra in ("moveis", "gesso_complexo", "iluminacao", "hvac", "quadros_eletricos", "marmoraria", "hidro_nos", "hidro_pontos"):
+    for ch_extra in ("moveis", "gesso_complexo", "iluminacao", "hvac", "quadros_eletricos", "marmoraria", "hidro_nos", "hidro_pontos", "humanizacao"):
         for it in dados_atual.get(ch_extra, []):
             if it.get("ambiente") == nome_antigo:
                 it["ambiente"] = novo
@@ -1706,6 +1712,19 @@ if ok_inf_2d:
     st.toast(msg_inf_2d, icon="💡")
     st.rerun()
 
+ok_hum_2d, msg_hum_2d, ult_hum = mhum.processar_comando_humanizacao_2d(
+    dados,
+    st.session_state.get("bridge_hum_2d_input", ""),
+    st.session_state.get("ultimo_cmd_hum_proc", ""),
+)
+if ult_hum != st.session_state.get("ultimo_cmd_hum_proc", ""):
+    st.session_state.ultimo_cmd_hum_proc = ult_hum
+if ok_hum_2d:
+    st.session_state.versao_editor_hum += 1
+    _limpar_cache_lotes()
+    st.toast(msg_hum_2d, icon="🛋️")
+    st.rerun()
+
 # Seletor e gerenciador de múltiplos pavimentos (Térreo, 2º Pavimento+)
 ui_pav.renderizar_painel_pavimentos(dados, cfg, limpar_cache_fn=_limpar_cache_lotes)
 
@@ -1724,10 +1743,11 @@ m5.metric("Pilares / Vigas", f"{len(dados['pilares'])} / {len(dados['vigas'])}")
 m6.metric("Pontos Elétricos", sum(1 for el in dados.get("eletrica", []) if el.get("ativa", True)))
 m7.metric("Móveis Ativos", len(mov_ativos))
 
-aba_3d, aba_passeio, aba_esq, aba_moveis, aba_marm, aba_pag, aba_orc, aba_gesso, aba_hvac, aba_ele_nbr, aba_hidro, aba_param, aba_cortes, aba_caderno, aba_export = st.tabs(
+aba_3d, aba_passeio, aba_hum, aba_esq, aba_moveis, aba_marm, aba_pag, aba_orc, aba_gesso, aba_hvac, aba_ele_nbr, aba_hidro, aba_param, aba_cortes, aba_caderno, aba_export = st.tabs(
     [
         "🧊 Maquete 3D (Raio-X BIM)",
         "🚶 Passeio 3D (1ª Pessoa)",
+        "🛋️ Humanização 2D / 3D",
         "🚪🪟 Portas & Janelas",
         "🪑 Móveis & Marcenaria",
         "🪨 Marmoraria (Pedras)",
@@ -1747,6 +1767,17 @@ aba_3d, aba_passeio, aba_esq, aba_moveis, aba_marm, aba_pag, aba_orc, aba_gesso,
 # ==============================================================================
 # ABAS MODULARES ISOLADAS (PORTAS/JANELAS, MÓVEIS, GESSO/LUZ, AC/ANÁLISES)
 # ==============================================================================
+with aba_hum:
+    pschema.executar_aba_segura(
+        st,
+        "Humanização 2D / 3D",
+        ui_hum.renderizar_aba_humanizacao,
+        dados,
+        cfg,
+        mmov,
+        _limpar_cache_lotes,
+    )
+
 with aba_esq:
     pschema.executar_aba_segura(
         st,
@@ -2660,6 +2691,7 @@ dados_ativos = {
     "esquadrias": [e for e in dados.get("esquadrias", []) if e.get("ativa", True)],
     "eletrica": [el for el in dados.get("eletrica", []) if el.get("ativa", True)],
     "moveis": [m for m in dados.get("moveis", []) if m.get("ativo", True)],
+    "humanizacao": [h for h in dados.get("humanizacao", []) if h.get("ativo", True)],
     "gesso_complexo": [g for g in dados.get("gesso_complexo", []) if g.get("ativo", True)],
     "iluminacao": [il for il in dados.get("iluminacao", []) if il.get("ativo", True)],
     "hvac": [eq for eq in dados.get("hvac", []) if eq.get("ativo", True)],

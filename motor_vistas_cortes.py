@@ -51,6 +51,11 @@ try:
 except Exception:
     mhidro = None
 
+try:
+    from motores import motor_humanizacao as mhum
+except Exception:
+    mhum = None
+
 
 # ==============================================================================
 # CONFIGURAÇÕES DE LAYERS, CORES E OPÇÕES DE SAÍDA (2D PLOTLY & DXF)
@@ -76,6 +81,7 @@ LAYERS_PADRAO_SAIDA = {
     "textos": ("ARQ_TEXTOS_VISTA", 2),
     "moveis": ("ARQ_MOVEIS_VISTA", 3),
     "moveis_internos": ("ARQ_MOVEIS_INTERNOS", 30),
+    "humanizacao": ("ARQ_HUMANIZACAO_VISTA", 140),
     "bancadas": ("ARQ_BANCADAS_VISTA", 8),
     "objetos": ("ARQ_OBJETOS_VISTA", 9),
     "gesso_complexo": ("ARQ_GESSO_COMPLEXO", 140),
@@ -105,6 +111,7 @@ CORES_PLOTLY_CAMADA = {
     "textos": "#fff59d",
     "moveis": "#80cbc4",
     "moveis_internos": "#ffb74d",
+    "humanizacao": "#c084fc",
     "bancadas": "#b0bec5",
     "objetos": "#a5d6a7",
     "gesso_complexo": "#81d4fa",
@@ -143,6 +150,7 @@ OPCOES_LAYERS_OCULTAS_TRACEJADAS = {
     "telhado": "Telhados atrás",
     "moveis": "Móveis / Bancadas atrás",
     "moveis_internos": "Modulação Interna de Móveis (portas fechadas)",
+    "humanizacao": "Blocos de Humanização atrás (Camas, Sofás, Mesas, Plantas)",
     "objetos": "Iluminação / AC / Objetos atrás",
 }
 
@@ -1116,6 +1124,23 @@ def gerar_vista_ou_corte(
         except Exception:
             pass
 
+    if mhum is not None and dados.get("humanizacao"):
+        try:
+            itens_vista.extend(
+                mhum.projetar_humanizacao_para_vista_2d(
+                    dados,
+                    cfg_global,
+                    proj_fn=proj,
+                    L_plano=L_plano,
+                    profundidade=profundidade,
+                    eh_vista_interna=eh_vista_interna,
+                    eh_fachada=eh_fachada,
+                    amb_alvo=amb_alvo,
+                )
+            )
+        except Exception:
+            pass
+
     if mhidro is not None and dados.get("hidro_pontos"):
         try:
             itens_vista.extend(
@@ -1694,6 +1719,30 @@ def criar_figura_planta_2d_plotly(
             )
             fig.add_trace(go.Scatter(x=fx_p, y=fy_p, mode="lines", line=dict(color="#fde047", width=2.0), showlegend=False, hoverinfo="skip"))
             fig.add_trace(go.Scatter(x=lm_x, y=lm_y, mode="text", text=lm_txt, hovertext=lm_hov, hoverinfo="text", textfont=dict(color="#6ee7b7", size=9.5), showlegend=False))
+
+    if mhum is not None and dados.get("humanizacao"):
+        hums_at = [mhum.normalizar_objeto_humanizacao(dict(o), idx=i) for i, o in enumerate(dados.get("humanizacao", []), start=1) if o.get("ativo", True)]
+        if hums_at:
+            hx_l, hy_l = [], []
+            for ho in hums_at:
+                g2 = mhum.gerar_geometria_planta_2d_objeto(ho)
+                for p1, p2 in g2["linhas"]:
+                    hx_l.extend([p1[0], p2[0], None])
+                    hy_l.extend([p1[1], p2[1], None])
+                for ccx, ccy, cr in g2["circulos"]:
+                    for k_c in range(17):
+                        ang_c = 2.0 * math.pi * k_c / 16.0
+                        hx_l.append(ccx + cr * math.cos(ang_c))
+                        hy_l.append(ccy + cr * math.sin(ang_c))
+                    hx_l.append(None); hy_l.append(None)
+            if hx_l:
+                fig.add_trace(
+                    go.Scatter(
+                        x=hx_l, y=hy_l, mode="lines",
+                        line=dict(color="#c084fc", width=1.4),
+                        name="Humanização (Blocos 2D)", hoverinfo="skip",
+                    )
+                )
 
     # Iluminação e HVAC na planta 2D (quando cadastrados)
     il_ativos = [x for x in dados.get("iluminacao", []) if x.get("ativo", True)]
