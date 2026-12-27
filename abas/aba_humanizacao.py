@@ -118,8 +118,12 @@ _TEMPLATE_HTML_PLANTA_HUM_2D = r"""<!DOCTYPE html>
         <button class="btn" style="flex:1;" onclick="girarGhost(-90)">↺ -90°</button>
         <button class="btn" style="flex:1;" onclick="girarGhost(90)">↻ +90° (R)</button>
       </div>
+      <div class="row" style="margin-top:5px;">
+        <button id="btn-ghost-mx" class="btn" style="flex:1;" onclick="espelharGhost('x')">⇄ Espelhar H (M)</button>
+        <button id="btn-ghost-my" class="btn" style="flex:1;" onclick="espelharGhost('y')">⇅ Espelhar V</button>
+      </div>
       <div style="font-size:10.5px; color:#94a3b8; margin-top:5px;">
-        💡 Clique em qualquer ponto da planta para inserir o bloco. Tecla <b>R</b> gira antes de clicar.
+        💡 Clique na planta para inserir. <b>R</b> gira +90° • <b>M</b> espelha horizontalmente.
       </div>
     </div>
 
@@ -145,6 +149,10 @@ _TEMPLATE_HTML_PLANTA_HUM_2D = r"""<!DOCTYPE html>
         <button class="btn" onclick="rotSel(90)">↻ +90°</button>
         <button class="btn" onclick="dupSel()">📋 Copiar</button>
       </div>
+      <div class="grid2" style="margin-top:5px;">
+        <button id="btn-ed-mx" class="btn" onclick="espelharSel('x')">⇄ Espelhar H (M)</button>
+        <button id="btn-ed-my" class="btn" onclick="espelharSel('y')">⇅ Espelhar V</button>
+      </div>
       <div class="grid2" style="margin-top:6px;">
         <button class="btn primary" onclick="salvarEdicaoSel()">💾 Aplicar</button>
         <button class="btn danger" onclick="delSel()">🗑️ Excluir</button>
@@ -165,7 +173,7 @@ _TEMPLATE_HTML_PLANTA_HUM_2D = r"""<!DOCTYPE html>
     </div>
     <canvas id="cad"></canvas>
     <div id="status-bottom">
-      <span id="st-msg">Arraste com botão direito (ou scroll) p/ navegar • Tecla R gira +90° • Del exclui selecionado</span>
+      <span id="st-msg">Arraste com botão direito (ou scroll) p/ navegar • R gira +90° • M espelha • Del exclui</span>
       <span id="st-count">0 blocos</span>
     </div>
   </div>
@@ -187,6 +195,8 @@ let modo = DATA.modo_inicial || 'place';
 let snapOn = true;
 let selId = DATA.sel_inicial || null;
 let dirtyMoves = false;
+let ghostMirrorX = false;
+let ghostMirrorY = false;
 
 // Estado de câmera 2D (world -> screen)
 const bnds = DATA.bounds || [0, 0, 10, 8];
@@ -296,6 +306,20 @@ window.girarGhost = function(delta) {
   render();
 };
 
+function syncBtnsMirrorGhost() {
+  const bx = document.getElementById('btn-ghost-mx');
+  const by = document.getElementById('btn-ghost-my');
+  if (bx) bx.className = 'btn' + (ghostMirrorX ? ' active' : '');
+  if (by) by.className = 'btn' + (ghostMirrorY ? ' active' : '');
+}
+
+window.espelharGhost = function(eixo) {
+  if (eixo === 'x') ghostMirrorX = !ghostMirrorX;
+  else ghostMirrorY = !ghostMirrorY;
+  syncBtnsMirrorGhost();
+  render();
+};
+
 function lerGhostObj() {
   const m = document.getElementById('sel-mod').value;
   return {
@@ -310,8 +334,17 @@ function lerGhostObj() {
     z_base: Math.max(0.0, parseFloat(document.getElementById('in-z').value) || 0.0),
     qtd_lugares: Math.max(0, parseInt(document.getElementById('in-lug').value || '0', 10) || 0),
     rotacao_graus: parseFloat(document.getElementById('in-rot').value || '0') || 0,
+    espelhar_x: Boolean(ghostMirrorX),
+    espelhar_y: Boolean(ghostMirrorY),
     cor: document.getElementById('sel-cor').value
   };
+}
+
+function syncBtnsMirrorSel(o) {
+  const bx = document.getElementById('btn-ed-mx');
+  const by = document.getElementById('btn-ed-my');
+  if (bx) bx.className = 'btn' + (o && o.espelhar_x ? ' active' : '');
+  if (by) by.className = 'btn' + (o && o.espelhar_y ? ' active' : '');
 }
 
 function abrirInspetor(id) {
@@ -329,6 +362,7 @@ function abrirInspetor(id) {
   document.getElementById('ed-lug').value = String(o.qtd_lugares || 0);
   document.getElementById('ed-rot').value = String(Math.round(o.rotacao_graus || 0));
   if (CORES_MAP[o.cor]) document.getElementById('ed-cor').value = o.cor;
+  syncBtnsMirrorSel(o);
   render();
 }
 
@@ -337,6 +371,16 @@ window.rotSel = function(delta) {
   if (!o) return;
   o.rotacao_graus = (((Number(o.rotacao_graus || 0) + delta) % 360) + 360) % 360;
   document.getElementById('ed-rot').value = String(Math.round(o.rotacao_graus));
+  marcarDirty();
+  render();
+};
+
+window.espelharSel = function(eixo) {
+  const o = objetos.find(function(x) { return x.id === selId; });
+  if (!o) return;
+  if (eixo === 'x') o.espelhar_x = !Boolean(o.espelhar_x);
+  else o.espelhar_y = !Boolean(o.espelhar_y);
+  syncBtnsMirrorSel(o);
   marcarDirty();
   render();
 };
@@ -355,7 +399,8 @@ window.salvarEdicaoSel = function() {
   sendBridge({
     action: 'UPDATE_HUM', id: o.id, nome: o.nome, cx: o.cx, cy: o.cy,
     largura: o.largura, profundidade: o.profundidade, altura: o.altura,
-    z_base: o.z_base, qtd_lugares: o.qtd_lugares, rotacao_graus: o.rotacao_graus, cor: o.cor
+    z_base: o.z_base, qtd_lugares: o.qtd_lugares, rotacao_graus: o.rotacao_graus,
+    espelhar_x: Boolean(o.espelhar_x), espelhar_y: Boolean(o.espelhar_y), cor: o.cor
   });
 };
 
@@ -393,8 +438,10 @@ function desenharBlocoCAD(o, ehGhost, ehSel) {
   ctx.save();
   ctx.translate(p[0], p[1]);
   // Rotação BIM anti-horária -> canvas Y invertido = -ang
+  const sx = o.espelhar_x ? -1 : 1;
+  const sy = o.espelhar_y ? -1 : 1;
   ctx.rotate(-(Number(o.rotacao_graus || 0) * Math.PI / 180.0));
-  ctx.scale(scale, -scale);
+  ctx.scale(scale * sx, -scale * sy);
 
   ctx.lineWidth = (ehSel ? 2.4 : 1.35) / scale;
   ctx.strokeStyle = ehGhost ? '#38bdf8' : (ehSel ? '#fbbf24' : '#e2e8f0');
@@ -649,7 +696,8 @@ canvas.addEventListener('pointerdown', function(e) {
     sendBridge({
       action: 'ADD_HUM', modelo: g.modelo, cx: g.cx, cy: g.cy,
       largura: g.largura, profundidade: g.profundidade, altura: g.altura,
-      z_base: g.z_base, qtd_lugares: g.qtd_lugares, rotacao_graus: g.rotacao_graus, cor: g.cor
+      z_base: g.z_base, qtd_lugares: g.qtd_lugares, rotacao_graus: g.rotacao_graus,
+      espelhar_x: Boolean(g.espelhar_x), espelhar_y: Boolean(g.espelhar_y), cor: g.cor
     });
     return;
   }
@@ -723,6 +771,9 @@ window.addEventListener('keydown', function(e) {
   if (k === 'r') {
     if (modo === 'place') girarGhost(90);
     else if (selId) rotSel(90);
+  } else if (k === 'm') {
+    if (modo === 'place') espelharGhost('x');
+    else if (selId) espelharSel('x');
   } else if (e.key === 'Delete' && selId) {
     delSel();
   }
@@ -874,6 +925,8 @@ def renderizar_aba_humanizacao(dados: dict, cfg: dict, mmov_mod=None, limpar_cac
                     "z_base": float(o["z_base"]),
                     "qtd_lugares": int(o["qtd_lugares"]),
                     "rotacao_graus": float(o["rotacao_graus"]),
+                    "espelhar_x": bool(o.get("espelhar_x", False)),
+                    "espelhar_y": bool(o.get("espelhar_y", False)),
                     "cor": o["cor"],
                     "cx": float(o["cx"]),
                     "cy": float(o["cy"]),
@@ -897,6 +950,8 @@ def renderizar_aba_humanizacao(dados: dict, cfg: dict, mmov_mod=None, limpar_cac
                     "z_base": st.column_config.NumberColumn("Base Z (m)", min_value=0.0, max_value=3.5, step=0.05, format="%.2f"),
                     "qtd_lugares": st.column_config.NumberColumn("Lugares", min_value=0, max_value=14, step=1),
                     "rotacao_graus": st.column_config.NumberColumn("Rot (°)", min_value=0.0, max_value=360.0, step=15.0, format="%.0f"),
+                    "espelhar_x": st.column_config.CheckboxColumn("Esp. H"),
+                    "espelhar_y": st.column_config.CheckboxColumn("Esp. V"),
                     "cor": st.column_config.SelectboxColumn("Cor 3D", options=chum.OPCOES_CORES_HUM),
                     "cx": st.column_config.NumberColumn("X (m)", step=0.05, format="%.3f"),
                     "cy": st.column_config.NumberColumn("Y (m)", step=0.05, format="%.3f"),
@@ -904,6 +959,6 @@ def renderizar_aba_humanizacao(dados: dict, cfg: dict, mmov_mod=None, limpar_cac
             )
             for i, row in ed_h.iterrows():
                 oi = dados["humanizacao"][i]
-                for col in ("ativo", "modelo", "nome", "ambiente", "largura", "profundidade", "altura", "z_base", "qtd_lugares", "rotacao_graus", "cor", "cx", "cy"):
+                for col in ("ativo", "modelo", "nome", "ambiente", "largura", "profundidade", "altura", "z_base", "qtd_lugares", "rotacao_graus", "espelhar_x", "espelhar_y", "cor", "cx", "cy"):
                     oi[col] = row[col]
                 mhum.normalizar_objeto_humanizacao(oi, idx=i + 1)
