@@ -28,19 +28,22 @@ def _cor_hex_hum(cor_nome: str) -> str:
     return PALETA_CORES_HUMANIZACAO.get(str(cor_nome or ""), "#c7b8a3")
 
 
-def _tf_pt(cx: float, cy: float, ang_deg: float, lx: float, ly: float) -> tuple[float, float]:
+def _tf_pt(cx: float, cy: float, ang_deg: float, lx: float, ly: float, sx: float = 1.0, sy: float = 1.0) -> tuple[float, float]:
     rad = math.radians(float(ang_deg))
     c, s = math.cos(rad), math.sin(rad)
-    return (cx + lx * c - ly * s, cy + lx * s + ly * c)
+    mx, my = float(lx) * float(sx), float(ly) * float(sy)
+    return (cx + mx * c - my * s, cy + mx * s + my * c)
 
 
-def _prisma_local(cx: float, cy: float, ang_deg: float, x0: float, y0: float, x1: float, y1: float, z0: float, z1: float):
+def _prisma_local(cx: float, cy: float, ang_deg: float, x0: float, y0: float, x1: float, y1: float, z0: float, z1: float, sx: float = 1.0, sy: float = 1.0):
     if x1 <= x0 + 1e-4 or y1 <= y0 + 1e-4 or z1 <= z0 + 1e-4:
         return [], []
-    p1 = _tf_pt(cx, cy, ang_deg, x0, y0)
-    p2 = _tf_pt(cx, cy, ang_deg, x1, y0)
-    p3 = _tf_pt(cx, cy, ang_deg, x1, y1)
-    p4 = _tf_pt(cx, cy, ang_deg, x0, y1)
+    xa, xb = (x0 * sx, x1 * sx) if sx >= 0 else (x1 * sx, x0 * sx)
+    ya, yb = (y0 * sy, y1 * sy) if sy >= 0 else (y1 * sy, y0 * sy)
+    p1 = _tf_pt(cx, cy, ang_deg, xa, ya)
+    p2 = _tf_pt(cx, cy, ang_deg, xb, ya)
+    p3 = _tf_pt(cx, cy, ang_deg, xb, yb)
+    p4 = _tf_pt(cx, cy, ang_deg, xa, yb)
     verts = [
         (p1[0], p1[1], float(z0)),
         (p2[0], p2[1], float(z0)),
@@ -62,10 +65,10 @@ def _prisma_local(cx: float, cy: float, ang_deg: float, x0: float, y0: float, x1
     return verts, quads
 
 
-def _cilindro_local(cx: float, cy: float, ang_deg: float, lx: float, ly: float, r_bot: float, r_top: float, z0: float, z1: float, lados: int = 10):
+def _cilindro_local(cx: float, cy: float, ang_deg: float, lx: float, ly: float, r_bot: float, r_top: float, z0: float, z1: float, lados: int = 10, sx: float = 1.0, sy: float = 1.0):
     if max(r_bot, r_top) < 1e-3 or z1 <= z0 + 1e-4:
         return [], []
-    gx, gy = _tf_pt(cx, cy, ang_deg, lx, ly)
+    gx, gy = _tf_pt(cx, cy, ang_deg, lx, ly, sx=sx, sy=sy)
     verts = []
     for k in range(lados):
         a = 2.0 * math.pi * k / lados
@@ -106,6 +109,8 @@ def criar_objeto_humanizacao(
     qtd_lugares: int | None = None,
     cor: str | None = None,
     nome: str = "",
+    espelhar_x: bool = False,
+    espelhar_y: bool = False,
 ) -> dict:
     mod_ok = _resolver_modelo(modelo)
     spec = CATALOGO_HUMANIZACAO[mod_ok]
@@ -123,6 +128,8 @@ def criar_objeto_humanizacao(
         "altura": round(max(0.01, float(spec["altura"] if altura is None else altura)), 3),
         "z_base": round(max(0.0, float(spec["z_base"] if z_base is None else z_base)), 3),
         "rotacao_graus": round(float(rotacao_graus) % 360.0, 1),
+        "espelhar_x": bool(espelhar_x),
+        "espelhar_y": bool(espelhar_y),
         "qtd_lugares": max(0, min(14, int(spec["qtd_lugares"] if qtd_lugares is None else qtd_lugares))),
         "cor": str(cor or spec["cor_padrao"]),
     }
@@ -144,6 +151,8 @@ def normalizar_objeto_humanizacao(obj: dict, idx: int = 1) -> dict:
     obj["altura"] = round(max(0.01, min(4.0, float(obj.get("altura", spec["altura"])))), 3)
     obj["z_base"] = round(max(0.0, min(3.5, float(obj.get("z_base", spec["z_base"])))), 3)
     obj["rotacao_graus"] = round(float(obj.get("rotacao_graus", 0.0)) % 360.0, 1)
+    obj["espelhar_x"] = bool(obj.get("espelhar_x", False))
+    obj["espelhar_y"] = bool(obj.get("espelhar_y", False))
     obj["qtd_lugares"] = max(0, min(14, int(obj.get("qtd_lugares", spec["qtd_lugares"]) or 0)))
     cor_v = str(obj.get("cor") or spec["cor_padrao"])
     obj["cor"] = cor_v if (cor_v in PALETA_CORES_HUMANIZACAO or cor_v.startswith("#")) else spec["cor_padrao"]
@@ -213,6 +222,8 @@ def gerar_geometria_planta_2d_objeto(obj: dict) -> dict:
     spec = CATALOGO_HUMANIZACAO[o["modelo"]]
     forma = spec["forma"]
     cx, cy, ang = o["cx"], o["cy"], o["rotacao_graus"]
+    sx_m = -1.0 if o.get("espelhar_x", False) else 1.0
+    sy_m = -1.0 if o.get("espelhar_y", False) else 1.0
     w, d = o["largura"], o["profundidade"]
     hw, hd = w / 2.0, d / 2.0
 
@@ -220,7 +231,7 @@ def gerar_geometria_planta_2d_objeto(obj: dict) -> dict:
     circulos: list[tuple[float, float, float]] = []
 
     def add_seg(ax, ay, bx, by):
-        linhas.append((_tf_pt(cx, cy, ang, ax, ay), _tf_pt(cx, cy, ang, bx, by)))
+        linhas.append((_tf_pt(cx, cy, ang, ax, ay, sx=sx_m, sy=sy_m), _tf_pt(cx, cy, ang, bx, by, sx=sx_m, sy=sy_m)))
 
     def add_rect(x0, y0, x1, y1):
         add_seg(x0, y0, x1, y0)
@@ -229,7 +240,7 @@ def gerar_geometria_planta_2d_objeto(obj: dict) -> dict:
         add_seg(x0, y1, x0, y0)
 
     def add_circ(lx, ly, r):
-        px, py = _tf_pt(cx, cy, ang, lx, ly)
+        px, py = _tf_pt(cx, cy, ang, lx, ly, sx=sx_m, sy=sy_m)
         circulos.append((px, py, float(r)))
 
     def add_cadeira_local(ccx, ccy, cang, cw=0.44, cd=0.44):
@@ -433,13 +444,15 @@ def gerar_malhas_3d_humanizacao(dados: dict, cfg_global: dict | None = None) -> 
             grupos_por_chave[chave] = grp
         grp["malhas"].append((verts, quads))
 
-    def add_cadeira_3d(cx, cy, ang_o, ccx, ccy, cang, z0, cor_est, cor_perna, cw=0.44, cd=0.44, h_ass=0.46, h_tot=0.84):
-        gx, gy = _tf_pt(cx, cy, ang_o, ccx, ccy)
-        ang_g = ang_o + cang
+    def add_cadeira_3d(cx, cy, ang_o, ccx, ccy, cang, z0, cor_est, cor_perna, cw=0.44, cd=0.44, h_ass=0.46, h_tot=0.84, sx_m=1.0, sy_m=1.0):
+        gx, gy = _tf_pt(cx, cy, ang_o, ccx, ccy, sx=sx_m, sy=sy_m)
+        rad_c = math.radians(float(cang))
+        cang_eff = math.degrees(math.atan2(sx_m * math.sin(rad_c), sy_m * math.cos(rad_c)))
+        ang_g = ang_o + cang_eff
         # 4 pés finos
-        for sx in (-cw / 2 + 0.03, cw / 2 - 0.03):
-            for sy in (-cd / 2 + 0.03, cd / 2 - 0.03):
-                add_parte(*_prisma_local(gx, gy, ang_g, sx - 0.02, sy - 0.02, sx + 0.02, sy + 0.02, z0, z0 + h_ass), cor_perna, "#334155", 1.0, 0.55, 0.15)
+        for px_c in (-cw / 2 + 0.03, cw / 2 - 0.03):
+            for py_c in (-cd / 2 + 0.03, cd / 2 - 0.03):
+                add_parte(*_prisma_local(gx, gy, ang_g, px_c - 0.02, py_c - 0.02, px_c + 0.02, py_c + 0.02, z0, z0 + h_ass), cor_perna, "#334155", 1.0, 0.55, 0.15)
         # Assento estofado
         add_parte(*_prisma_local(gx, gy, ang_g, -cw / 2, -cd / 2, cw / 2, cd / 2, z0 + h_ass - 0.04, z0 + h_ass + 0.03), cor_est, "#475569", 1.0, 0.80, 0.0)
         # Encosto (-Y local da cadeira)
@@ -451,35 +464,43 @@ def gerar_malhas_3d_humanizacao(dados: dict, cfg_global: dict | None = None) -> 
         amb = amb_map.get(o["ambiente"], {})
         z0 = float(amb.get("nivel_piso", z_piso_base)) + o["z_base"]
         cx, cy, ang = o["cx"], o["cy"], o["rotacao_graus"]
+        sx_m = -1.0 if o.get("espelhar_x", False) else 1.0
+        sy_m = -1.0 if o.get("espelhar_y", False) else 1.0
         w, d, h = o["largura"], o["profundidade"], o["altura"]
         hw, hd = w / 2.0, d / 2.0
         cor1 = _cor_hex_hum(o["cor"])
         cor2 = spec["cor_sec"]
         cor3 = spec["cor_det"]
 
+        def p_loc(x0, y0, x1, y1, zb, zt):
+            return _prisma_local(cx, cy, ang, x0, y0, x1, y1, zb, zt, sx=sx_m, sy=sy_m)
+
+        def c_loc(lx, ly, rb, rt, zb, zt, lados=10):
+            return _cilindro_local(cx, cy, ang, lx, ly, rb, rt, zb, zt, lados=lados, sx=sx_m, sy=sy_m)
+
         if forma == "cama":
             # Base box + colchão + cabeceira + 2 travesseiros
-            add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, hw, hd - 0.08, z0, z0 + 0.30), cor3, "#3f2e21", 1.0, 0.78, 0.02)
-            add_parte(*_prisma_local(cx, cy, ang, -hw + 0.02, -hd + 0.02, hw - 0.02, hd - 0.10, z0 + 0.30, z0 + 0.54), cor2, "#cbd5e1", 1.0, 0.90, 0.0)
+            add_parte(*p_loc(-hw, -hd, hw, hd - 0.08, z0, z0 + 0.30), cor3, "#3f2e21", 1.0, 0.78, 0.02)
+            add_parte(*p_loc(-hw + 0.02, -hd + 0.02, hw - 0.02, hd - 0.10, z0 + 0.30, z0 + 0.54), cor2, "#cbd5e1", 1.0, 0.90, 0.0)
             # Edredom / manta dobrada na parte inferior
-            add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, hw, 0.12 * d, z0 + 0.53, z0 + 0.58), cor1, "#78716c", 1.0, 0.92, 0.0)
+            add_parte(*p_loc(-hw, -hd, hw, 0.12 * d, z0 + 0.53, z0 + 0.58), cor1, "#78716c", 1.0, 0.92, 0.0)
             # Cabeceira estofada (+Y)
-            add_parte(*_prisma_local(cx, cy, ang, -hw - 0.04, hd - 0.10, hw + 0.04, hd, z0, z0 + h), cor1, "#57534e", 1.0, 0.86, 0.0)
+            add_parte(*p_loc(-hw - 0.04, hd - 0.10, hw + 0.04, hd, z0, z0 + h), cor1, "#57534e", 1.0, 0.86, 0.0)
             # Travesseiros
             n_tr = 1 if w < 1.15 else 2
             tw = (w - 0.16 - (n_tr - 1) * 0.08) / n_tr
             for k in range(n_tr):
                 tx0 = -hw + 0.08 + k * (tw + 0.08)
-                add_parte(*_prisma_local(cx, cy, ang, tx0, hd - 0.46, tx0 + tw, hd - 0.14, z0 + 0.54, z0 + 0.68), "#ffffff", "#cbd5e1", 1.0, 0.92, 0.0)
+                add_parte(*p_loc(tx0, hd - 0.46, tx0 + tw, hd - 0.14, z0 + 0.54, z0 + 0.68), "#ffffff", "#cbd5e1", 1.0, 0.92, 0.0)
 
         elif forma == "sofa_reto":
             br = min(0.16, w * 0.10)
             enc = min(0.22, d * 0.25)
             # Base / pés + assento + braços + encosto
-            add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, hw, hd, z0 + 0.08, z0 + 0.44), cor1, "#475569", 1.0, 0.88, 0.0)
-            add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, -hw + br, hd, z0 + 0.44, z0 + 0.64), cor1, "#475569", 1.0, 0.88, 0.0)
-            add_parte(*_prisma_local(cx, cy, ang, hw - br, -hd, hw, hd, z0 + 0.44, z0 + 0.64), cor1, "#475569", 1.0, 0.88, 0.0)
-            add_parte(*_prisma_local(cx, cy, ang, -hw + br, hd - enc, hw - br, hd, z0 + 0.44, z0 + h), cor2, "#475569", 1.0, 0.90, 0.0)
+            add_parte(*p_loc(-hw, -hd, hw, hd, z0 + 0.08, z0 + 0.44), cor1, "#475569", 1.0, 0.88, 0.0)
+            add_parte(*p_loc(-hw, -hd, -hw + br, hd, z0 + 0.44, z0 + 0.64), cor1, "#475569", 1.0, 0.88, 0.0)
+            add_parte(*p_loc(hw - br, -hd, hw, hd, z0 + 0.44, z0 + 0.64), cor1, "#475569", 1.0, 0.88, 0.0)
+            add_parte(*p_loc(-hw + br, hd - enc, hw - br, hd, z0 + 0.44, z0 + h), cor2, "#475569", 1.0, 0.90, 0.0)
 
         elif forma == "sofa_l":
             br = 0.16
@@ -489,120 +510,120 @@ def gerar_malhas_3d_humanizacao(dados: dict, cfg_global: dict | None = None) -> 
             y_fc = hd - prof_c
             x_chl = hw - larg_ch
             # Corpo principal + Chaise
-            add_parte(*_prisma_local(cx, cy, ang, -hw, y_fc, hw, hd, z0 + 0.08, z0 + 0.44), cor1, "#475569", 1.0, 0.88, 0.0)
-            add_parte(*_prisma_local(cx, cy, ang, x_chl, -hd, hw, y_fc, z0 + 0.08, z0 + 0.44), cor1, "#475569", 1.0, 0.88, 0.0)
+            add_parte(*p_loc(-hw, y_fc, hw, hd, z0 + 0.08, z0 + 0.44), cor1, "#475569", 1.0, 0.88, 0.0)
+            add_parte(*p_loc(x_chl, -hd, hw, y_fc, z0 + 0.08, z0 + 0.44), cor1, "#475569", 1.0, 0.88, 0.0)
             # Braços + Encosto
-            add_parte(*_prisma_local(cx, cy, ang, -hw, y_fc, -hw + br, hd, z0 + 0.44, z0 + 0.64), cor1, "#475569", 1.0, 0.88, 0.0)
-            add_parte(*_prisma_local(cx, cy, ang, hw - br, -hd, hw, hd, z0 + 0.44, z0 + 0.64), cor1, "#475569", 1.0, 0.88, 0.0)
-            add_parte(*_prisma_local(cx, cy, ang, -hw + br, hd - enc, hw - br, hd, z0 + 0.44, z0 + h), cor2, "#475569", 1.0, 0.90, 0.0)
+            add_parte(*p_loc(-hw, y_fc, -hw + br, hd, z0 + 0.44, z0 + 0.64), cor1, "#475569", 1.0, 0.88, 0.0)
+            add_parte(*p_loc(hw - br, -hd, hw, hd, z0 + 0.44, z0 + 0.64), cor1, "#475569", 1.0, 0.88, 0.0)
+            add_parte(*p_loc(-hw + br, hd - enc, hw - br, hd, z0 + 0.44, z0 + h), cor2, "#475569", 1.0, 0.90, 0.0)
 
         elif forma == "poltrona":
             br = min(0.13, w * 0.16)
             enc = min(0.18, d * 0.24)
-            add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, hw, hd, z0 + 0.12, z0 + 0.44), cor1, "#475569", 1.0, 0.82, 0.0)
-            add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, -hw + br, hd, z0 + 0.44, z0 + 0.62), cor1, "#475569", 1.0, 0.82, 0.0)
-            add_parte(*_prisma_local(cx, cy, ang, hw - br, -hd, hw, hd, z0 + 0.44, z0 + 0.62), cor1, "#475569", 1.0, 0.82, 0.0)
-            add_parte(*_prisma_local(cx, cy, ang, -hw + br, hd - enc, hw - br, hd, z0 + 0.44, z0 + h), cor1, "#475569", 1.0, 0.82, 0.0)
+            add_parte(*p_loc(-hw, -hd, hw, hd, z0 + 0.12, z0 + 0.44), cor1, "#475569", 1.0, 0.82, 0.0)
+            add_parte(*p_loc(-hw, -hd, -hw + br, hd, z0 + 0.44, z0 + 0.62), cor1, "#475569", 1.0, 0.82, 0.0)
+            add_parte(*p_loc(hw - br, -hd, hw, hd, z0 + 0.44, z0 + 0.62), cor1, "#475569", 1.0, 0.82, 0.0)
+            add_parte(*p_loc(-hw + br, hd - enc, hw - br, hd, z0 + 0.44, z0 + h), cor1, "#475569", 1.0, 0.82, 0.0)
 
         elif forma == "mesa_ret":
             # Tampo + 4 pernas + cadeiras automáticas
-            add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, hw, hd, z0 + h - 0.045, z0 + h), cor1, "#5c3d24", 1.0, 0.55, 0.04)
+            add_parte(*p_loc(-hw, -hd, hw, hd, z0 + h - 0.045, z0 + h), cor1, "#5c3d24", 1.0, 0.55, 0.04)
             for sx in (-hw + 0.08, hw - 0.08):
                 for sy in (-hd + 0.08, hd - 0.08):
-                    add_parte(*_prisma_local(cx, cy, ang, sx - 0.035, sy - 0.035, sx + 0.035, sy + 0.035, z0, z0 + h - 0.045), cor3, "#3f2e21", 1.0, 0.60, 0.08)
+                    add_parte(*p_loc(sx - 0.035, sy - 0.035, sx + 0.035, sy + 0.035, z0, z0 + h - 0.045), cor3, "#3f2e21", 1.0, 0.60, 0.08)
             for lx, ly, cang in _posicoes_cadeiras_mesa_ret(w, d, o["qtd_lugares"]):
-                add_cadeira_3d(cx, cy, ang, lx, ly, cang, z0, cor2, cor3)
+                add_cadeira_3d(cx, cy, ang, lx, ly, cang, z0, cor2, cor3, sx_m=sx_m, sy_m=sy_m)
 
         elif forma == "mesa_red":
             diam = 0.5 * (w + d)
-            add_parte(*_cilindro_local(cx, cy, ang, 0.0, 0.0, diam / 2.0, diam / 2.0, z0 + h - 0.045, z0 + h, lados=16), cor1, "#5c3d24", 1.0, 0.55, 0.04)
-            add_parte(*_cilindro_local(cx, cy, ang, 0.0, 0.0, diam * 0.22, diam * 0.08, z0, z0 + h - 0.045, lados=10), cor3, "#3f2e21", 1.0, 0.60, 0.10)
+            add_parte(*c_loc(0.0, 0.0, diam / 2.0, diam / 2.0, z0 + h - 0.045, z0 + h, lados=16), cor1, "#5c3d24", 1.0, 0.55, 0.04)
+            add_parte(*c_loc(0.0, 0.0, diam * 0.22, diam * 0.08, z0, z0 + h - 0.045, lados=10), cor3, "#3f2e21", 1.0, 0.60, 0.10)
             for lx, ly, cang in _posicoes_cadeiras_mesa_red(diam, o["qtd_lugares"]):
-                add_cadeira_3d(cx, cy, ang, lx, ly, cang, z0, cor2, cor3)
+                add_cadeira_3d(cx, cy, ang, lx, ly, cang, z0, cor2, cor3, sx_m=sx_m, sy_m=sy_m)
 
         elif forma == "cadeira":
-            add_cadeira_3d(cx, cy, ang, 0.0, 0.0, 180.0, z0, cor2, cor1, cw=w, cd=d, h_ass=0.46, h_tot=h)
+            add_cadeira_3d(cx, cy, ang, 0.0, 0.0, 180.0, z0, cor2, cor1, cw=w, cd=d, h_ass=0.46, h_tot=h, sx_m=sx_m, sy_m=sy_m)
 
         elif forma == "banqueta":
             r = 0.5 * min(w, d)
-            add_parte(*_cilindro_local(cx, cy, ang, 0.0, 0.0, r * 0.85, r * 0.85, z0 + 0.66, z0 + 0.72, lados=12), cor2, "#334155", 1.0, 0.72, 0.05)
-            add_parte(*_cilindro_local(cx, cy, ang, 0.0, 0.0, 0.04, 0.04, z0, z0 + 0.66, lados=8), cor1, "#0f172a", 1.0, 0.35, 0.45)
-            add_parte(*_cilindro_local(cx, cy, ang, 0.0, 0.0, r * 0.75, r * 0.75, z0, z0 + 0.025, lados=12), cor1, "#0f172a", 1.0, 0.35, 0.45)
+            add_parte(*c_loc(0.0, 0.0, r * 0.85, r * 0.85, z0 + 0.66, z0 + 0.72, lados=12), cor2, "#334155", 1.0, 0.72, 0.05)
+            add_parte(*c_loc(0.0, 0.0, 0.04, 0.04, z0, z0 + 0.66, lados=8), cor1, "#0f172a", 1.0, 0.35, 0.45)
+            add_parte(*c_loc(0.0, 0.0, r * 0.75, r * 0.75, z0, z0 + 0.025, lados=12), cor1, "#0f172a", 1.0, 0.35, 0.45)
 
         elif forma == "pufe":
             r = 0.5 * min(w, d)
-            add_parte(*_cilindro_local(cx, cy, ang, 0.0, 0.0, r, r, z0, z0 + h, lados=14), cor1, "#64748b", 1.0, 0.88, 0.0)
+            add_parte(*c_loc(0.0, 0.0, r, r, z0, z0 + h, lados=14), cor1, "#64748b", 1.0, 0.88, 0.0)
 
         elif forma == "escrivaninha":
-            add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, hw, hd, z0 + h - 0.04, z0 + h), cor1, "#5c3d24", 1.0, 0.58, 0.04)
-            add_parte(*_prisma_local(cx, cy, ang, -hw + 0.04, -hd + 0.04, -hw + 0.10, hd - 0.04, z0, z0 + h - 0.04), cor2, "#0f172a", 1.0, 0.45, 0.30)
-            add_parte(*_prisma_local(cx, cy, ang, hw - 0.40, -hd + 0.04, hw - 0.04, hd - 0.04, z0, z0 + h - 0.04), cor1, "#5c3d24", 1.0, 0.62, 0.02)
-            add_cadeira_3d(cx, cy, ang, 0.0, -hd - 0.24, 0.0, z0, cor3, cor2)
+            add_parte(*p_loc(-hw, -hd, hw, hd, z0 + h - 0.04, z0 + h), cor1, "#5c3d24", 1.0, 0.58, 0.04)
+            add_parte(*p_loc(-hw + 0.04, -hd + 0.04, -hw + 0.10, hd - 0.04, z0, z0 + h - 0.04), cor2, "#0f172a", 1.0, 0.45, 0.30)
+            add_parte(*p_loc(hw - 0.40, -hd + 0.04, hw - 0.04, hd - 0.04, z0, z0 + h - 0.04), cor1, "#5c3d24", 1.0, 0.62, 0.02)
+            add_cadeira_3d(cx, cy, ang, 0.0, -hd - 0.24, 0.0, z0, cor3, cor2, sx_m=sx_m, sy_m=sy_m)
 
         elif forma in ("geladeira", "geladeira_side"):
             # Corpo inox/branco + puxadores escuros na face frontal (-Y)
-            add_parte(*_prisma_local(cx, cy, ang, -hw, -hd + 0.05, hw, hd, z0, z0 + h), cor1, "#475569", 1.0, 0.28, 0.45)
+            add_parte(*p_loc(-hw, -hd + 0.05, hw, hd, z0, z0 + h), cor1, "#475569", 1.0, 0.28, 0.45)
             if forma == "geladeira_side":
-                add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, -0.006, -hd + 0.05, z0 + 0.04, z0 + h - 0.01), cor1, "#334155", 1.0, 0.25, 0.50)
-                add_parte(*_prisma_local(cx, cy, ang, 0.006, -hd, hw, -hd + 0.05, z0 + 0.04, z0 + h - 0.01), cor1, "#334155", 1.0, 0.25, 0.50)
-                add_parte(*_prisma_local(cx, cy, ang, -0.04, -hd - 0.025, -0.02, -hd, z0 + 0.85, z0 + 1.45), cor3, "#0f172a", 1.0, 0.30, 0.60)
-                add_parte(*_prisma_local(cx, cy, ang, 0.02, -hd - 0.025, 0.04, -hd, z0 + 0.85, z0 + 1.45), cor3, "#0f172a", 1.0, 0.30, 0.60)
+                add_parte(*p_loc(-hw, -hd, -0.006, -hd + 0.05, z0 + 0.04, z0 + h - 0.01), cor1, "#334155", 1.0, 0.25, 0.50)
+                add_parte(*p_loc(0.006, -hd, hw, -hd + 0.05, z0 + 0.04, z0 + h - 0.01), cor1, "#334155", 1.0, 0.25, 0.50)
+                add_parte(*p_loc(-0.04, -hd - 0.025, -0.02, -hd, z0 + 0.85, z0 + 1.45), cor3, "#0f172a", 1.0, 0.30, 0.60)
+                add_parte(*p_loc(0.02, -hd - 0.025, 0.04, -hd, z0 + 0.85, z0 + 1.45), cor3, "#0f172a", 1.0, 0.30, 0.60)
             else:
-                add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, hw, -hd + 0.05, z0 + 0.04, z0 + h * 0.64), cor1, "#334155", 1.0, 0.25, 0.50)
-                add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, hw, -hd + 0.05, z0 + h * 0.66, z0 + h), cor1, "#334155", 1.0, 0.25, 0.50)
-                add_parte(*_prisma_local(cx, cy, ang, -hw + 0.05, -hd - 0.025, -hw + 0.075, -hd, z0 + 0.85, z0 + 1.55), cor3, "#0f172a", 1.0, 0.30, 0.60)
+                add_parte(*p_loc(-hw, -hd, hw, -hd + 0.05, z0 + 0.04, z0 + h * 0.64), cor1, "#334155", 1.0, 0.25, 0.50)
+                add_parte(*p_loc(-hw, -hd, hw, -hd + 0.05, z0 + h * 0.66, z0 + h), cor1, "#334155", 1.0, 0.25, 0.50)
+                add_parte(*p_loc(-hw + 0.05, -hd - 0.025, -hw + 0.075, -hd, z0 + 0.85, z0 + 1.55), cor3, "#0f172a", 1.0, 0.30, 0.60)
 
         elif forma == "fogao":
-            add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, hw, hd, z0, z0 + h - 0.03), cor1, "#334155", 1.0, 0.35, 0.35)
-            add_parte(*_prisma_local(cx, cy, ang, -hw + 0.04, -hd - 0.01, hw - 0.04, -hd, z0 + 0.14, z0 + h - 0.18), cor2, "#0f172a", 1.0, 0.18, 0.40)
-            add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, hw, hd, z0 + h - 0.03, z0 + h), cor2, "#0f172a", 1.0, 0.22, 0.30)
+            add_parte(*p_loc(-hw, -hd, hw, hd, z0, z0 + h - 0.03), cor1, "#334155", 1.0, 0.35, 0.35)
+            add_parte(*p_loc(-hw + 0.04, -hd - 0.01, hw - 0.04, -hd, z0 + 0.14, z0 + h - 0.18), cor2, "#0f172a", 1.0, 0.18, 0.40)
+            add_parte(*p_loc(-hw, -hd, hw, hd, z0 + h - 0.03, z0 + h), cor2, "#0f172a", 1.0, 0.22, 0.30)
 
         elif forma == "lavadora":
-            add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, hw, hd, z0, z0 + h), cor1, "#94a3b8", 1.0, 0.35, 0.15)
-            add_parte(*_prisma_local(cx, cy, ang, -hw * 0.55, -hd - 0.02, hw * 0.55, -hd, z0 + 0.22, z0 + 0.62), cor2, "#0f172a", 1.0, 0.15, 0.40)
+            add_parte(*p_loc(-hw, -hd, hw, hd, z0, z0 + h), cor1, "#94a3b8", 1.0, 0.35, 0.15)
+            add_parte(*p_loc(-hw * 0.55, -hd - 0.02, hw * 0.55, -hd, z0 + 0.22, z0 + 0.62), cor2, "#0f172a", 1.0, 0.15, 0.40)
 
         elif forma == "planta_red":
             r = 0.5 * min(w, d)
             h_vaso = min(0.42, h * 0.36)
             # Vaso cerâmico cônico + tronco + copa em camadas verdes!
-            add_parte(*_cilindro_local(cx, cy, ang, 0.0, 0.0, r * 0.44, r * 0.58, z0, z0 + h_vaso, lados=12), cor2, "#475569", 1.0, 0.72, 0.02)
-            add_parte(*_cilindro_local(cx, cy, ang, 0.0, 0.0, r * 0.10, r * 0.07, z0 + h_vaso, z0 + h * 0.68, lados=8), "#6b4423", "#3f2e21", 1.0, 0.85, 0.0)
-            add_parte(*_cilindro_local(cx, cy, ang, 0.0, 0.0, r * 0.92, r * 0.55, z0 + h * 0.46, z0 + h * 0.78, lados=10), cor1, cor3, 1.0, 0.85, 0.0)
-            add_parte(*_cilindro_local(cx, cy, ang, 0.0, 0.0, r * 0.68, r * 0.18, z0 + h * 0.72, z0 + h, lados=10), cor3, cor1, 1.0, 0.85, 0.0)
+            add_parte(*c_loc(0.0, 0.0, r * 0.44, r * 0.58, z0, z0 + h_vaso, lados=12), cor2, "#475569", 1.0, 0.72, 0.02)
+            add_parte(*c_loc(0.0, 0.0, r * 0.10, r * 0.07, z0 + h_vaso, z0 + h * 0.68, lados=8), "#6b4423", "#3f2e21", 1.0, 0.85, 0.0)
+            add_parte(*c_loc(0.0, 0.0, r * 0.92, r * 0.55, z0 + h * 0.46, z0 + h * 0.78, lados=10), cor1, cor3, 1.0, 0.85, 0.0)
+            add_parte(*c_loc(0.0, 0.0, r * 0.68, r * 0.18, z0 + h * 0.72, z0 + h, lados=10), cor3, cor1, 1.0, 0.85, 0.0)
 
         elif forma == "jardineira":
             h_vaso = min(0.45, h * 0.48)
-            add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, hw, hd, z0, z0 + h_vaso), cor2, "#334155", 1.0, 0.78, 0.02)
+            add_parte(*p_loc(-hw, -hd, hw, hd, z0, z0 + h_vaso), cor2, "#334155", 1.0, 0.78, 0.02)
             n_pl = max(2, int(round(w / 0.38)))
             r_p = min(hd * 0.85, (w / n_pl) * 0.46)
             for k in range(n_pl):
                 lx = -hw + (k + 0.5) * (w / n_pl)
-                add_parte(*_cilindro_local(cx, cy, ang, lx, 0.0, r_p, r_p * 0.35, z0 + h_vaso, z0 + h, lados=8), cor1, cor3, 1.0, 0.85, 0.0)
+                add_parte(*c_loc(lx, 0.0, r_p, r_p * 0.35, z0 + h_vaso, z0 + h, lados=8), cor1, cor3, 1.0, 0.85, 0.0)
 
         elif forma == "luminaria_piso":
             r = 0.5 * min(w, d)
-            add_parte(*_cilindro_local(cx, cy, ang, 0.0, 0.0, r * 0.65, r * 0.65, z0, z0 + 0.03, lados=12), cor2, "#0f172a", 1.0, 0.35, 0.45)
-            add_parte(*_cilindro_local(cx, cy, ang, 0.0, 0.0, 0.02, 0.02, z0 + 0.03, z0 + h - 0.32, lados=8), cor2, "#0f172a", 1.0, 0.35, 0.45)
-            add_parte(*_cilindro_local(cx, cy, ang, 0.0, 0.0, r, r * 0.72, z0 + h - 0.34, z0 + h, lados=14), cor1, "#78716c", 0.92, 0.78, 0.0)
+            add_parte(*c_loc(0.0, 0.0, r * 0.65, r * 0.65, z0, z0 + 0.03, lados=12), cor2, "#0f172a", 1.0, 0.35, 0.45)
+            add_parte(*c_loc(0.0, 0.0, 0.02, 0.02, z0 + 0.03, z0 + h - 0.32, lados=8), cor2, "#0f172a", 1.0, 0.35, 0.45)
+            add_parte(*c_loc(0.0, 0.0, r, r * 0.72, z0 + h - 0.34, z0 + h, lados=14), cor1, "#78716c", 0.92, 0.78, 0.0)
 
         elif forma == "fruteira":
             r = 0.5 * min(w, d)
-            add_parte(*_cilindro_local(cx, cy, ang, 0.0, 0.0, r * 0.55, r, z0, z0 + h * 0.65, lados=12), cor1, "#5c3d24", 1.0, 0.60, 0.04)
-            add_parte(*_cilindro_local(cx, cy, ang, 0.0, 0.0, r * 0.72, r * 0.35, z0 + h * 0.55, z0 + h, lados=10), cor2, cor3, 1.0, 0.65, 0.0)
+            add_parte(*c_loc(0.0, 0.0, r * 0.55, r, z0, z0 + h * 0.65, lados=12), cor1, "#5c3d24", 1.0, 0.60, 0.04)
+            add_parte(*c_loc(0.0, 0.0, r * 0.72, r * 0.35, z0 + h * 0.55, z0 + h, lados=10), cor2, cor3, 1.0, 0.65, 0.0)
 
         elif forma == "utensilio_red":
             r = 0.5 * min(w, d)
-            add_parte(*_cilindro_local(cx, cy, ang, 0.0, 0.0, r * 0.85, r * 0.80, z0, z0 + h, lados=12), cor1, "#0f172a", 1.0, 0.30, 0.35)
+            add_parte(*c_loc(0.0, 0.0, r * 0.85, r * 0.80, z0, z0 + h, lados=12), cor1, "#0f172a", 1.0, 0.30, 0.35)
 
         elif forma == "mesa_centro":
-            add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, hw, hd, z0 + h - 0.04, z0 + h), cor1, "#5c3d24", 1.0, 0.55, 0.04)
+            add_parte(*p_loc(-hw, -hd, hw, hd, z0 + h - 0.04, z0 + h), cor1, "#5c3d24", 1.0, 0.55, 0.04)
             for sx in (-hw + 0.06, hw - 0.06):
                 for sy in (-hd + 0.06, hd - 0.06):
-                    add_parte(*_prisma_local(cx, cy, ang, sx - 0.025, sy - 0.025, sx + 0.025, sy + 0.025, z0, z0 + h - 0.04), cor2, "#0f172a", 1.0, 0.40, 0.35)
+                    add_parte(*p_loc(sx - 0.025, sy - 0.025, sx + 0.025, sy + 0.025, z0, z0 + h - 0.04), cor2, "#0f172a", 1.0, 0.40, 0.35)
 
         else:
             # Criado, TV, quadro, micro-ondas, tapete, cafeteira
-            add_parte(*_prisma_local(cx, cy, ang, -hw, -hd, hw, hd, z0, z0 + h), cor1, "#334155", 1.0, 0.65, 0.08)
+            add_parte(*p_loc(-hw, -hd, hw, hd, z0, z0 + h), cor1, "#334155", 1.0, 0.65, 0.08)
 
         pontos_marc.append({
             "id": o["id"],
@@ -651,12 +672,12 @@ def projetar_humanizacao_para_vista_2d(
     amb_map = {a["nome"]: a for a in dados.get("ambientes", [])}
     itens: list[dict] = []
 
-    def _emit_box_local(cx, cy, ang, x0, y0, x1, y1, z0, z1, opaco=True):
+    def _emit_box_local(cx, cy, ang, x0, y0, x1, y1, z0, z1, opaco=True, sx=1.0, sy=1.0):
         cantos = [
-            _tf_pt(cx, cy, ang, x0, y0),
-            _tf_pt(cx, cy, ang, x1, y0),
-            _tf_pt(cx, cy, ang, x1, y1),
-            _tf_pt(cx, cy, ang, x0, y1),
+            _tf_pt(cx, cy, ang, x0, y0, sx=sx, sy=sy),
+            _tf_pt(cx, cy, ang, x1, y0, sx=sx, sy=sy),
+            _tf_pt(cx, cy, ang, x1, y1, sx=sx, sy=sy),
+            _tf_pt(cx, cy, ang, x0, y1, sx=sx, sy=sy),
         ]
         uvs = [proj_fn(px, py) for px, py in cantos]
         us, vs = [p[0] for p in uvs], [p[1] for p in uvs]
@@ -683,39 +704,57 @@ def projetar_humanizacao_para_vista_2d(
         amb = amb_map.get(o["ambiente"], {})
         z0 = float(amb.get("nivel_piso", z_piso_base)) + o["z_base"]
         cx, cy, ang = o["cx"], o["cy"], o["rotacao_graus"]
+        sx_m = -1.0 if o.get("espelhar_x", False) else 1.0
+        sy_m = -1.0 if o.get("espelhar_y", False) else 1.0
         w, d, h = o["largura"], o["profundidade"], o["altura"]
         hw, hd = w / 2.0, d / 2.0
 
+        def emit_m(x0, y0, x1, y1, zb, zt, opaco=True):
+            _emit_box_local(cx, cy, ang, x0, y0, x1, y1, zb, zt, opaco=opaco, sx=sx_m, sy=sy_m)
+
         if forma == "cama":
-            _emit_box_local(cx, cy, ang, -hw, -hd, hw, hd - 0.08, z0, z0 + 0.54)
-            _emit_box_local(cx, cy, ang, -hw - 0.04, hd - 0.10, hw + 0.04, hd, z0, z0 + h)
-            _emit_box_local(cx, cy, ang, -hw + 0.08, hd - 0.46, hw - 0.08, hd - 0.14, z0 + 0.54, z0 + 0.68, opaco=False)
-        elif forma in ("sofa_reto", "sofa_l", "poltrona"):
+            emit_m(-hw, -hd, hw, hd - 0.08, z0, z0 + 0.54)
+            emit_m(-hw - 0.04, hd - 0.10, hw + 0.04, hd, z0, z0 + h)
+            emit_m(-hw + 0.08, hd - 0.46, hw - 0.08, hd - 0.14, z0 + 0.54, z0 + 0.68, opaco=False)
+        elif forma == "sofa_l":
+            enc = 0.22
+            prof_c = min(0.95, d * 0.56)
+            larg_ch = min(1.05, w * 0.38)
+            y_fc = hd - prof_c
+            x_chl = hw - larg_ch
+            emit_m(-hw, y_fc, hw, hd, z0 + 0.08, z0 + 0.44)
+            emit_m(x_chl, -hd, hw, y_fc, z0 + 0.08, z0 + 0.44)
+            emit_m(-hw, hd - enc, hw, hd, z0 + 0.44, z0 + h)
+        elif forma in ("sofa_reto", "poltrona"):
             enc = min(0.22, d * 0.25)
-            _emit_box_local(cx, cy, ang, -hw, -hd, hw, hd, z0 + 0.08, z0 + 0.44)
-            _emit_box_local(cx, cy, ang, -hw, hd - enc, hw, hd, z0 + 0.44, z0 + h)
+            emit_m(-hw, -hd, hw, hd, z0 + 0.08, z0 + 0.44)
+            emit_m(-hw, hd - enc, hw, hd, z0 + 0.44, z0 + h)
         elif forma == "mesa_ret":
-            _emit_box_local(cx, cy, ang, -hw, -hd, hw, hd, z0 + h - 0.045, z0 + h)
-            _emit_box_local(cx, cy, ang, -hw + 0.06, -hd + 0.06, -hw + 0.12, hd - 0.06, z0, z0 + h - 0.045, opaco=False)
-            _emit_box_local(cx, cy, ang, hw - 0.12, -hd + 0.06, hw - 0.06, hd - 0.06, z0, z0 + h - 0.045, opaco=False)
+            emit_m(-hw, -hd, hw, hd, z0 + h - 0.045, z0 + h)
+            emit_m(-hw + 0.06, -hd + 0.06, -hw + 0.12, hd - 0.06, z0, z0 + h - 0.045, opaco=False)
+            emit_m(hw - 0.12, -hd + 0.06, hw - 0.06, hd - 0.06, z0, z0 + h - 0.045, opaco=False)
             for lx, ly, cang in _posicoes_cadeiras_mesa_ret(w, d, o["qtd_lugares"]):
-                gx, gy = _tf_pt(cx, cy, ang, lx, ly)
-                _emit_box_local(gx, gy, ang + cang, -0.22, -0.22, 0.22, 0.22, z0 + 0.42, z0 + 0.48, opaco=False)
-                _emit_box_local(gx, gy, ang + cang, -0.22, -0.22, 0.22, -0.16, z0, z0 + 0.84, opaco=False)
+                gx, gy = _tf_pt(cx, cy, ang, lx, ly, sx=sx_m, sy=sy_m)
+                rad_c = math.radians(float(cang))
+                cang_e = math.degrees(math.atan2(sx_m * math.sin(rad_c), sy_m * math.cos(rad_c)))
+                _emit_box_local(gx, gy, ang + cang_e, -0.22, -0.22, 0.22, 0.22, z0 + 0.42, z0 + 0.48, opaco=False)
+                _emit_box_local(gx, gy, ang + cang_e, -0.22, -0.22, 0.22, -0.16, z0, z0 + 0.84, opaco=False)
         elif forma == "mesa_red":
             r = 0.25 * (w + d)
-            _emit_box_local(cx, cy, ang, -r, -r, r, r, z0 + h - 0.045, z0 + h)
-            _emit_box_local(cx, cy, ang, -r * 0.22, -r * 0.22, r * 0.22, r * 0.22, z0, z0 + h - 0.045, opaco=False)
+            emit_m(-r, -r, r, r, z0 + h - 0.045, z0 + h)
+            emit_m(-r * 0.22, -r * 0.22, r * 0.22, r * 0.22, z0, z0 + h - 0.045, opaco=False)
             for lx, ly, cang in _posicoes_cadeiras_mesa_red(2.0 * r, o["qtd_lugares"]):
-                gx, gy = _tf_pt(cx, cy, ang, lx, ly)
-                _emit_box_local(gx, gy, ang + cang, -0.22, -0.22, 0.22, -0.16, z0, z0 + 0.84, opaco=False)
+                gx, gy = _tf_pt(cx, cy, ang, lx, ly, sx=sx_m, sy=sy_m)
+                rad_c = math.radians(float(cang))
+                cang_e = math.degrees(math.atan2(sx_m * math.sin(rad_c), sy_m * math.cos(rad_c)))
+                _emit_box_local(gx, gy, ang + cang_e, -0.22, -0.22, 0.22, -0.16, z0, z0 + 0.84, opaco=False)
         elif forma == "planta_red":
             r = 0.5 * min(w, d)
             hv = min(0.42, h * 0.36)
-            _emit_box_local(cx, cy, ang, -r * 0.55, -r * 0.55, r * 0.55, r * 0.55, z0, z0 + hv)
-            _emit_box_local(cx, cy, ang, -r * 0.90, -r * 0.90, r * 0.90, r * 0.90, z0 + hv, z0 + h, opaco=False)
+            emit_m(-r * 0.55, -r * 0.55, r * 0.55, r * 0.55, z0, z0 + hv)
+            emit_m(-r * 0.90, -r * 0.90, r * 0.90, r * 0.90, z0 + hv, z0 + h, opaco=False)
         else:
-            _emit_box_local(cx, cy, ang, -hw, -hd, hw, hd, z0, z0 + h)
+            emit_m(-hw, -hd, hw, hd, z0, z0 + h)
 
     return itens
 
@@ -837,6 +876,8 @@ def processar_comando_humanizacao_2d(dados: dict, raw_json: str, ultimo_proc: st
             z_base=cmd.get("z_base"),
             qtd_lugares=cmd.get("qtd_lugares"),
             cor=cmd.get("cor"),
+            espelhar_x=bool(cmd.get("espelhar_x", False)),
+            espelhar_y=bool(cmd.get("espelhar_y", False)),
         )
         lista.append(novo)
         return True, f"🛋️ {novo['id']} ({novo['nome']}) posicionado em {amb or 'planta'}!", raw_json
@@ -846,7 +887,7 @@ def processar_comando_humanizacao_2d(dados: dict, raw_json: str, ultimo_proc: st
         alvo = next((x for x in lista if str(x.get("id", "")).upper() == hid), None)
         if alvo is None:
             return False, "", raw_json
-        for campo in ("modelo", "nome", "cor", "ativo"):
+        for campo in ("modelo", "nome", "cor", "ativo", "espelhar_x", "espelhar_y"):
             if campo in cmd and cmd[campo] is not None:
                 alvo[campo] = cmd[campo]
         for campo in ("cx", "cy", "largura", "profundidade", "altura", "z_base", "rotacao_graus"):
@@ -902,6 +943,10 @@ def processar_comando_humanizacao_2d(dados: dict, raw_json: str, ultimo_proc: st
                 alvo["qtd_lugares"] = int(it["qtd_lugares"])
             if "cor" in it and it["cor"]:
                 alvo["cor"] = str(it["cor"])
+            if "espelhar_x" in it and it["espelhar_x"] is not None:
+                alvo["espelhar_x"] = bool(it["espelhar_x"])
+            if "espelhar_y" in it and it["espelhar_y"] is not None:
+                alvo["espelhar_y"] = bool(it["espelhar_y"])
             amb_det = _detectar_ambiente_ponto(dados, alvo["cx"], alvo["cy"])
             if amb_det:
                 alvo["ambiente"] = amb_det
