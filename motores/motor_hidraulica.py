@@ -177,19 +177,7 @@ def criar_no_hidro(
         else:
             z_inst = float(z_piso_base) + float(spec.get("z_padrao_rel_piso", 0.0))
 
-    if not pai_id:
-        if tipo_u in ("COLUNA_AF", "AQUECEDOR"):
-            pai_id = "RES01"
-        elif tipo_u == "COLUNA_AQ":
-            pai_id = "AQC01"
-
-    if not jusante_id:
-        if tipo_u == "CAIXA_GORDURA":
-            jusante_id = "CXI01"
-        elif tipo_u == "CAIXA_INSPECAO":
-            jusante_id = "REDE01"
-        elif tipo_u == "SUBIDA_AF":
-            jusante_id = "RES01"
+    # Sem ligações automáticas por padrão: todas as conexões ficam sob controle manual do usuário.
 
     con_pad = tipo_conexao or spec.get("conexao_padrao", "Joelho 90°")
     if con_pad not in OPCOES_CONEXAO_HIDRO:
@@ -255,10 +243,10 @@ def criar_ponto_hidro(
     cx: float = 2.0,
     cy: float = 2.0,
     ambiente: str = "",
-    coluna_af: str = "AF01",
-    coluna_aq: str = "AQC01",
-    destino_esg: str = "CXI01",
-    destino_ap: str = "CXAP01",
+    coluna_af: str = "",
+    coluna_aq: str = "",
+    destino_esg: str = "",
+    destino_ap: str = "",
     rotacao_graus: float = 0.0,
     altura_m: float | None = None,
     usar_aq_override: bool | None = None,
@@ -273,7 +261,7 @@ def criar_ponto_hidro(
     spec = CATALOGO_PECAS_HIDRO[peca_ok]
     usa_aq = bool(spec["usa_aq"]) if usar_aq_override is None else bool(usar_aq_override)
     h_uso = float(spec["h_af_m"] if spec["usa_af"] else spec["h_esg_m"]) if altura_m is None else float(altura_m)
-    dest_esg_ok = ("CXG01" if spec["vai_caixa_gordura"] else destino_esg) if spec["usa_esg"] else ""
+    dest_esg_ok = str(destino_esg or "").strip().upper() if spec["usa_esg"] else ""
 
     return {
         "id": f"HD{idx:02d}",
@@ -317,10 +305,10 @@ def normalizar_ponto_hidro(pt: dict, idx: int = 1) -> dict:
     pt["usa_aq"] = bool(pt.get("usa_aq", spec["usa_aq"]))
     pt["usa_esg"] = bool(pt.get("usa_esg", spec["usa_esg"]))
     pt["usa_ap"] = bool(pt.get("usa_ap", spec["usa_ap"]))
-    pt["coluna_af"] = str(pt.get("coluna_af") or ("AF01" if pt["usa_af"] else "")).strip().upper()
-    pt["coluna_aq"] = str(pt.get("coluna_aq") or ("AQC01" if pt["usa_aq"] else "")).strip().upper()
-    pt["destino_esg"] = str(pt.get("destino_esg") or (("CXG01" if spec["vai_caixa_gordura"] else "CXI01") if pt["usa_esg"] else "")).strip().upper()
-    pt["destino_ap"] = str(pt.get("destino_ap") or ("CXAP01" if pt["usa_ap"] else "")).strip().upper()
+    pt["coluna_af"] = str(pt.get("coluna_af") or "").strip().upper()
+    pt["coluna_aq"] = str(pt.get("coluna_aq") or "").strip().upper()
+    pt["destino_esg"] = str(pt.get("destino_esg") or "").strip().upper()
+    pt["destino_ap"] = str(pt.get("destino_ap") or "").strip().upper()
 
     for ch_con, def_con in (
         ("tipo_conexao_af", "Joelho 90° c/ Bucha Latão"),
@@ -367,20 +355,151 @@ def garantir_estrutura_hidraulica(dados: dict, cfg_global: dict) -> tuple[list[d
     for i, p in enumerate(pts, start=1):
         normalizar_ponto_hidro(p, idx=i)
 
-    # Só cria os nós iniciais quando o projeto ainda não possui NENHUM nó hidráulico!
+    # Só cria os nós iniciais quando o projeto ainda não possui NENHUM nó hidráulico — todos SEM ligações por padrão!
     if not nos:
         usa_aq = bool(ch.get("usar_aquecimento", True))
         nos.append(criar_no_hidro("RESERVATORIO", idx=1, cx=0.5 * (bx0 + bx1), cy=0.5 * (by0 + by1), z_laje_sup=z_topo, z_piso_base=z_piso, volume_l=1000))
-        nos.append(criar_no_hidro("COLUNA_AF", idx=1, cx=0.5 * (bx0 + bx1), cy=0.5 * (by0 + by1) - 0.5, pai_id="RES01", z_laje_sup=z_topo, z_piso_base=z_piso))
-        aq_ini = criar_no_hidro("AQUECEDOR", idx=1, cx=bx1 - 0.4, cy=by1 - 0.4, pai_id="RES01", z_laje_sup=z_topo, z_piso_base=z_piso)
+        nos.append(criar_no_hidro("COLUNA_AF", idx=1, cx=0.5 * (bx0 + bx1), cy=0.5 * (by0 + by1) - 0.5, z_laje_sup=z_topo, z_piso_base=z_piso))
+        aq_ini = criar_no_hidro("AQUECEDOR", idx=1, cx=bx1 - 0.4, cy=by1 - 0.4, z_laje_sup=z_topo, z_piso_base=z_piso)
         aq_ini["ativo"] = usa_aq
         nos.append(aq_ini)
-        nos.append(criar_no_hidro("CAIXA_GORDURA", idx=1, cx=bx1 + 0.6, cy=0.5 * (by0 + by1), jusante_id="CXI01", z_laje_sup=z_topo, z_piso_base=z_piso))
-        nos.append(criar_no_hidro("CAIXA_INSPECAO", idx=1, cx=bx0 - 0.5, cy=by0 - 0.4, jusante_id="REDE01", z_laje_sup=z_topo, z_piso_base=z_piso))
+        nos.append(criar_no_hidro("CAIXA_GORDURA", idx=1, cx=bx1 + 0.6, cy=0.5 * (by0 + by1), z_laje_sup=z_topo, z_piso_base=z_piso))
+        nos.append(criar_no_hidro("CAIXA_INSPECAO", idx=1, cx=bx0 - 0.5, cy=by0 - 0.4, z_laje_sup=z_topo, z_piso_base=z_piso))
         nos.append(criar_no_hidro("CAIXA_PLUVIAL", idx=1, cx=bx1 + 0.6, cy=by0 - 0.4, z_laje_sup=z_topo, z_piso_base=z_piso))
         nos.append(criar_no_hidro("REDE_PUBLICA", idx=1, cx=bx0 - 1.1, cy=by0 - 1.2, z_laje_sup=z_topo, z_piso_base=z_piso))
+        ch["migracao_sem_ligacoes_padrao"] = True
+    elif not ch.get("migracao_sem_ligacoes_padrao", False):
+        # Migração única para projetos já salvos: remove as ligações automáticas antigas e mantém só o que o usuário ajustou!
+        limpar_ligacoes_padrao_preservando_manuais(dados, cfg_global)
+        ch["migracao_sem_ligacoes_padrao"] = True
 
     return nos, pts
+
+
+def limpar_ligacoes_padrao_preservando_manuais(dados: dict, cfg_global: dict | None = None) -> tuple[int, str]:
+    """
+    Remove ligações que foram preenchidas automaticamente pelas versões anteriores (AF01, AQC01, CXI01,
+    CXG01, CXAP01, RES01, REDE01), preservando 100% de todas as ligações salvas em `hidro_ligacoes`,
+    marcadas como `ligacao_manual=True` ou apontando para nós/pontos personalizados.
+    """
+    pares_manuais = {
+        (str(lg.get("rede", "")).upper(), str(lg.get("origem", "")).upper(), str(lg.get("destino", "")).upper())
+        for lg in dados.get("hidro_ligacoes", [])
+        if lg.get("ativo", True)
+    }
+    pares_any = {(o, d) for _, o, d in pares_manuais}
+    removidas = 0
+
+    for n in dados.get("hidro_nos", []):
+        if n.get("ligacao_manual"):
+            continue
+        nid = str(n.get("id", "")).upper()
+        tp = str(n.get("tipo", "")).upper()
+        pid = str(n.get("pai_id", "")).upper()
+        j1 = str(n.get("jusante_id", "")).upper()
+
+        if pid and (pid, nid) not in pares_any:
+            if (tp in ("COLUNA_AF", "AQUECEDOR") and pid == "RES01") or (tp == "COLUNA_AQ" and pid == "AQC01"):
+                n["pai_id"] = ""
+                removidas += 1
+        if j1 and (nid, j1) not in pares_any:
+            if (tp == "CAIXA_GORDURA" and j1 == "CXI01") or (tp == "CAIXA_INSPECAO" and j1 == "REDE01") or (tp == "SUBIDA_AF" and j1 == "RES01"):
+                n["jusante_id"] = ""
+                removidas += 1
+
+    for p in dados.get("hidro_pontos", []):
+        if p.get("ligacao_manual"):
+            continue
+        pid = str(p.get("id", "")).upper()
+        caf = str(p.get("coluna_af", "")).upper()
+        caq = str(p.get("coluna_aq", "")).upper()
+        desg = str(p.get("destino_esg", "")).upper()
+        dap = str(p.get("destino_ap", "")).upper()
+
+        if caf == "AF01" and (caf, pid) not in pares_any:
+            p["coluna_af"] = ""
+            removidas += 1
+        if caq == "AQC01" and (caq, pid) not in pares_any:
+            p["coluna_aq"] = ""
+            removidas += 1
+        if desg in ("CXI01", "CXG01") and (pid, desg) not in pares_any:
+            p["destino_esg"] = ""
+            removidas += 1
+        if dap == "CXAP01" and (pid, dap) not in pares_any:
+            p["destino_ap"] = ""
+            removidas += 1
+
+    return removidas, f"🧹 {removidas} ligação(ões) automática(s) removida(s); todas as suas ligações salvas foram preservadas!"
+
+
+def limpar_todas_ligacoes_hidro(dados: dict, cfg_global: dict | None = None) -> tuple[int, str]:
+    """Remove TODAS as ligações hidrossanitárias (AF, AQ, ESG e AP) para começar o traçado 100% do zero."""
+    cont = len(dados.get("hidro_ligacoes", []))
+    dados["hidro_ligacoes"] = []
+    for n in dados.get("hidro_nos", []):
+        for k in ("pai_id", "jusante_id", "jusante_2_id"):
+            if n.get(k):
+                cont += 1
+                n[k] = ""
+        n["ligacao_manual"] = False
+    for p in dados.get("hidro_pontos", []):
+        for k in ("coluna_af", "coluna_aq", "destino_esg", "destino_ap"):
+            if p.get(k):
+                cont += 1
+                p[k] = ""
+        p["ligacao_manual"] = False
+    if cfg_global is not None:
+        obter_cfg_hidraulica(cfg_global)["migracao_sem_ligacoes_padrao"] = True
+    return cont, f"🗑️ Todas as {cont} ligação(ões) foram limpas! Agora só aparecerão os trechos que você criar."
+
+
+def sincronizar_edicao_links_elemento(dados: dict, el_id: str, alteracoes: list[tuple[str, str, str, str]]) -> None:
+    """
+    Ao limpar ou alterar montante/jusante de um nó/ponto na tabela ou no modal 3D,
+    remove também o vínculo recíproco no outro extremo e em `hidro_ligacoes`,
+    garantindo que a tubulação removida desapareça imediatamente.
+    """
+    eid = str(el_id or "").strip().upper()
+    if not eid:
+        return
+    novas = list(dados.get("hidro_ligacoes") or [])
+    mapa_n = {str(n.get("id", "")).upper(): n for n in dados.get("hidro_nos", [])}
+    mapa_p = {str(p.get("id", "")).upper(): p for p in dados.get("hidro_pontos", [])}
+
+    for rede, lado, ant_raw, nov_raw in alteracoes:
+        ant = str(ant_raw or "").strip().upper()
+        nov = str(nov_raw or "").strip().upper()
+        r_u = str(rede or "").upper()
+        if ant and ant != nov:
+            if lado == "origem":
+                # Removida a ligação ant -> eid
+                novas = [x for x in novas if not (str(x.get("rede", "")).upper() == r_u and str(x.get("origem", "")).upper() == ant and str(x.get("destino", "")).upper() == eid)]
+                if ant in mapa_n:
+                    na = mapa_n[ant]
+                    if str(na.get("jusante_id", "")).upper() == eid:
+                        na["jusante_id"] = ""
+                    if str(na.get("jusante_2_id", "")).upper() == eid:
+                        na["jusante_2_id"] = ""
+                if ant in mapa_p:
+                    pa = mapa_p[ant]
+                    if r_u == "ESG" and str(pa.get("destino_esg", "")).upper() == eid:
+                        pa["destino_esg"] = ""
+                    if r_u == "AP" and str(pa.get("destino_ap", "")).upper() == eid:
+                        pa["destino_ap"] = ""
+            else:
+                # Removida a ligação eid -> ant
+                novas = [x for x in novas if not (str(x.get("rede", "")).upper() == r_u and str(x.get("origem", "")).upper() == eid and str(x.get("destino", "")).upper() == ant)]
+                if ant in mapa_n:
+                    na = mapa_n[ant]
+                    if str(na.get("pai_id", "")).upper() == eid:
+                        na["pai_id"] = ""
+                if ant in mapa_p:
+                    pa = mapa_p[ant]
+                    if r_u == "AF" and str(pa.get("coluna_af", "")).upper() == eid:
+                        pa["coluna_af"] = ""
+                    if r_u == "AQ" and str(pa.get("coluna_aq", "")).upper() == eid:
+                        pa["coluna_aq"] = ""
+    dados["hidro_ligacoes"] = novas
 
 
 
@@ -541,8 +660,8 @@ def converter_no_para_ponto(
 
     ch = obter_cfg_hidraulica(cfg_global)
     usa_aq = bool(ch.get("usar_aquecimento", True))
-    col_af = no.get("pai_id", "AF01") if spec_p["usa_af"] else ""
-    dest_esg = no.get("jusante_id", "CXI01") if spec_p["usa_esg"] else ""
+    col_af = str(no.get("pai_id") or "") if spec_p["usa_af"] else ""
+    dest_esg = str(no.get("jusante_id") or "") if spec_p["usa_esg"] else ""
 
     novo_pt = criar_ponto_hidro(
         peca=peca_ok,
@@ -550,10 +669,10 @@ def converter_no_para_ponto(
         cx=float(no["cx"]),
         cy=float(no["cy"]),
         ambiente=no.get("ambiente", ""),
-        coluna_af=col_af or "AF01",
-        coluna_aq=no.get("pai_id", "AQC01") if (spec_p["usa_aq"] and usa_aq) else "",
-        destino_esg=dest_esg or "CXI01",
-        destino_ap=no.get("jusante_id", "CXAP01") if spec_p["usa_ap"] else "",
+        coluna_af=col_af,
+        coluna_aq=str(no.get("pai_id") or "") if (spec_p["usa_aq"] and usa_aq) else "",
+        destino_esg=dest_esg,
+        destino_ap=str(no.get("jusante_id") or "") if spec_p["usa_ap"] else "",
         rotacao_graus=float(no.get("rotacao_graus", 0.0)),
         usar_aq_override=None if usa_aq else False,
     )
@@ -593,7 +712,15 @@ def aplicar_sequencia_ligacoes_hidro(
         if (o_id not in mapa_nos and o_id not in mapa_pts) or (d_id not in mapa_nos and d_id not in mapa_pts):
             continue
 
-        # 1. Atualiza os campos topológicos diretos nos nós e pontos envolvidos
+        # 1. Atualiza os campos topológicos diretos nos nós e pontos envolvidos (marca como manual)
+        if o_id in mapa_pts:
+            mapa_pts[o_id]["ligacao_manual"] = True
+        if o_id in mapa_nos:
+            mapa_nos[o_id]["ligacao_manual"] = True
+        if d_id in mapa_pts:
+            mapa_pts[d_id]["ligacao_manual"] = True
+        if d_id in mapa_nos:
+            mapa_nos[d_id]["ligacao_manual"] = True
         if rede_u in ("ESG", "AP"):
             # Fluxo por gravidade: Origem (Montante) -> Destino (Jusante)
             if o_id in mapa_pts:
@@ -1215,19 +1342,20 @@ def sugerir_kit_hidrossanitario_automatico(dados: dict, cfg_global: dict) -> str
             continue
 
         if idx_col_af == 1 and colunas_criadas:
-            col_af_id = colunas_criadas[0]["id"]
             colunas_criadas[0]["cx"] = round(bx0 + 0.15, 4)
             colunas_criadas[0]["cy"] = round(by1 - 0.15, 4)
             colunas_criadas[0]["ambiente"] = an
         else:
-            col_af_id = f"AF{idx_col_af:02d}"
-            if not any(n["id"] == col_af_id for n in nos):
-                nos.append(criar_no_hidro("COLUNA_AF", idx=idx_col_af, cx=bx0 + 0.15, cy=by1 - 0.15, pai_id="RES01", ambiente=an, z_laje_sup=z_topo, z_piso_base=z_piso))
+            col_af_novo = f"AF{idx_col_af:02d}"
+            if not any(n["id"] == col_af_novo for n in nos):
+                nos.append(criar_no_hidro("COLUNA_AF", idx=idx_col_af, cx=bx0 + 0.15, cy=by1 - 0.15, ambiente=an, z_laje_sup=z_topo, z_piso_base=z_piso))
         idx_col_af += 1
 
-        aq_id = aq_no["id"] if (aq_no and usa_aq_proj) else ""
-        cxi_id = cxi_no["id"] if cxi_no else "CXI01"
-        cxg_id = cxg_no["id"] if cxg_no else "CXG01"
+        # Sem ligações automáticas por padrão: o usuário conecta manualmente na sequência desejada
+        col_af_id = ""
+        aq_id = ""
+        cxi_id = ""
+        cxg_id = ""
 
         if eh_banh or eh_lavabo:
             novos_pts.append(criar_ponto_hidro("Caixa de Bacia Sanitária (Caixa Acoplada)", idx=idx_p, cx=bx0 + 0.35 * w, cy=by1 - 0.32, ambiente=an, coluna_af=col_af_id, destino_esg=cxi_id))
@@ -1263,7 +1391,7 @@ def sugerir_kit_hidrossanitario_automatico(dados: dict, cfg_global: dict) -> str
             novos_pts.append(criar_ponto_hidro("Ralo Sifonado (Caixa Sifonada 150mm)", idx=idx_p, cx=cx, cy=cy, ambiente=an, destino_esg=cxi_id))
             idx_p += 1
 
-    cxap_id = cxap_no["id"] if cxap_no else "CXAP01"
+    cxap_id = ""
     for tel in dados.get("telhados", []):
         if not tel.get("ativo", True) or tel.get("num_aguas") == "Sem Telhado":
             continue
@@ -1524,23 +1652,25 @@ def analisar_sistema_hidrossanitario(dados: dict, cfg_global: dict) -> dict:
     pts_por_dest_esg: dict[str, list[dict]] = {}
     pts_por_dest_ap: dict[str, list[dict]] = {}
 
+    # Somente ligações EXPLICITAMENTE configuradas pelo usuário (zero ligações automáticas/fallback!)
     for p in pts_ativos:
         pid = p["id"]
         if p["usa_af"]:
-            cid = p["coluna_af"] if (p["coluna_af"] in mapa_todos and p["coluna_af"] != pid) else next((n["id"] for n in nos_ativos if n["tipo"] == "COLUNA_AF"), res_no["id"])
-            pts_por_no_af.setdefault(cid, []).append(p)
+            cid = str(p.get("coluna_af") or "").strip().upper()
+            if cid and cid in mapa_todos and cid != pid:
+                pts_por_no_af.setdefault(cid, []).append(p)
         if p["usa_aq"] and usa_aq_global:
-            cid = p["coluna_aq"] if (p["coluna_aq"] in mapa_todos and p["coluna_aq"] != pid) else next((n["id"] for n in nos_ativos if n["tipo"] in ("AQUECEDOR", "COLUNA_AQ")), "")
-            if cid and cid != pid:
+            cid = str(p.get("coluna_aq") or "").strip().upper()
+            if cid and cid in mapa_todos and cid != pid:
                 pts_por_no_aq.setdefault(cid, []).append(p)
         if p["usa_esg"]:
-            did = p["destino_esg"] if (p["destino_esg"] in mapa_todos and p["destino_esg"] != pid) else next((n["id"] for n in nos_ativos if n["tipo"] == "CAIXA_INSPECAO"), "")
-            if did and did != pid:
+            did = str(p.get("destino_esg") or "").strip().upper()
+            if did and did in mapa_todos and did != pid:
                 pts_por_dest_esg.setdefault(did, []).append(p)
                 _add_aresta(pid, did, "ESG", "Ramal Descarga / Esgoto", int(p.get("dn_esg_manual_mm", 0) or 0))
         if p["usa_ap"]:
-            did = p["destino_ap"] if (p["destino_ap"] in mapa_todos and p["destino_ap"] != pid) else next((n["id"] for n in nos_ativos if n["tipo"] == "CAIXA_PLUVIAL"), "")
-            if did and did != pid:
+            did = str(p.get("destino_ap") or "").strip().upper()
+            if did and did in mapa_todos and did != pid:
                 pts_por_dest_ap.setdefault(did, []).append(p)
                 _add_aresta(pid, did, "AP", "Condutor / Ramal AP", 0)
 
