@@ -25,6 +25,7 @@ _ESTILOS_CAMADAS = {
     "pilares":            {"grupo": "estrutura",  "cor": "#cbd5e1", "opac": 1.00, "bordas": "#64748b", "metal": 0.05, "rough": 0.85},
     "vigas":              {"grupo": "estrutura",  "cor": "#cbd5e1", "opac": 1.00, "bordas": "#64748b", "metal": 0.05, "rough": 0.85},
     "soleiras":           {"grupo": "piso",       "cor": "#334155", "opac": 1.00, "bordas": "#0f172a", "metal": 0.15, "rough": 0.35},
+    "alizares":           {"grupo": "portas",     "cor": "#7c5838", "opac": 1.00, "bordas": "#3f2e21", "metal": 0.05, "rough": 0.55},
     "portas":             {"grupo": "portas",     "cor": "#9a6b47", "opac": 0.42, "bordas": "#5c3a21", "metal": 0.05, "rough": 0.60},
     "janelas":            {"grupo": "janelas",    "cor": "#7dd3fc", "opac": 0.28, "bordas": "#1e293b", "metal": 0.25, "rough": 0.15},
     "telhado":            {"grupo": "telhado",    "cor": "#b45332", "opac": 1.00, "bordas": "#6b2b14", "metal": 0.08, "rough": 0.80},

@@ -114,6 +114,19 @@ _TEMPLATE_HTML_PLANTA_HUM_2D = r"""<!DOCTYPE html>
         <div><label>Lugares</label><input id="in-lug" type="number" step="1" min="0" max="14" value="2" /></div>
         <div><label>Rot (°)</label><input id="in-rot" type="number" step="15" value="0" /></div>
       </div>
+      <div id="box-alizar-place" style="display:none; background:#0f172a; border:1px solid #38bdf8; border-radius:6px; padding:6px 7px; margin:5px 0;">
+        <div style="font-size:10.5px; font-weight:700; color:#38bdf8; margin-bottom:4px;">🖼️ Alizares / Guarnições (0 = Sem):</div>
+        <div class="grid2">
+          <div><label>Int. Larg (m)</label><input id="in-ai-l" type="number" step="0.005" min="0.00" max="0.30" value="0.070" /></div>
+          <div><label>Int. Esp (m)</label><input id="in-ai-e" type="number" step="0.005" min="0.00" max="0.10" value="0.015" /></div>
+          <div><label>Ext. Larg (m)</label><input id="in-ae-l" type="number" step="0.005" min="0.00" max="0.30" value="0.070" /></div>
+          <div><label>Ext. Esp (m)</label><input id="in-ae-e" type="number" step="0.005" min="0.00" max="0.10" value="0.015" /></div>
+        </div>
+        <div class="grid2" style="margin-top:2px;">
+          <button class="btn" style="padding:3px 5px; font-size:10.5px;" onclick="igualarAlizar('in')">⇄ Igualar Int/Ext</button>
+          <button class="btn" style="padding:3px 5px; font-size:10.5px;" onclick="zerarAlizarExt('in')">∅ Sem Ext.</button>
+        </div>
+      </div>
       <label>Cor / Acabamento (3D & Passeio):</label>
       <select id="sel-cor"></select>
       <div class="row" style="margin-top:4px;">
@@ -143,6 +156,19 @@ _TEMPLATE_HTML_PLANTA_HUM_2D = r"""<!DOCTYPE html>
         <div><label>Base Z (m)</label><input id="ed-z" type="number" step="0.05" min="-15.00" max="30.00" /></div>
         <div><label>Lugares</label><input id="ed-lug" type="number" step="1" min="0" max="14" /></div>
         <div><label>Rot (°)</label><input id="ed-rot" type="number" step="15" /></div>
+      </div>
+      <div id="box-alizar-edit" style="display:none; background:#0f172a; border:1px solid #f59e0b; border-radius:6px; padding:6px 7px; margin:5px 0;">
+        <div style="font-size:10.5px; font-weight:700; color:#fbbf24; margin-bottom:4px;">🖼️ Alizares / Guarnições (0 = Sem):</div>
+        <div class="grid2">
+          <div><label>Int. Larg (m)</label><input id="ed-ai-l" type="number" step="0.005" min="0.00" max="0.30" value="0.070" oninput="previewAlizarSel()" /></div>
+          <div><label>Int. Esp (m)</label><input id="ed-ai-e" type="number" step="0.005" min="0.00" max="0.10" value="0.015" oninput="previewAlizarSel()" /></div>
+          <div><label>Ext. Larg (m)</label><input id="ed-ae-l" type="number" step="0.005" min="0.00" max="0.30" value="0.070" oninput="previewAlizarSel()" /></div>
+          <div><label>Ext. Esp (m)</label><input id="ed-ae-e" type="number" step="0.005" min="0.00" max="0.10" value="0.015" oninput="previewAlizarSel()" /></div>
+        </div>
+        <div class="grid2" style="margin-top:2px;">
+          <button class="btn" style="padding:3px 5px; font-size:10.5px;" onclick="igualarAlizar('ed')">⇄ Igualar Int/Ext</button>
+          <button class="btn" style="padding:3px 5px; font-size:10.5px;" onclick="zerarAlizarExt('ed')">∅ Sem Ext.</button>
+        </div>
       </div>
       <label>Cor / Acabamento:</label>
       <select id="ed-cor"></select>
@@ -298,6 +324,15 @@ window.carregarSpecModelo = function() {
   document.getElementById('in-z').value = Number(sp.z_base).toFixed(2);
   document.getElementById('in-lug').value = String(sp.qtd_lugares || 0);
   if (CORES_MAP[sp.cor_padrao]) document.getElementById('sel-cor').value = sp.cor_padrao;
+  const ehEsq = String(sp.forma || '').indexOf('esq_') === 0;
+  const boxAp = document.getElementById('box-alizar-place');
+  if (boxAp) boxAp.style.display = ehEsq ? 'block' : 'none';
+  if (ehEsq) {
+    document.getElementById('in-ai-l').value = Number(sp.alizar_int_larg || 0).toFixed(3);
+    document.getElementById('in-ai-e').value = Number(sp.alizar_int_esp || 0).toFixed(3);
+    document.getElementById('in-ae-l').value = Number(sp.alizar_ext_larg || 0).toFixed(3);
+    document.getElementById('in-ae-e').value = Number(sp.alizar_ext_esp || 0).toFixed(3);
+  }
   render();
 };
 
@@ -354,9 +389,42 @@ function lerGhostObj() {
     rotacao_graus: parseFloat(document.getElementById('in-rot').value || '0') || 0,
     espelhar_x: Boolean(ghostMirrorX),
     espelhar_y: Boolean(ghostMirrorY),
+    alizar_int_larg: lerNumRange('in-ai-l', 0.0, 0.0, 0.30),
+    alizar_int_esp: lerNumRange('in-ai-e', 0.0, 0.0, 0.10),
+    alizar_ext_larg: lerNumRange('in-ae-l', 0.0, 0.0, 0.30),
+    alizar_ext_esp: lerNumRange('in-ae-e', 0.0, 0.0, 0.10),
     cor: document.getElementById('sel-cor').value
   };
 }
+
+window.igualarAlizar = function(pref) {
+  const il = document.getElementById(pref + '-ai-l');
+  const ie = document.getElementById(pref + '-ai-e');
+  const el = document.getElementById(pref + '-ae-l');
+  const ee = document.getElementById(pref + '-ae-e');
+  if (il && el) el.value = il.value;
+  if (ie && ee) ee.value = ie.value;
+  if (pref === 'ed') window.previewAlizarSel(); else render();
+};
+
+window.zerarAlizarExt = function(pref) {
+  const el = document.getElementById(pref + '-ae-l');
+  const ee = document.getElementById(pref + '-ae-e');
+  if (el) el.value = '0.000';
+  if (ee) ee.value = '0.000';
+  if (pref === 'ed') window.previewAlizarSel(); else render();
+};
+
+window.previewAlizarSel = function() {
+  const o = objetos.find(function(x) { return x.id === selId; });
+  if (!o) return;
+  o.alizar_int_larg = lerNumRange('ed-ai-l', 0.0, 0.0, 0.30);
+  o.alizar_int_esp = lerNumRange('ed-ai-e', 0.0, 0.0, 0.10);
+  o.alizar_ext_larg = lerNumRange('ed-ae-l', 0.0, 0.0, 0.30);
+  o.alizar_ext_esp = lerNumRange('ed-ae-e', 0.0, 0.0, 0.10);
+  marcarDirty();
+  render();
+};
 
 function syncBtnsMirrorSel(o) {
   const bx = document.getElementById('btn-ed-mx');
@@ -380,6 +448,16 @@ function abrirInspetor(id) {
   document.getElementById('ed-lug').value = String(o.qtd_lugares || 0);
   document.getElementById('ed-rot').value = String(Math.round(o.rotacao_graus || 0));
   if (CORES_MAP[o.cor]) document.getElementById('ed-cor').value = o.cor;
+  const spO = CAT[o.modelo] || {};
+  const ehEsqO = String(spO.forma || '').indexOf('esq_') === 0;
+  const boxAe = document.getElementById('box-alizar-edit');
+  if (boxAe) boxAe.style.display = ehEsqO ? 'block' : 'none';
+  if (ehEsqO) {
+    document.getElementById('ed-ai-l').value = Number(o.alizar_int_larg !== undefined ? o.alizar_int_larg : (spO.alizar_int_larg || 0)).toFixed(3);
+    document.getElementById('ed-ai-e').value = Number(o.alizar_int_esp !== undefined ? o.alizar_int_esp : (spO.alizar_int_esp || 0)).toFixed(3);
+    document.getElementById('ed-ae-l').value = Number(o.alizar_ext_larg !== undefined ? o.alizar_ext_larg : (spO.alizar_ext_larg || 0)).toFixed(3);
+    document.getElementById('ed-ae-e').value = Number(o.alizar_ext_esp !== undefined ? o.alizar_ext_esp : (spO.alizar_ext_esp || 0)).toFixed(3);
+  }
   syncBtnsMirrorSel(o);
   render();
 }
@@ -414,11 +492,21 @@ window.salvarEdicaoSel = function() {
   o.qtd_lugares = Math.max(0, parseInt(document.getElementById('ed-lug').value || '0', 10) || 0);
   o.rotacao_graus = (((parseFloat(document.getElementById('ed-rot').value || '0') || 0) % 360) + 360) % 360;
   o.cor = document.getElementById('ed-cor').value;
+  const spEd = CAT[o.modelo] || {};
+  if (String(spEd.forma || '').indexOf('esq_') === 0) {
+    o.alizar_int_larg = lerNumRange('ed-ai-l', 0.0, 0.0, 0.30);
+    o.alizar_int_esp = lerNumRange('ed-ai-e', 0.0, 0.0, 0.10);
+    o.alizar_ext_larg = lerNumRange('ed-ae-l', 0.0, 0.0, 0.30);
+    o.alizar_ext_esp = lerNumRange('ed-ae-e', 0.0, 0.0, 0.10);
+  }
   sendBridge({
     action: 'UPDATE_HUM', id: o.id, nome: o.nome, cx: o.cx, cy: o.cy,
     largura: o.largura, profundidade: o.profundidade, altura: o.altura,
     z_base: o.z_base, qtd_lugares: o.qtd_lugares, rotacao_graus: o.rotacao_graus,
-    espelhar_x: Boolean(o.espelhar_x), espelhar_y: Boolean(o.espelhar_y), cor: o.cor
+    espelhar_x: Boolean(o.espelhar_x), espelhar_y: Boolean(o.espelhar_y),
+    alizar_int_larg: o.alizar_int_larg, alizar_int_esp: o.alizar_int_esp,
+    alizar_ext_larg: o.alizar_ext_larg, alizar_ext_esp: o.alizar_ext_esp,
+    cor: o.cor
   });
 };
 
@@ -693,38 +781,57 @@ function desenharBlocoCAD(o, ehGhost, ehSel) {
     rect(-hw * 0.72, -hd * 0.45, hw * 0.72, hd * 0.55, true);
     circ(0, -hd * 0.68, Math.min(hw * 0.62, hd * 0.24), true);
     line(0, hd * 0.55, 0, hd);
-  } else if (forma === 'esq_porta_abrir') {
-    rect(-hw, -hd, -hw + 0.05, hd, true);
-    rect(hw - 0.05, -hd, hw, hd, true);
-    rect(-hw, -hd - w, -hw + 0.04, -hd, true);
-    arco(-hw, -hd, w, 270, 360);
-  } else if (forma === 'esq_porta_2f') {
-    rect(-hw, -hd, -hw + 0.05, hd, true);
-    rect(hw - 0.05, -hd, hw, hd, true);
-    rect(-hw, -hd - hw, -hw + 0.04, -hd, true);
-    rect(hw - 0.04, -hd - hw, hw, -hd, true);
-    arco(-hw, -hd, hw, 270, 360);
-    arco(hw, -hd, hw, 180, 270);
-  } else if (forma === 'esq_porta_pivot') {
-    rect(-hw, -hd, -hw + 0.05, hd, true);
-    rect(hw - 0.05, -hd, hw, hd, true);
-    const px = -hw + w * 0.18;
-    rect(px - 0.025, -hd - w * 0.82, px + 0.025, hd + w * 0.18, true);
-    arco(px, 0, w * 0.82, 270, 360);
-  } else if (forma === 'esq_correr' || forma === 'esq_basculante' || forma === 'esq_fixa' || forma === 'esq_portao') {
-    rect(-hw, -hd, hw, hd, true);
-    ctx.strokeStyle = '#38bdf8';
-    if (forma === 'esq_correr') {
-      const nf = Math.max(2, Math.min(6, o.qtd_lugares || 2));
-      const fw = w / nf;
-      for (let k = 0; k < nf; k++) {
-        const yk = (k % 2 === 0) ? -hd * 0.28 : hd * 0.28;
-        line(-hw + k * fw, yk, -hw + (k + 1) * fw + 0.03, yk);
-      }
-    } else if (forma === 'esq_basculante') {
-      line(-hw, 0, hw, 0); line(-hw, -hd, hw, hd);
+  } else if (forma.indexOf('esq_') === 0) {
+    const aiW = Number(o.alizar_int_larg || 0), aiE = Number(o.alizar_int_esp || 0);
+    const aeW = Number(o.alizar_ext_larg || 0), aeE = Number(o.alizar_ext_esp || 0);
+    // Desenha Alizar Interno (face -Y = -hd) e Alizar Externo (face +Y = +hd) em destaque
+    if (aiW > 0.002 && aiE > 0.001) {
+      const ov = Math.min(0.015, aiW * 0.4);
+      ctx.save(); ctx.fillStyle = '#fbbf24';
+      rect(-hw - aiW, -hd - aiE, -hw + ov, -hd, true);
+      rect(hw - ov, -hd - aiE, hw + aiW, -hd, true);
+      ctx.restore();
+    }
+    if (aeW > 0.002 && aeE > 0.001) {
+      const ov = Math.min(0.015, aeW * 0.4);
+      ctx.save(); ctx.fillStyle = '#f97316';
+      rect(-hw - aeW, hd, -hw + ov, hd + aeE, true);
+      rect(hw - ov, hd, hw + aeW, hd + aeE, true);
+      ctx.restore();
+    }
+    if (forma === 'esq_porta_abrir') {
+      rect(-hw, -hd, -hw + 0.05, hd, true);
+      rect(hw - 0.05, -hd, hw, hd, true);
+      rect(-hw, -hd - w, -hw + 0.04, -hd, true);
+      arco(-hw, -hd, w, 270, 360);
+    } else if (forma === 'esq_porta_2f') {
+      rect(-hw, -hd, -hw + 0.05, hd, true);
+      rect(hw - 0.05, -hd, hw, hd, true);
+      rect(-hw, -hd - hw, -hw + 0.04, -hd, true);
+      rect(hw - 0.04, -hd - hw, hw, -hd, true);
+      arco(-hw, -hd, hw, 270, 360);
+      arco(hw, -hd, hw, 180, 270);
+    } else if (forma === 'esq_porta_pivot') {
+      rect(-hw, -hd, -hw + 0.05, hd, true);
+      rect(hw - 0.05, -hd, hw, hd, true);
+      const px = -hw + w * 0.18;
+      rect(px - 0.025, -hd - w * 0.82, px + 0.025, hd + w * 0.18, true);
+      arco(px, 0, w * 0.82, 270, 360);
     } else {
-      line(-hw, 0, hw, 0);
+      rect(-hw, -hd, hw, hd, true);
+      ctx.strokeStyle = '#38bdf8';
+      if (forma === 'esq_correr') {
+        const nf = Math.max(2, Math.min(6, o.qtd_lugares || 2));
+        const fw = w / nf;
+        for (let k = 0; k < nf; k++) {
+          const yk = (k % 2 === 0) ? -hd * 0.28 : hd * 0.28;
+          line(-hw + k * fw, yk, -hw + (k + 1) * fw + 0.03, yk);
+        }
+      } else if (forma === 'esq_basculante') {
+        line(-hw, 0, hw, 0); line(-hw, -hd, hw, hd);
+      } else {
+        line(-hw, 0, hw, 0);
+      }
     }
   } else if (forma === 'banqueta' || forma === 'pufe' || forma === 'utensilio_red' || forma === 'fruteira' || forma === 'luminaria_piso') {
     const r = 0.5 * Math.min(w, d);
@@ -860,7 +967,10 @@ canvas.addEventListener('pointerdown', function(e) {
       action: 'ADD_HUM', modelo: g.modelo, cx: g.cx, cy: g.cy,
       largura: g.largura, profundidade: g.profundidade, altura: g.altura,
       z_base: g.z_base, qtd_lugares: g.qtd_lugares, rotacao_graus: g.rotacao_graus,
-      espelhar_x: Boolean(g.espelhar_x), espelhar_y: Boolean(g.espelhar_y), cor: g.cor
+      espelhar_x: Boolean(g.espelhar_x), espelhar_y: Boolean(g.espelhar_y),
+      alizar_int_larg: g.alizar_int_larg, alizar_int_esp: g.alizar_int_esp,
+      alizar_ext_larg: g.alizar_ext_larg, alizar_ext_esp: g.alizar_ext_esp,
+      cor: g.cor
     });
     return;
   }
@@ -1105,6 +1215,10 @@ def renderizar_aba_humanizacao(dados: dict, cfg: dict, mmov_mod=None, limpar_cac
                     "rotacao_graus": float(o["rotacao_graus"]),
                     "espelhar_x": bool(o.get("espelhar_x", False)),
                     "espelhar_y": bool(o.get("espelhar_y", False)),
+                    "alizar_int_larg": float(o.get("alizar_int_larg", 0.0)),
+                    "alizar_int_esp": float(o.get("alizar_int_esp", 0.0)),
+                    "alizar_ext_larg": float(o.get("alizar_ext_larg", 0.0)),
+                    "alizar_ext_esp": float(o.get("alizar_ext_esp", 0.0)),
                     "cor": o["cor"],
                     "cx": float(o["cx"]),
                     "cy": float(o["cy"]),
@@ -1130,6 +1244,10 @@ def renderizar_aba_humanizacao(dados: dict, cfg: dict, mmov_mod=None, limpar_cac
                     "rotacao_graus": st.column_config.NumberColumn("Rot (°)", min_value=0.0, max_value=360.0, step=15.0, format="%.0f"),
                     "espelhar_x": st.column_config.CheckboxColumn("Esp. H"),
                     "espelhar_y": st.column_config.CheckboxColumn("Esp. V"),
+                    "alizar_int_larg": st.column_config.NumberColumn("Aliz. Int. L (m)", min_value=0.0, max_value=0.30, step=0.005, format="%.3f"),
+                    "alizar_int_esp": st.column_config.NumberColumn("Aliz. Int. E (m)", min_value=0.0, max_value=0.10, step=0.005, format="%.3f"),
+                    "alizar_ext_larg": st.column_config.NumberColumn("Aliz. Ext. L (m)", min_value=0.0, max_value=0.30, step=0.005, format="%.3f"),
+                    "alizar_ext_esp": st.column_config.NumberColumn("Aliz. Ext. E (m)", min_value=0.0, max_value=0.10, step=0.005, format="%.3f"),
                     "cor": st.column_config.SelectboxColumn("Cor 3D", options=chum.OPCOES_CORES_HUM),
                     "cx": st.column_config.NumberColumn("X (m)", step=0.05, format="%.3f"),
                     "cy": st.column_config.NumberColumn("Y (m)", step=0.05, format="%.3f"),
@@ -1137,6 +1255,13 @@ def renderizar_aba_humanizacao(dados: dict, cfg: dict, mmov_mod=None, limpar_cac
             )
             for i, row in ed_h.iterrows():
                 oi = dados["humanizacao"][i]
-                for col in ("ativo", "modelo", "nome", "ambiente", "largura", "profundidade", "altura", "z_base", "qtd_lugares", "rotacao_graus", "espelhar_x", "espelhar_y", "cor", "cx", "cy"):
+                for col in ("ativo", "modelo", "nome", "ambiente", "largura", "profundidade", "altura", "z_base", "qtd_lugares", "rotacao_graus", "espelhar_x", "espelhar_y", "alizar_int_larg", "alizar_int_esp", "alizar_ext_larg", "alizar_ext_esp", "cor", "cx", "cy"):
                     oi[col] = row[col]
                 mhum.normalizar_objeto_humanizacao(oi, idx=i + 1)
+                if oi.get("origem_esq_id"):
+                    oeid = str(oi["origem_esq_id"]).upper()
+                    for esq_p in dados.get("esquadrias", []):
+                        if str(esq_p.get("id", "")).upper() == oeid:
+                            for ck in ("alizar_int_larg", "alizar_int_esp", "alizar_ext_larg", "alizar_ext_esp"):
+                                esq_p[ck] = oi[ck]
+                            break
