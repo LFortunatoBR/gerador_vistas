@@ -868,6 +868,13 @@ function iniciarPasseio() {
   }
   window.addEventListener('resize', onResize);
   document.addEventListener('fullscreenchange', function() { setTimeout(onResize, 60); });
+  if (typeof ResizeObserver !== 'undefined') {
+    const roVp = new ResizeObserver(function() {
+      if ((root.clientWidth || 0) > 100 && (root.clientHeight || 0) > 100) onResize();
+    });
+    roVp.observe(root);
+  }
+  setTimeout(onResize, 200);
 
   // Loop 60 FPS
   loadingEl.style.display = 'none';

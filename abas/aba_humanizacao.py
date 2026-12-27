@@ -226,44 +226,37 @@ function s2w(sx, sy) {
   return [(sx - panX) / scale, (panY - sy) / scale];
 }
 
+let lastCanvasW = 0, lastCanvasH = 0;
 function resetZoom() {
-  const W = wrap.clientWidth || 800;
-  const H = wrap.clientHeight || 600;
+  const W = Math.max(320, wrap.clientWidth || (window.innerWidth - 286) || 800);
+  const H = Math.max(320, wrap.clientHeight || window.innerHeight || 600);
   canvas.width = W;
   canvas.height = H;
+  lastCanvasW = W;
+  lastCanvasH = H;
   const dx = Math.max(2.0, bnds[2] - bnds[0] + 1.6);
   const dy = Math.max(2.0, bnds[3] - bnds[1] + 1.6);
-  scale = Math.min((W - 40) / dx, (H - 80) / dy);
+  scale = Math.min((W - 44) / dx, (H - 86) / dy);
   const cx = 0.5 * (bnds[0] + bnds[2]);
   const cy = 0.5 * (bnds[1] + bnds[3]);
   panX = W * 0.5 - cx * scale;
   panY = H * 0.5 + cy * scale;
   render();
 }
+window.resetZoom = resetZoom;
 
-// Popula selects de categoria, modelo e cor
-(function initUI() {
-  const cats = ['Todas'];
-  MODELS_LIST.forEach(function(m) {
-    if (!cats.includes(CAT[m].categoria)) cats.push(CAT[m].categoria);
-  });
-  document.getElementById('sel-cat').innerHTML = cats.map(function(c) { return '<option value="' + c + '">' + c + '</option>'; }).join('');
-  const corOpts = CORES_LIST.map(function(c) { return '<option value="' + c + '">' + c + '</option>'; }).join('');
-  document.getElementById('sel-cor').innerHTML = corOpts;
-  document.getElementById('ed-cor').innerHTML = corOpts;
-  filtrarModelos();
-  if (DATA.modelo_padrao && CAT[DATA.modelo_padrao]) {
-    document.getElementById('sel-mod').value = DATA.modelo_padrao;
-  }
-  carregarSpecModelo();
-  setModo(modo);
-  if (selId) abrirInspetor(selId);
-})();
+function escHtml(s) {
+  return String(s || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+}
 
 window.filtrarModelos = function() {
   const catSel = document.getElementById('sel-cat').value;
   const filtrados = MODELS_LIST.filter(function(m) { return catSel === 'Todas' || CAT[m].categoria === catSel; });
-  document.getElementById('sel-mod').innerHTML = filtrados.map(function(m) { return '<option value="' + m + '">' + m + '</option>'; }).join('');
+  document.getElementById('sel-mod').innerHTML = filtrados.map(function(m) { return '<option value="' + escHtml(m) + '">' + escHtml(m) + '</option>'; }).join('');
   carregarSpecModelo();
 };
 
@@ -735,8 +728,46 @@ window.addEventListener('keydown', function(e) {
   }
 });
 
-window.addEventListener('resize', resetZoom);
+function initUI() {
+  const cats = ['Todas'];
+  MODELS_LIST.forEach(function(m) {
+    if (CAT[m] && !cats.includes(CAT[m].categoria)) cats.push(CAT[m].categoria);
+  });
+  document.getElementById('sel-cat').innerHTML = cats.map(function(c) {
+    return '<option value="' + escHtml(c) + '">' + escHtml(c) + '</option>';
+  }).join('');
+  const corOpts = CORES_LIST.map(function(c) {
+    return '<option value="' + escHtml(c) + '">' + escHtml(c) + '</option>';
+  }).join('');
+  document.getElementById('sel-cor').innerHTML = corOpts;
+  document.getElementById('ed-cor').innerHTML = corOpts;
+
+  window.filtrarModelos();
+  if (DATA.modelo_padrao && CAT[DATA.modelo_padrao]) {
+    document.getElementById('sel-mod').value = DATA.modelo_padrao;
+  }
+  window.carregarSpecModelo();
+  window.setModo(modo);
+  if (selId) abrirInspetor(selId);
+}
+
+initUI();
 resetZoom();
+window.addEventListener('resize', resetZoom);
+
+// Quando a aba do Streamlit sai do estado oculto (width 0 -> real), re-enquadra a planta automaticamente!
+if (typeof ResizeObserver !== 'undefined') {
+  const ro = new ResizeObserver(function() {
+    const wNow = wrap.clientWidth || 0;
+    const hNow = wrap.clientHeight || 0;
+    if (wNow > 100 && hNow > 100 && (Math.abs(wNow - lastCanvasW) > 4 || Math.abs(hNow - lastCanvasH) > 4)) {
+      resetZoom();
+    }
+  });
+  ro.observe(wrap);
+}
+setTimeout(resetZoom, 150);
+setTimeout(resetZoom, 500);
 </script>
 </body>
 </html>
@@ -800,8 +831,17 @@ def renderizar_aba_humanizacao(dados: dict, cfg: dict, mmov_mod=None, limpar_cac
                 except Exception:
                     pass
 
+    xs_b, ys_b = [], []
+    for w in dados.get("paredes", []):
+        xs_b.extend([float(w["x1"]), float(w["x2"])])
+        ys_b.extend([float(w["y1"]), float(w["y2"])])
+    if xs_b and ys_b:
+        bnds_real = [round(min(xs_b), 3), round(min(ys_b), 3), round(max(xs_b), 3), round(max(ys_b), 3)]
+    else:
+        bnds_real = dados.get("bounds_gerais") or [0.0, 0.0, 10.0, 8.0]
+
     payload = {
-        "bounds": dados.get("bounds_gerais") or [0.0, 0.0, 10.0, 8.0],
+        "bounds": bnds_real,
         "paredes": [[round(float(w["x1"]), 3), round(float(w["y1"]), 3), round(float(w["x2"]), 3), round(float(w["y2"]), 3)] for w in dados.get("paredes", [])],
         "esquadrias": [
             [round(float(e["p1_vao"][0]), 3), round(float(e["p1_vao"][1]), 3), round(float(e["p2_vao"][0]), 3), round(float(e["p2_vao"][1]), 3), e.get("tipo", "Porta")]
