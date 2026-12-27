@@ -916,9 +916,18 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
             amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
         n_alvo["tipo"] = str(cmd.get("tipo", n_alvo.get("tipo", "COLUNA_AF"))).upper()
         n_alvo["nome"] = str(cmd.get("nome", n_alvo.get("nome", nid))).strip() or nid
+        ant_p_n = str(n_alvo.get("pai_id", ""))
+        ant_j1_n = str(n_alvo.get("jusante_id", ""))
+        ant_j2_n = str(n_alvo.get("jusante_2_id", ""))
         n_alvo["pai_id"] = str(cmd.get("pai_id", n_alvo.get("pai_id", ""))).strip().upper()
         n_alvo["jusante_id"] = str(cmd.get("jusante_id", n_alvo.get("jusante_id", ""))).strip().upper()
         n_alvo["jusante_2_id"] = str(cmd.get("jusante_2_id", n_alvo.get("jusante_2_id", ""))).strip().upper()
+        if (n_alvo["pai_id"], n_alvo["jusante_id"], n_alvo["jusante_2_id"]) != (ant_p_n, ant_j1_n, ant_j2_n):
+            n_alvo["ligacao_manual"] = True
+            mhidro.sincronizar_edicao_links_elemento(
+                dados_atual, nid,
+                [(n_alvo.get("sistema", "AF"), "origem", ant_p_n, n_alvo["pai_id"]), (n_alvo.get("sistema", "AF"), "destino", ant_j1_n, n_alvo["jusante_id"]), (n_alvo.get("sistema", "AF"), "destino", ant_j2_n, n_alvo["jusante_2_id"])],
+            )
         n_alvo["tipo_conexao"] = str(cmd.get("tipo_conexao", n_alvo.get("tipo_conexao", "Joelho 90°"))).strip()
         n_alvo["dn_manual_mm"] = int(cmd.get("dn_manual_mm", n_alvo.get("dn_manual_mm", 0)) or 0)
         n_alvo["ambiente"] = amb_final
@@ -951,10 +960,18 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         p_alvo["usa_aq"] = bool(cmd.get("usa_aq", p_alvo.get("usa_aq", False)))
         p_alvo["usa_esg"] = bool(cmd.get("usa_esg", p_alvo.get("usa_esg", True)))
         p_alvo["usa_ap"] = bool(cmd.get("usa_ap", p_alvo.get("usa_ap", False)))
+        ant_lks_p = (str(p_alvo.get("coluna_af", "")), str(p_alvo.get("coluna_aq", "")), str(p_alvo.get("destino_esg", "")), str(p_alvo.get("destino_ap", "")))
         p_alvo["coluna_af"] = str(cmd.get("coluna_af", p_alvo.get("coluna_af", ""))).strip().upper()
         p_alvo["coluna_aq"] = str(cmd.get("coluna_aq", p_alvo.get("coluna_aq", ""))).strip().upper()
         p_alvo["destino_esg"] = str(cmd.get("destino_esg", p_alvo.get("destino_esg", ""))).strip().upper()
         p_alvo["destino_ap"] = str(cmd.get("destino_ap", p_alvo.get("destino_ap", ""))).strip().upper()
+        nov_lks_p = (p_alvo["coluna_af"], p_alvo["coluna_aq"], p_alvo["destino_esg"], p_alvo["destino_ap"])
+        if nov_lks_p != ant_lks_p:
+            p_alvo["ligacao_manual"] = True
+            mhidro.sincronizar_edicao_links_elemento(
+                dados_atual, pid,
+                [("AF", "origem", ant_lks_p[0], nov_lks_p[0]), ("AQ", "origem", ant_lks_p[1], nov_lks_p[1]), ("ESG", "destino", ant_lks_p[2], nov_lks_p[2]), ("AP", "destino", ant_lks_p[3], nov_lks_p[3])],
+            )
         p_alvo["tipo_conexao_af"] = str(cmd.get("tipo_conexao_af", p_alvo.get("tipo_conexao_af", "Joelho 90° c/ Bucha Latão"))).strip()
         p_alvo["tipo_conexao_aq"] = str(cmd.get("tipo_conexao_aq", p_alvo.get("tipo_conexao_aq", "Joelho 90° c/ Bucha Latão"))).strip()
         p_alvo["tipo_conexao_esg"] = str(cmd.get("tipo_conexao_esg", p_alvo.get("tipo_conexao_esg", "Joelho 45°"))).strip()
