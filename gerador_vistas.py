@@ -48,6 +48,7 @@ from abas import aba_marmoraria as ui_marm
 from abas import aba_moveis as ui_moveis
 from abas import aba_orcamento_obra as ui_orc
 from abas import aba_paginacao_revestimentos as ui_pag
+from abas import aba_passeio_3d as ui_passeio
 from abas import aba_pavimentos as ui_pav
 
 st.set_page_config(
@@ -1723,9 +1724,10 @@ m5.metric("Pilares / Vigas", f"{len(dados['pilares'])} / {len(dados['vigas'])}")
 m6.metric("Pontos Elétricos", sum(1 for el in dados.get("eletrica", []) if el.get("ativa", True)))
 m7.metric("Móveis Ativos", len(mov_ativos))
 
-aba_3d, aba_esq, aba_moveis, aba_marm, aba_pag, aba_orc, aba_gesso, aba_hvac, aba_ele_nbr, aba_hidro, aba_param, aba_cortes, aba_caderno, aba_export = st.tabs(
+aba_3d, aba_passeio, aba_esq, aba_moveis, aba_marm, aba_pag, aba_orc, aba_gesso, aba_hvac, aba_ele_nbr, aba_hidro, aba_param, aba_cortes, aba_caderno, aba_export = st.tabs(
     [
         "🧊 Maquete 3D (Raio-X BIM)",
+        "🚶 Passeio 3D (1ª Pessoa)",
         "🚪🪟 Portas & Janelas",
         "🪑 Móveis & Marcenaria",
         "🪨 Marmoraria (Pedras)",
@@ -2952,6 +2954,18 @@ with aba_3d:
         mm3d,
         OPCOES_FUNCAO_ELE_4X2,
         OPCOES_FUNCAO_ELE_4X4,
+    )
+
+with aba_passeio:
+    pschema.executar_aba_segura(
+        st,
+        "Passeio 3D (1ª Pessoa)",
+        ui_passeio.renderizar_aba_passeio_3d,
+        dados,
+        cfg,
+        modelo_3d,
+        m3d,
+        ui_3d,
     )
 
 # ==============================================================================
