@@ -449,52 +449,52 @@ CATALOGO_HUMANIZACAO = {
     # 11. ESQUADRIAS (PORTAS, JANELAS & PORTÕES — COM IMPORTAÇÃO DO PROJETO!)
     # ==========================================================================
     "Porta de Abrir 1 Folha": {
-        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_porta_abrir",
+        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_porta_abrir", "alizar_int_larg": 0.07, "alizar_int_esp": 0.015, "alizar_ext_larg": 0.07, "alizar_ext_esp": 0.015,
         "largura": 0.80, "profundidade": 0.15, "altura": 2.10, "z_base": 0.00,
         "qtd_lugares": 1, "cor_padrao": "Madeira Natural (Freijó)", "cor_sec": "#6b4423", "cor_det": "#18181b", "param_lugares": False,
     },
     "Porta de Abrir 2 Folhas": {
-        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_porta_2f",
+        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_porta_2f", "alizar_int_larg": 0.07, "alizar_int_esp": 0.015, "alizar_ext_larg": 0.07, "alizar_ext_esp": 0.015,
         "largura": 1.60, "profundidade": 0.15, "altura": 2.10, "z_base": 0.00,
         "qtd_lugares": 2, "cor_padrao": "Madeira Natural (Freijó)", "cor_sec": "#6b4423", "cor_det": "#18181b", "param_lugares": False,
     },
     "Porta Pivotante (Entrada)": {
-        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_porta_pivot",
+        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_porta_pivot", "alizar_int_larg": 0.08, "alizar_int_esp": 0.020, "alizar_ext_larg": 0.08, "alizar_ext_esp": 0.020,
         "largura": 1.10, "profundidade": 0.15, "altura": 2.30, "z_base": 0.00,
         "qtd_lugares": 1, "cor_padrao": "Madeira Escura (Nogueira)", "cor_sec": "#18181b", "cor_det": "#cbd5e1", "param_lugares": False,
     },
     "Porta de Correr 2 Folhas (Vidro / Alumínio)": {
-        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_correr",
+        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_correr", "alizar_int_larg": 0.07, "alizar_int_esp": 0.015, "alizar_ext_larg": 0.07, "alizar_ext_esp": 0.015,
         "largura": 1.80, "profundidade": 0.15, "altura": 2.20, "z_base": 0.00,
         "qtd_lugares": 2, "cor_padrao": "Alumínio Preto Fosco", "cor_sec": "#7dd3fc", "cor_det": "#334155", "param_lugares": True,
     },
     "Porta de Correr 4 Folhas (Panorâmica)": {
-        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_correr",
+        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_correr", "alizar_int_larg": 0.07, "alizar_int_esp": 0.015, "alizar_ext_larg": 0.07, "alizar_ext_esp": 0.015,
         "largura": 3.60, "profundidade": 0.15, "altura": 2.40, "z_base": 0.00,
         "qtd_lugares": 4, "cor_padrao": "Alumínio Preto Fosco", "cor_sec": "#7dd3fc", "cor_det": "#334155", "param_lugares": True,
     },
     "Janela de Correr 2 Folhas": {
-        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_correr",
+        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_correr", "alizar_int_larg": 0.05, "alizar_int_esp": 0.015, "alizar_ext_larg": 0.05, "alizar_ext_esp": 0.015,
         "largura": 1.50, "profundidade": 0.15, "altura": 1.20, "z_base": 1.00,
         "qtd_lugares": 2, "cor_padrao": "Alumínio Preto Fosco", "cor_sec": "#7dd3fc", "cor_det": "#334155", "param_lugares": True,
     },
     "Janela de Correr 4 Folhas": {
-        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_correr",
+        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_correr", "alizar_int_larg": 0.05, "alizar_int_esp": 0.015, "alizar_ext_larg": 0.05, "alizar_ext_esp": 0.015,
         "largura": 2.40, "profundidade": 0.15, "altura": 1.20, "z_base": 1.00,
         "qtd_lugares": 4, "cor_padrao": "Alumínio Preto Fosco", "cor_sec": "#7dd3fc", "cor_det": "#334155", "param_lugares": True,
     },
     "Janela Maxim-Ar / Basculante": {
-        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_basculante",
+        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_basculante", "alizar_int_larg": 0.05, "alizar_int_esp": 0.015, "alizar_ext_larg": 0.05, "alizar_ext_esp": 0.015,
         "largura": 0.80, "profundidade": 0.15, "altura": 0.60, "z_base": 1.60,
         "qtd_lugares": 1, "cor_padrao": "Alumínio Preto Fosco", "cor_sec": "#7dd3fc", "cor_det": "#334155", "param_lugares": False,
     },
     "Janela Fixa / Pele de Vidro": {
-        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_fixa",
+        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_fixa", "alizar_int_larg": 0.05, "alizar_int_esp": 0.015, "alizar_ext_larg": 0.05, "alizar_ext_esp": 0.015,
         "largura": 1.60, "profundidade": 0.15, "altura": 1.50, "z_base": 0.80,
         "qtd_lugares": 1, "cor_padrao": "Alumínio Preto Fosco", "cor_sec": "#7dd3fc", "cor_det": "#334155", "param_lugares": False,
     },
     "Portão de Garagem (Basculante / Deslizante)": {
-        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_portao",
+        "categoria": "Esquadrias (Portas & Janelas)", "forma": "esq_portao", "alizar_int_larg": 0.00, "alizar_int_esp": 0.000, "alizar_ext_larg": 0.08, "alizar_ext_esp": 0.020,
         "largura": 3.00, "profundidade": 0.15, "altura": 2.40, "z_base": 0.00,
         "qtd_lugares": 0, "cor_padrao": "Alumínio Preto Fosco", "cor_sec": "#334155", "cor_det": "#94a3b8", "param_lugares": False,
     },
