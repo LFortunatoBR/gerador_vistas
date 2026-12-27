@@ -54,6 +54,7 @@ def _filtrar_ativos_pavimento(pav: dict) -> dict:
         "esquadrias": [e for e in pav.get("esquadrias", []) if e.get("ativa", True)],
         "eletrica": [el for el in pav.get("eletrica", []) if el.get("ativa", True)],
         "moveis": [m for m in pav.get("moveis", []) if m.get("ativo", True)],
+        "humanizacao": [h for h in pav.get("humanizacao", []) if h.get("ativo", True)],
         "gesso_complexo": [g for g in pav.get("gesso_complexo", []) if g.get("ativo", True)],
         "iluminacao": [il for il in pav.get("iluminacao", []) if il.get("ativo", True)],
         "hvac": [eq for eq in pav.get("hvac", []) if eq.get("ativo", True)],
@@ -82,6 +83,7 @@ def construir_modelo_3d_empilhado(dados: dict, cfg: dict, m3d_mod, modelo_ativo:
     rotulos_tot = []
     eletrica_tot = []
     moveis_tot = []
+    hum3d_tot = []
     ilum_tot = []
     hvac_tot = []
     quadros_tot = []
@@ -111,6 +113,7 @@ def construir_modelo_3d_empilhado(dados: dict, cfg: dict, m3d_mod, modelo_ativo:
         for k_m, lst_m in mod_p.get("malhas", {}).items():
             malhas_tot.setdefault(k_m, []).extend(lst_m)
         contornos_tot.extend(mod_p.get("contornos_base", []))
+        hum3d_tot.extend(mod_p.get("humanizacao_3d", []))
         for ch_e in ("alimentadores", "circuitos"):
             eletrodutos_tot[ch_e].extend(mod_p.get("eletrodutos_3d", {}).get(ch_e, []))
         for ch_h in ("af", "aq", "esg", "ap"):
@@ -181,6 +184,7 @@ def construir_modelo_3d_empilhado(dados: dict, cfg: dict, m3d_mod, modelo_ativo:
         "pontos_pecas_hidro": pts_hid_tot,
         "tubulacoes_3d": tubulacoes_tot,
         "colisoes_mep": colisoes_tot,
+        "humanizacao_3d": hum3d_tot,
     }
 
 
@@ -258,7 +262,7 @@ def renderizar_aba_3d(
     if not ver_est:
         camadas_ocultas.update({"pilares", "vigas"})
     if not ver_mov:
-        camadas_ocultas.update({"moveis", "bancadas", "moveis_internos"})
+        camadas_ocultas.update({"moveis", "bancadas", "moveis_internos", "humanizacao"})
     if not ver_inf:
         camadas_ocultas.update({"eletrica", "iluminacao", "led_indireto", "hvac", "quadros_eletricos", "eletrodutos_3d"})
     if not ver_hid:

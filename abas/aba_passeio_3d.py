@@ -172,7 +172,10 @@ def montar_cena_passeio_json(
     malhas = modelo_3d.get("malhas") or {}
     meshes_out: list[dict] = []
 
+    tem_hum_colorida = bool(modelo_3d.get("humanizacao_3d"))
     for chave, est in _ESTILOS_CAMADAS.items():
+        if chave == "humanizacao" and tem_hum_colorida:
+            continue
         itens = malhas.get(chave)
         if not itens:
             continue
@@ -191,13 +194,13 @@ def montar_cena_passeio_json(
                 "pos": tris,
             })
 
-    # Hook futuro para objetos 3D coloridos de humanização (camas, sofás, mesas, cadeiras, plantas, geladeiras)
+    # Objetos 3D multiparte coloridos de humanização (camas, sofás, mesas, cadeiras, plantas, geladeiras)
     for idx_h, obj_h in enumerate(modelo_3d.get("humanizacao_3d") or []):
         tris_h = _extrair_triangulos_malha(obj_h.get("malhas") or [], eh_lista_faces=False)
         if tris_h:
             meshes_out.append({
                 "id": f"hum_{idx_h}",
-                "grupo": "moveis",
+                "grupo": "humanizacao",
                 "cor": str(obj_h.get("cor") or "#94a3b8"),
                 "opac": float(obj_h.get("opac", 1.0)),
                 "bordas": str(obj_h.get("bordas") or "#334155"),
@@ -460,6 +463,7 @@ _TEMPLATE_HTML_PASSEIO_3D = r"""<!DOCTYPE html>
     <button class="hud-btn on" data-grp="gesso" onclick="window.__vpToggleGrp(this,'gesso')">Gesso</button>
     <button class="hud-btn on" data-grp="telhado" onclick="window.__vpToggleGrp(this,'telhado')">Telhado</button>
     <button class="hud-btn on" data-grp="moveis" onclick="window.__vpToggleGrp(this,'moveis')">Móveis</button>
+    <button class="hud-btn on" data-grp="humanizacao" onclick="window.__vpToggleGrp(this,'humanizacao')">🛋️ Humanização</button>
     <button class="hud-btn on" data-grp="eletrica" onclick="window.__vpToggleGrp(this,'eletrica')">⚡ Elétrica</button>
     <button class="hud-btn on" data-grp="hidraulica" onclick="window.__vpToggleGrp(this,'hidraulica')">💧 Hidráulica</button>
   </div>
