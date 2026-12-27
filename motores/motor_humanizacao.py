@@ -145,9 +145,17 @@ def criar_objeto_humanizacao(
     espelhar_x: bool = False,
     espelhar_y: bool = False,
     origem_esq_id: str = "",
+    alizar_int_larg: float | None = None,
+    alizar_int_esp: float | None = None,
+    alizar_ext_larg: float | None = None,
+    alizar_ext_esp: float | None = None,
 ) -> dict:
     mod_ok = _resolver_modelo(modelo)
     spec = CATALOGO_HUMANIZACAO[mod_ok]
+    def_ai_l = float(spec.get("alizar_int_larg", 0.0))
+    def_ai_e = float(spec.get("alizar_int_esp", 0.0))
+    def_ae_l = float(spec.get("alizar_ext_larg", 0.0))
+    def_ae_e = float(spec.get("alizar_ext_esp", 0.0))
     return {
         "id": f"HUM{idx:02d}",
         "ativo": True,
@@ -167,6 +175,10 @@ def criar_objeto_humanizacao(
         "qtd_lugares": max(0, min(14, int(spec["qtd_lugares"] if qtd_lugares is None else qtd_lugares))),
         "cor": str(cor or spec["cor_padrao"]),
         "origem_esq_id": str(origem_esq_id or "").strip(),
+        "alizar_int_larg": round(max(0.0, min(0.30, float(def_ai_l if alizar_int_larg is None else alizar_int_larg))), 4),
+        "alizar_int_esp": round(max(0.0, min(0.10, float(def_ai_e if alizar_int_esp is None else alizar_int_esp))), 4),
+        "alizar_ext_larg": round(max(0.0, min(0.30, float(def_ae_l if alizar_ext_larg is None else alizar_ext_larg))), 4),
+        "alizar_ext_esp": round(max(0.0, min(0.10, float(def_ae_e if alizar_ext_esp is None else alizar_ext_esp))), 4),
     }
 
 
@@ -192,6 +204,10 @@ def normalizar_objeto_humanizacao(obj: dict, idx: int = 1) -> dict:
     cor_v = str(obj.get("cor") or spec["cor_padrao"])
     obj["cor"] = cor_v if (cor_v in PALETA_CORES_HUMANIZACAO or cor_v.startswith("#")) else spec["cor_padrao"]
     obj["origem_esq_id"] = str(obj.get("origem_esq_id") or "").strip()
+    obj["alizar_int_larg"] = round(max(0.0, min(0.30, float(obj.get("alizar_int_larg", spec.get("alizar_int_larg", 0.0)) if obj.get("alizar_int_larg") is not None else spec.get("alizar_int_larg", 0.0)))), 4)
+    obj["alizar_int_esp"] = round(max(0.0, min(0.10, float(obj.get("alizar_int_esp", spec.get("alizar_int_esp", 0.0)) if obj.get("alizar_int_esp") is not None else spec.get("alizar_int_esp", 0.0)))), 4)
+    obj["alizar_ext_larg"] = round(max(0.0, min(0.30, float(obj.get("alizar_ext_larg", spec.get("alizar_ext_larg", 0.0)) if obj.get("alizar_ext_larg") is not None else spec.get("alizar_ext_larg", 0.0)))), 4)
+    obj["alizar_ext_esp"] = round(max(0.0, min(0.10, float(obj.get("alizar_ext_esp", spec.get("alizar_ext_esp", 0.0)) if obj.get("alizar_ext_esp") is not None else spec.get("alizar_ext_esp", 0.0)))), 4)
     return obj
 
 
@@ -318,6 +334,11 @@ def importar_esquadrias_projeto_para_humanizacao(dados: dict, cfg_global: dict |
         esp_x = str(esq.get("sentido_abertura") or "").upper() == "ESQUERDA"
         mod, lug, cor = _mapear_esquadria_para_modelo(esq)
         nome_ex = f"{eid} — {esq.get('tipo', 'Porta')} ({larg:.2f}×{alt:.2f}m)"
+        sp_m = CATALOGO_HUMANIZACAO.get(mod, {})
+        ai_l = float(esq.get("alizar_int_larg", sp_m.get("alizar_int_larg", 0.07 if eh_porta else 0.05)))
+        ai_e = float(esq.get("alizar_int_esp", sp_m.get("alizar_int_esp", 0.015)))
+        ae_l = float(esq.get("alizar_ext_larg", sp_m.get("alizar_ext_larg", 0.07 if eh_porta else 0.05)))
+        ae_e = float(esq.get("alizar_ext_esp", sp_m.get("alizar_ext_esp", 0.015)))
 
         if eid and eid in mapa_exist:
             alvo = mapa_exist[eid]
@@ -337,6 +358,10 @@ def importar_esquadrias_projeto_para_humanizacao(dados: dict, cfg_global: dict |
                 "qtd_lugares": lug,
                 "cor": cor,
                 "origem_esq_id": eid,
+                "alizar_int_larg": round(ai_l, 4),
+                "alizar_int_esp": round(ai_e, 4),
+                "alizar_ext_larg": round(ae_l, 4),
+                "alizar_ext_esp": round(ae_e, 4),
             })
             normalizar_objeto_humanizacao(alvo)
             atualizadas += 1
@@ -360,6 +385,10 @@ def importar_esquadrias_projeto_para_humanizacao(dados: dict, cfg_global: dict |
                 nome=nome_ex,
                 espelhar_x=esp_x,
                 origem_esq_id=eid,
+                alizar_int_larg=ai_l,
+                alizar_int_esp=ai_e,
+                alizar_ext_larg=ae_l,
+                alizar_ext_esp=ae_e,
             )
             usados.add(novo["id"])
             lista.append(novo)
@@ -681,42 +710,51 @@ def gerar_geometria_planta_2d_objeto(obj: dict) -> dict:
         add_circ(0.0, -hd * 0.68, min(hw * 0.62, hd * 0.24))
         add_seg(0.0, hd * 0.55, 0.0, hd)
 
-    elif forma == "esq_porta_abrir":
-        # Batente + folha aberta 90° + arco de giro CAD!
-        add_rect(-hw, -hd, -hw + 0.05, hd)
-        add_rect(hw - 0.05, -hd, hw, hd)
-        add_rect(-hw, -hd - w, -hw + 0.04, -hd)
-        add_arco(-hw, -hd, w, 270, 360, steps=14)
+    elif forma in ("esq_porta_abrir", "esq_porta_2f", "esq_porta_pivot", "esq_correr", "esq_basculante", "esq_fixa", "esq_portao"):
+        ai_w, ai_e = float(o.get("alizar_int_larg", 0.0)), float(o.get("alizar_int_esp", 0.0))
+        ae_w, ae_e = float(o.get("alizar_ext_larg", 0.0)), float(o.get("alizar_ext_esp", 0.0))
+        # Alizar Interno (face -Y = -hd) e Alizar Externo (face +Y = +hd) em planta CAD
+        if ai_w > 0.002 and ai_e > 0.001:
+            ov = min(0.015, ai_w * 0.4)
+            add_rect(-hw - ai_w, -hd - ai_e, -hw + ov, -hd)
+            add_rect(hw - ov, -hd - ai_e, hw + ai_w, -hd)
+        if ae_w > 0.002 and ae_e > 0.001:
+            ov = min(0.015, ae_w * 0.4)
+            add_rect(-hw - ae_w, hd, -hw + ov, hd + ae_e)
+            add_rect(hw - ov, hd, hw + ae_w, hd + ae_e)
 
-    elif forma == "esq_porta_2f":
-        add_rect(-hw, -hd, -hw + 0.05, hd)
-        add_rect(hw - 0.05, -hd, hw, hd)
-        add_rect(-hw, -hd - hw, -hw + 0.04, -hd)
-        add_rect(hw - 0.04, -hd - hw, hw, -hd)
-        add_arco(-hw, -hd, hw, 270, 360, steps=10)
-        add_arco(hw, -hd, hw, 180, 270, steps=10)
-
-    elif forma == "esq_porta_pivot":
-        add_rect(-hw, -hd, -hw + 0.05, hd)
-        add_rect(hw - 0.05, -hd, hw, hd)
-        piv_x = -hw + w * 0.18
-        add_rect(piv_x - 0.025, -hd - w * 0.82, piv_x + 0.025, hd + w * 0.18)
-        add_arco(piv_x, 0.0, w * 0.82, 270, 360, steps=12)
-
-    elif forma in ("esq_correr", "esq_basculante", "esq_fixa", "esq_portao"):
-        add_rect(-hw, -hd, hw, hd)
-        if forma == "esq_correr":
-            nf = max(2, min(6, o["qtd_lugares"] or 2))
-            fw = w / nf
-            for k in range(nf):
-                yk = -hd * 0.28 if (k % 2 == 0) else hd * 0.28
-                add_seg(-hw + k * fw, yk, -hw + (k + 1) * fw + 0.03, yk)
-        elif forma == "esq_basculante":
-            add_seg(-hw, 0.0, hw, 0.0)
-            add_seg(-hw, -hd, hw, hd)
+        if forma == "esq_porta_abrir":
+            add_rect(-hw, -hd, -hw + 0.05, hd)
+            add_rect(hw - 0.05, -hd, hw, hd)
+            add_rect(-hw, -hd - w, -hw + 0.04, -hd)
+            add_arco(-hw, -hd, w, 270, 360, steps=14)
+        elif forma == "esq_porta_2f":
+            add_rect(-hw, -hd, -hw + 0.05, hd)
+            add_rect(hw - 0.05, -hd, hw, hd)
+            add_rect(-hw, -hd - hw, -hw + 0.04, -hd)
+            add_rect(hw - 0.04, -hd - hw, hw, -hd)
+            add_arco(-hw, -hd, hw, 270, 360, steps=10)
+            add_arco(hw, -hd, hw, 180, 270, steps=10)
+        elif forma == "esq_porta_pivot":
+            add_rect(-hw, -hd, -hw + 0.05, hd)
+            add_rect(hw - 0.05, -hd, hw, hd)
+            piv_x = -hw + w * 0.18
+            add_rect(piv_x - 0.025, -hd - w * 0.82, piv_x + 0.025, hd + w * 0.18)
+            add_arco(piv_x, 0.0, w * 0.82, 270, 360, steps=12)
         else:
-            add_seg(-hw, 0.0, hw, 0.0)
-            add_seg(-hw, -hd * 0.25, hw, -hd * 0.25)
+            add_rect(-hw, -hd, hw, hd)
+            if forma == "esq_correr":
+                nf = max(2, min(6, o["qtd_lugares"] or 2))
+                fw = w / nf
+                for k in range(nf):
+                    yk = -hd * 0.28 if (k % 2 == 0) else hd * 0.28
+                    add_seg(-hw + k * fw, yk, -hw + (k + 1) * fw + 0.03, yk)
+            elif forma == "esq_basculante":
+                add_seg(-hw, 0.0, hw, 0.0)
+                add_seg(-hw, -hd, hw, hd)
+            else:
+                add_seg(-hw, 0.0, hw, 0.0)
+                add_seg(-hw, -hd * 0.25, hw, -hd * 0.25)
 
     elif forma == "tapete":
         add_rect(-hw, -hd, hw, hd)
@@ -1169,6 +1207,24 @@ def gerar_malhas_3d_humanizacao(dados: dict, cfg_global: dict | None = None) -> 
             add_parte(*p_loc(-hw, -hd, -hw + m_f, hd, z0, z0 + h), cor1, "#0f172a", 1.0, 0.45, 0.30)
             add_parte(*p_loc(hw - m_f, -hd, hw, hd, z0, z0 + h), cor1, "#0f172a", 1.0, 0.45, 0.30)
             add_parte(*p_loc(-hw, -hd, hw, hd, z0 + h - m_f, z0 + h), cor1, "#0f172a", 1.0, 0.45, 0.30)
+
+            # Alizares (Guarnições) Interno (-hd) e Externo (+hd) em 3D!
+            eh_jan_h = ("Janela" in o["modelo"]) or (o["z_base"] > 0.12)
+            for al_w, al_e, y_a0, y_a1 in (
+                (float(o.get("alizar_int_larg", 0.0)), float(o.get("alizar_int_esp", 0.0)), -hd - float(o.get("alizar_int_esp", 0.0)), -hd),
+                (float(o.get("alizar_ext_larg", 0.0)), float(o.get("alizar_ext_esp", 0.0)), hd, hd + float(o.get("alizar_ext_esp", 0.0))),
+            ):
+                if al_w > 0.002 and al_e > 0.001:
+                    ov = min(0.015, al_w * 0.4)
+                    z_bot_a = (z0 - al_w) if eh_jan_h else z0
+                    # Montante esquerdo e direito
+                    add_parte(*p_loc(-hw - al_w, y_a0, -hw + ov, y_a1, z_bot_a, z0 + h + al_w), cor1, "#0f172a", 1.0, 0.48, 0.22)
+                    add_parte(*p_loc(hw - ov, y_a0, hw + al_w, y_a1, z_bot_a, z0 + h + al_w), cor1, "#0f172a", 1.0, 0.48, 0.22)
+                    # Cabeceira superior
+                    add_parte(*p_loc(-hw + ov, y_a0, hw - ov, y_a1, z0 + h - ov, z0 + h + al_w), cor1, "#0f172a", 1.0, 0.48, 0.22)
+                    # Guarnição inferior em janelas
+                    if eh_jan_h:
+                        add_parte(*p_loc(-hw + ov, y_a0, hw - ov, y_a1, z0 - al_w, z0 + ov), cor1, "#0f172a", 1.0, 0.48, 0.22)
             if forma in ("esq_correr", "esq_basculante", "esq_fixa"):
                 # Soleira/trilho inferior + vidro translúcido + montantes verticais!
                 add_parte(*p_loc(-hw, -hd, hw, hd, z0, z0 + m_f), cor1, "#0f172a", 1.0, 0.45, 0.30)
@@ -1414,9 +1470,14 @@ def projetar_humanizacao_para_vista_2d(
             emit_m(-r * 0.55, -r * 0.55, r * 0.55, r * 0.55, z0, z0 + hv)
             emit_m(-r * 0.90, -r * 0.90, r * 0.90, r * 0.90, z0 + hv, z0 + h, opaco=False)
         elif forma in ("esq_porta_abrir", "esq_porta_2f", "esq_porta_pivot", "esq_correr", "esq_basculante", "esq_fixa", "esq_portao"):
-            # Se já veio importada de `dados['esquadrias']`, o motor de vistas já desenha a esquadria original sem duplicar!
+            # Se já veio importada de `dados['esquadrias']`, o motor de vistas já desenha a esquadria original (com seus alizares) sem duplicar!
             if o.get("origem_esq_id"):
                 continue
+            al_v = float(o.get("alizar_ext_larg", 0.0)) if eh_fachada else float(o.get("alizar_int_larg", 0.0))
+            eh_jan_v = ("Janela" in o["modelo"]) or (o["z_base"] > 0.12)
+            if al_v > 0.002:
+                z_ba = (z0 - al_v) if eh_jan_v else z0
+                emit_m(-hw - al_v, -hd, hw + al_v, hd, z_ba, z0 + h + al_v, opaco=False)
             emit_m(-hw, -hd, hw, hd, z0, z0 + h, opaco=False)
             if forma == "esq_correr":
                 nf = max(2, min(6, o["qtd_lugares"] or 2))
@@ -1572,6 +1633,10 @@ def processar_comando_humanizacao_2d(dados: dict, raw_json: str, ultimo_proc: st
             cor=cmd.get("cor"),
             espelhar_x=bool(cmd.get("espelhar_x", False)),
             espelhar_y=bool(cmd.get("espelhar_y", False)),
+            alizar_int_larg=cmd.get("alizar_int_larg"),
+            alizar_int_esp=cmd.get("alizar_int_esp"),
+            alizar_ext_larg=cmd.get("alizar_ext_larg"),
+            alizar_ext_esp=cmd.get("alizar_ext_esp"),
         )
         lista.append(novo)
         return True, f"🛋️ {novo['id']} ({novo['nome']}) posicionado em {amb or 'área externa'}!", raw_json
@@ -1584,7 +1649,7 @@ def processar_comando_humanizacao_2d(dados: dict, raw_json: str, ultimo_proc: st
         for campo in ("modelo", "nome", "cor", "ativo", "espelhar_x", "espelhar_y"):
             if campo in cmd and cmd[campo] is not None:
                 alvo[campo] = cmd[campo]
-        for campo in ("cx", "cy", "largura", "profundidade", "altura", "z_base", "rotacao_graus"):
+        for campo in ("cx", "cy", "largura", "profundidade", "altura", "z_base", "rotacao_graus", "alizar_int_larg", "alizar_int_esp", "alizar_ext_larg", "alizar_ext_esp"):
             if campo in cmd and cmd[campo] is not None:
                 alvo[campo] = float(cmd[campo])
         if "qtd_lugares" in cmd and cmd["qtd_lugares"] is not None:
@@ -1593,6 +1658,14 @@ def processar_comando_humanizacao_2d(dados: dict, raw_json: str, ultimo_proc: st
         if amb_det:
             alvo["ambiente"] = amb_det
         normalizar_objeto_humanizacao(alvo)
+        # Se for esquadria vinculada ao projeto, propaga as dimensões de alizar para dados['esquadrias']!
+        if alvo.get("origem_esq_id"):
+            oeid = str(alvo["origem_esq_id"]).upper()
+            for esq_p in dados.get("esquadrias", []):
+                if str(esq_p.get("id", "")).upper() == oeid:
+                    for ck in ("alizar_int_larg", "alizar_int_esp", "alizar_ext_larg", "alizar_ext_esp"):
+                        esq_p[ck] = alvo[ck]
+                    break
         return True, f"✅ {alvo['id']} ({alvo['nome']}) atualizado!", raw_json
 
     if acao == "DUP_HUM":
@@ -1631,7 +1704,7 @@ def processar_comando_humanizacao_2d(dados: dict, raw_json: str, ultimo_proc: st
             alvo = mapa_at.get(hid)
             if alvo is None:
                 continue
-            for campo in ("cx", "cy", "largura", "profundidade", "altura", "z_base", "rotacao_graus"):
+            for campo in ("cx", "cy", "largura", "profundidade", "altura", "z_base", "rotacao_graus", "alizar_int_larg", "alizar_int_esp", "alizar_ext_larg", "alizar_ext_esp"):
                 if campo in it and it[campo] is not None:
                     alvo[campo] = float(it[campo])
             if "qtd_lugares" in it and it["qtd_lugares"] is not None:
