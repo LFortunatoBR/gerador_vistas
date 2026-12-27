@@ -14,6 +14,7 @@ CHAVES_ELEMENTOS_PAVIMENTO = (
     "vigas",
     "eletrica",
     "moveis",
+    "humanizacao",
     "telhados",
     "gesso_complexo",
     "iluminacao",
