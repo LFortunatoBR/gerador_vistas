@@ -1,7 +1,7 @@
 """
 Persistência Integral & Auto-Save (Sessão, Neon PostgreSQL e .bim.json).
 Garante que 100% dos ajustes de todos os painéis sejam salvos automaticamente
-e restaurados sem conflito com chaves antigas de widgets no st.session_state.
+e restaurados exatamente como editados ao trocar de tela ou carregar do Neon / .bim.json.
 """
 
 from datetime import datetime
@@ -10,6 +10,7 @@ import json
 
 from core import escritorio_config as ecfg
 from core import projeto_schema as pschema
+
 
 VERSOES_EDITORES = (
     "versao_editor_esq",
@@ -28,9 +29,36 @@ VERSOES_EDITORES = (
 )
 
 PREFIXOS_WIDGETS_LIMPAR = (
-    "wl_", "sel_", "num_", "chk_", "mc_", "leg_", "hid_", "esp_", "ref_",
-    "passeio3d_", "vis3d_", "ed_", "ms_", "qa_", "rev_", "mem_", "tog_",
-    "tf_", "div_", "p1", "p2", "avanco_fach_", "gv_macro_",
+    "wl_",
+    "sel_",
+    "num_",
+    "chk_",
+    "mc_",
+    "leg_",
+    "hid_",
+    "esp_",
+    "ref_unid",
+    "ref_tol",
+    "ref_alt",
+    "ref_ms_",
+    "passeio3d_",
+    "vis3d_",
+    "ed_",
+    "ms_",
+    "qa_",
+    "rev_",
+    "mem_",
+    "tog_",
+    "tf_",
+    "div_",
+    "p1x_",
+    "p1y_",
+    "p2x_",
+    "p2y_",
+    "avanco_fach_",
+    "gv_macro_seg_",
+    "gv_macro_radio_",
+    "txt_nome_proj_neon_sb",
 )
 
 
@@ -46,10 +74,10 @@ def garantir_estado_ui(cfg_global: dict) -> dict:
 
 
 def sincronizar_estado_ui_para_cfg(st_state, cfg_global: dict) -> None:
-    """Espelha todas as seleções de painéis para dentro de cfg_global['estado_ui']."""
+    """Espelha todas as seleções de painéis ativas para dentro de cfg_global['estado_ui']."""
     ui = garantir_estado_ui(cfg_global)
 
-    # 1. Camadas 3D
+    # 1. Camadas da Maquete 3D
     vis = ui["vis3d"]
     for k in list(st_state.keys()):
         if k.startswith("vis3d_") or k == "tog_empilhar_pavimentos_3d":
@@ -61,7 +89,7 @@ def sincronizar_estado_ui_para_cfg(st_state, cfg_global: dict) -> None:
         if k in st_state:
             pas[k] = st_state[k]
 
-    # 3. Mapa de Calor (opções de exibição)
+    # 3. Mapa de Calor (seleções de exibição)
     mc = ui["mapa_calor"]
     for k in ("mc_modo_analise_radio", "mc_resolucao_sel", "mc_modo_luz_radio", "mc_modo_ac_radio", "mc_diario_ambs_ms"):
         if k in st_state:
@@ -85,9 +113,11 @@ def sincronizar_estado_ui_para_cfg(st_state, cfg_global: dict) -> None:
 
 
 def montar_payload_projeto_completo(st_state) -> dict:
-    """Gera o payload unificado para Neon DB e .bim.json com 100% dos painéis."""
-    dados = st_state.dados_planta
-    cfg = st_state.cfg_global
+    """Gera payload unificado (Neon DB e .bim.json) com 100% dos dados e painéis."""
+    dados = st_state.get("dados_planta")
+    cfg = st_state.get("cfg_global")
+    if cfg is None:
+        cfg = {}
     if dados is not None:
         pschema.sincronizar_pavimento_ativo(dados, cfg)
     sincronizar_estado_ui_para_cfg(st_state, cfg)
@@ -107,13 +137,17 @@ def montar_payload_projeto_completo(st_state) -> dict:
     }
 
 
+def serializar_payload_json_bytes(payload: dict) -> bytes:
+    return json.dumps(payload, ensure_ascii=False, indent=2, default=str).encode("utf-8")
+
+
 def hash_payload_projeto(payload: dict) -> str:
     raw = json.dumps(payload, ensure_ascii=False, sort_keys=True, separators=(",", ":"), default=str)
     return hashlib.md5(raw.encode("utf-8")).hexdigest()
 
 
 def limpar_chaves_widgets_sessao(st_state) -> None:
-    """Remove chaves antigas de widgets para que os valores carregados assumam imediatamente."""
+    """Remove chaves antigas de widgets do st.session_state para evitar valores obsoletos ao carregar."""
     for k in list(st_state.keys()):
         if k.startswith(PREFIXOS_WIDGETS_LIMPAR) or k in ("_mc_cache", "ref_insp_ex", "ref_insp_hash"):
             try:
@@ -129,40 +163,39 @@ def aplicar_payload_projeto_completo(
     limpar_cache_fn,
     nome_projeto_neon: str | None = None,
 ) -> None:
-    """Restaura projeto completo do Neon DB ou .bim.json preservando todos os painéis."""
+    """Restaura projeto completo do Neon DB ou .bim.json preservando 100% dos painéis."""
     limpar_chaves_widgets_sessao(st_state)
 
     dados = payload.get("dados_planta")
     cfg = payload.get("cfg_global") or {}
-    st_state.dados_planta = dados
-    st_state.cfg_global = cfg
+    st_state["dados_planta"] = dados
+    st_state["cfg_global"] = cfg
     garantir_cfg_fn()
 
     if dados is not None:
-        pschema.garantir_estrutura_projeto(dados, st_state.cfg_global)
+        pschema.garantir_estrutura_projeto(dados, st_state["cfg_global"])
         pav_at = pschema.obter_pavimento_ativo(dados)
         if pav_at:
-            # Realinha cfg de piso/laje com o pavimento ativo salvo
-            st_state.cfg_global["nivel_piso_base"] = float(pav_at.get("z_piso_base", st_state.cfg_global["nivel_piso_base"]))
-            st_state.cfg_global["tem_laje_piso"] = bool(pav_at.get("tem_laje_piso", True))
-            st_state.cfg_global["espessura_laje_piso"] = float(pav_at.get("espessura_laje_piso", 0.12))
-            st_state.cfg_global["tem_laje_sup"] = bool(pav_at.get("tem_laje_sup", True))
-            st_state.cfg_global["nivel_laje_sup"] = float(pav_at.get("nivel_laje_sup", st_state.cfg_global["nivel_laje_sup"]))
-            st_state.cfg_global["espessura_laje_sup"] = float(pav_at.get("espessura_laje_sup", 0.12))
+            st_state["cfg_global"]["nivel_piso_base"] = float(pav_at.get("z_piso_base", st_state["cfg_global"]["nivel_piso_base"]))
+            st_state["cfg_global"]["tem_laje_piso"] = bool(pav_at.get("tem_laje_piso", True))
+            st_state["cfg_global"]["espessura_laje_piso"] = float(pav_at.get("espessura_laje_piso", 0.12))
+            st_state["cfg_global"]["tem_laje_sup"] = bool(pav_at.get("tem_laje_sup", True))
+            st_state["cfg_global"]["nivel_laje_sup"] = float(pav_at.get("nivel_laje_sup", st_state["cfg_global"]["nivel_laje_sup"]))
+            st_state["cfg_global"]["espessura_laje_sup"] = float(pav_at.get("espessura_laje_sup", 0.12))
 
-    st_state.cortes_personalizados = list(payload.get("cortes_personalizados") or [])
-    st_state.operacoes_ambientes = list(payload.get("operacoes_ambientes") or [])
-    st_state.historico_ambientes = []
-    st_state.resumo_sync_dxf = ""
+    st_state["cortes_personalizados"] = list(payload.get("cortes_personalizados") or [])
+    st_state["operacoes_ambientes"] = list(payload.get("operacoes_ambientes") or [])
+    st_state["historico_ambientes"] = []
+    st_state["resumo_sync_dxf"] = ""
 
-    # Restaura dados de Reforma (Demolir / Construir)
+    # Restaura dados da aba Reforma (Demolir / Construir)
     ref_ex = payload.get("reforma_existente") or {}
     st_state["ref_paredes_existentes"] = list(ref_ex.get("paredes") or [])
     st_state["ref_esquadrias_existentes"] = list(ref_ex.get("esquadrias") or [])
     st_state["ref_usar_atual_como_nova"] = bool(ref_ex.get("usar_atual_como_nova", False))
 
-    # Restaura estado_ui (camadas 3D, macro-módulo, plano de corte, nome Neon)
-    ui = garantir_estado_ui(st_state.cfg_global)
+    # Restaura estado_ui (camadas 3D, macro-módulo ativo, corte ativo)
+    ui = garantir_estado_ui(st_state["cfg_global"])
     for k_v, v_v in (ui.get("vis3d") or {}).items():
         st_state[k_v] = bool(v_v)
     if ui.get("macro_modulo"):
@@ -170,53 +203,68 @@ def aplicar_payload_projeto_completo(
     if "plano_ativo_corte" in ui:
         st_state["plano_ativo_corte"] = ui["plano_ativo_corte"]
 
-    nome_final = (nome_projeto_neon or st_state.cfg_global.get("nome_projeto_neon") or st_state.get("nome_projeto_neon") or "Residencial_Executivo").strip()
+    nome_final = str(
+        nome_projeto_neon
+        or st_state["cfg_global"].get("nome_projeto_neon")
+        or st_state.get("nome_projeto_neon")
+        or "Residencial_Executivo"
+    ).strip()
     st_state["nome_projeto_neon"] = nome_final
-    st_state.cfg_global["nome_projeto_neon"] = nome_final
+    st_state["cfg_global"]["nome_projeto_neon"] = nome_final
 
     # Incrementa TODOS os contadores de editores (incluindo quadros, marmoraria, hidráulica e humanização)
     for ch_v in VERSOES_EDITORES:
         st_state[ch_v] = int(st_state.get(ch_v, 0)) + 1
 
-    ecfg.normalizar_cfg_escritorio(st_state.cfg_global)
+    ecfg.normalizar_cfg_escritorio(st_state["cfg_global"])
     limpar_cache_fn()
 
-    # Evita disparo redundante do auto-save imediatamente após carregar
+    # Sincroniza hash inicial para não disparar auto-save desnecessário logo após carregar
     pay_sync = montar_payload_projeto_completo(st_state)
     st_state["_autosave_hash_salvo"] = hash_payload_projeto(pay_sync)
-    st_state["_autosave_json_bytes"] = json.dumps(pay_sync, ensure_ascii=False, indent=2).encode("utf-8")
-    st_state["_autosave_status"] = f"📂 Carregado às {datetime.now().strftime('%H:%M:%S')}"
+    st_state["_autosave_json_bytes"] = serializar_payload_json_bytes(pay_sync)
+    st_state["_autosave_status"] = f"📂 Projeto carregado ({nome_final}) às {datetime.now().strftime('%H:%M:%S')}"
 
 
-def executar_autosave_pos_edicao(st_state, db_mod) -> None:
+def executar_autosave_pos_edicao(st_state, db_mod) -> dict:
     """
     Executa ao final de cada rerun: sincroniza pavimento + estado_ui, gera .bim.json atualizado
-    e salva automaticamente no Neon DB sempre que qualquer ajuste alterar o projeto.
+    e grava automaticamente no Neon DB sempre que qualquer campo for alterado.
     """
     if st_state.get("dados_planta") is None:
-        return
+        return {"alterou": False, "json_bytes": b"", "status": ""}
 
     payload = montar_payload_projeto_completo(st_state)
     h_atual = hash_payload_projeto(payload)
-    if h_atual == st_state.get("_autosave_hash_salvo"):
-        return
+    if h_atual == st_state.get("_autosave_hash_salvo") and st_state.get("_autosave_json_bytes"):
+        return {
+            "alterou": False,
+            "json_bytes": st_state["_autosave_json_bytes"],
+            "status": str(st_state.get("_autosave_status") or ""),
+        }
 
-    st_state["_autosave_json_bytes"] = json.dumps(payload, ensure_ascii=False, indent=2).encode("utf-8")
+    json_b = serializar_payload_json_bytes(payload)
+    st_state["_autosave_json_bytes"] = json_b
     st_state["_autosave_hash_salvo"] = h_atual
     hora = datetime.now().strftime("%H:%M:%S")
 
     if bool(st_state.get("autosave_neon_ativo", True)) and db_mod is not None and db_mod.db_disponivel():
-        nome_proj = str(st_state.get("nome_projeto_neon") or st_state.cfg_global.get("nome_projeto_neon") or "Residencial_Executivo").strip()
+        nome_proj = str(
+            st_state.get("nome_projeto_neon")
+            or (st_state.get("cfg_global") or {}).get("nome_projeto_neon")
+            or "Residencial_Executivo"
+        ).strip()
         if nome_proj:
             try:
                 ok, _ = db_mod.salvar_projeto_neon(nome_proj, payload)
                 st_state["_autosave_status"] = (
                     f"🟢 Auto-save Neon ({nome_proj}) às {hora}"
                     if ok
-                    else f"⚠️ Alterações salvas na sessão ({hora}); falha no Neon"
+                    else f"⚠️ Salvo na sessão ({hora}); falha ao gravar no Neon"
                 )
-                return
+                return {"alterou": True, "json_bytes": json_b, "status": st_state["_autosave_status"]}
             except Exception:
                 pass
 
     st_state["_autosave_status"] = f"💾 Alterações salvas na sessão às {hora}"
+    return {"alterou": True, "json_bytes": json_b, "status": st_state["_autosave_status"]}
