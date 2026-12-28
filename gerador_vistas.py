@@ -46,6 +46,7 @@ from abas import aba_gesso_luz as ui_gesso
 from abas import aba_hidraulica as ui_hidro
 from abas import aba_humanizacao as ui_hum
 from abas import aba_hvac_analises as ui_hvac
+from abas import aba_mapa_calor as ui_calor
 from abas import aba_marmoraria as ui_marm
 from abas import aba_moveis as ui_moveis
 from abas import aba_orcamento_obra as ui_orc
@@ -1772,7 +1773,7 @@ m5.metric("Pilares / Vigas", f"{len(dados['pilares'])} / {len(dados['vigas'])}")
 m6.metric("Pontos Elétricos", sum(1 for el in dados.get("eletrica", []) if el.get("ativa", True)))
 m7.metric("Móveis Ativos", len(mov_ativos))
 
-aba_3d, aba_passeio, aba_hum, aba_esq, aba_moveis, aba_marm, aba_pag, aba_orc, aba_gesso, aba_hvac, aba_ele_nbr, aba_hidro, aba_param, aba_cortes, aba_caderno, aba_export = st.tabs(
+aba_3d, aba_passeio, aba_hum, aba_esq, aba_moveis, aba_marm, aba_pag, aba_orc, aba_gesso, aba_hvac, aba_calor, aba_ele_nbr, aba_hidro, aba_param, aba_cortes, aba_caderno, aba_export = st.tabs(
     [
         "🧊 Maquete 3D (Raio-X BIM)",
         "🚶 Passeio 3D (1ª Pessoa)",
@@ -1784,6 +1785,7 @@ aba_3d, aba_passeio, aba_hum, aba_esq, aba_moveis, aba_marm, aba_pag, aba_orc, a
         "💰 Quantitativos IFC4 & Orçamento",
         "💡 Gesso Complexo & Iluminação",
         "❄️ AC & Análises (Lux / BTU)",
+        "🌡️💡 Mapa de Calor (Luz & Clima)",
         "⚡ Elétrica & NBR 5410",
         "💧 Hidráulica (AF / AQ / ESG / AP)",
         "⚙️ Ambientes, Telhados, Elétrica & Estrutura",
@@ -1876,6 +1878,16 @@ with aba_hvac:
         st,
         "AC & Análises",
         ui_hvac.renderizar_aba_hvac_analises,
+        dados,
+        cfg,
+        _limpar_cache_lotes,
+    )
+
+with aba_calor:
+    pschema.executar_aba_segura(
+        st,
+        "Mapa de Calor (Luz & Clima)",
+        ui_calor.renderizar_aba_mapa_calor,
         dados,
         cfg,
         _limpar_cache_lotes,
