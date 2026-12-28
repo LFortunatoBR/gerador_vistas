@@ -9,6 +9,7 @@ Recursos:
 - Texturas PBR procedurais geradas em memória (madeira, linho/tecido, couro, pedra, inox escovado,
   folhagem, reboco e telha) + sombras suaves (PCFSoftShadowMap) + ACESFilmic Tone Mapping;
 - Seletor instantâneo de qualidade/desempenho: Leve / Médio / Alto (sem recarregar o app);
+- Seletor de horário do sol (Manhã, Meio-dia, Tarde e Noite com céu estrelado e luminárias internas acesas);
 - Exportação direta da cena humanizada em `.GLB` (glTF 2.0 binário) pronta para Blender 5.2 (Cycles/Eevee);
 - Navegação 1ª pessoa (WASD/setas + D-Pad + arrastar 360° + Q/E p/ subsolos/pavimentos + minimapa clicável).
 """
@@ -238,6 +239,19 @@ def _coletar_descritores_humanizacao_gpu(dados: dict, cfg: dict, empilhar_pavime
     return out
 
 
+def _cor_temp_luz(temp_cor: str) -> str:
+    s = str(temp_cor or "").upper()
+    if "2700" in s or "EXTRA" in s:
+        return "#ffd28a"
+    if "3000" in s or "QUENTE" in s:
+        return "#ffe2ad"
+    if "4000" in s or "NEUTR" in s:
+        return "#fff5e4"
+    if "6000" in s or "6500" in s or "FRIO" in s:
+        return "#e0f2fe"
+    return "#ffe4b5"
+
+
 def montar_cena_passeio_json(
     dados: dict,
     cfg: dict,
@@ -246,6 +260,7 @@ def montar_cena_passeio_json(
     ambiente_inicial: str = "",
     empilhar_pavimentos: bool = False,
     qualidade_inicial: str = "medio",
+    horario_inicial: str = "meio_dia",
 ) -> dict:
     """Serializa a maquete BIM + descritores HD de humanização + tubulações + ambientes para Three.js."""
     malhas = modelo_3d.get("malhas") or {}
@@ -353,11 +368,94 @@ def montar_cena_passeio_json(
             "area": round(float(a.get("area", 0.0)), 1),
         })
 
+    # Coleta luminárias reais (teto, perfis LED e abajures) — multi-pavimentos quando empilhado
     luzes_out = []
-    for il in (dados.get("iluminacao") or [])[:12]:
-        if il.get("ativo", True):
-            tx, ty, tz = _bim_para_three(il.get("cx", 0.0), il.get("cy", 0.0), float(il.get("altura_z", 2.65)) - 0.12)
-            luzes_out.append([tx, ty, tz])
+    pavs_at_l = [p for p in (dados.get("pavimentos") or []) if p.get("ativo", True)]
+    if empilhar_pavimentos and len(pavs_at_l) > 1:
+        fontes_luz = [
+            (
+                p.get("iluminacao") or [],
+                p.get("gesso_complexo") or [],
+                p.get("ambientes") or [],
+                float(p.get("z_piso_base", 0.0)),
+            )
+            for p in sorted(pavs_at_l, key=lambda x: int(x.get("ordem", 1)))
+        ]
+    else:
+        fontes_luz = [(
+            dados.get("iluminacao") or [],
+            dados.get("gesso_complexo") or [],
+            dados.get("ambientes") or [],
+            z_base_cfg,
+        )]
+
+    pts_luz_bim = []
+    for il_list, gs_list, amb_list_l, z_p_ref in fontes_luz:
+        for il in il_list:
+            if not il.get("ativo", True):
+                continue
+            ix, iy = float(il.get("cx", 0.0)), float(il.get("cy", 0.0))
+            iz = float(il.get("altura_z", z_p_ref + 2.65)) - 0.12
+            pot_w = float(il.get("potencia_w", 12.0) or 12.0) * max(1, int(il.get("qtd_no_ponto", 1) or 1))
+            if il.get("linear"):
+                pot_w *= max(0.5, float(il.get("comprimento_m", 1.5) or 1.5))
+            tx, ty, tz = _bim_para_three(ix, iy, iz)
+            luzes_out.append({
+                "x": tx, "y": ty, "z": tz,
+                "cor": _cor_temp_luz(il.get("temp_cor", "3000K")),
+                "int": round(max(0.75, min(1.65, 0.80 + pot_w / 35.0)), 2),
+                "dist": 9.5,
+                "tipo": "lum",
+            })
+            pts_luz_bim.append((ix, iy, iz))
+
+        for gs in gs_list:
+            if not gs.get("ativo", True) or not gs.get("tem_led_indireto", False):
+                continue
+            gx, gy = float(gs.get("cx", 0.0)), float(gs.get("cy", 0.0))
+            gz = float(gs.get("altura_z", z_p_ref + 2.60)) - 0.10
+            tx, ty, tz = _bim_para_three(gx, gy, gz)
+            luzes_out.append({
+                "x": tx, "y": ty, "z": tz,
+                "cor": "#ffd89b",
+                "int": 0.95,
+                "dist": 8.0,
+                "tipo": "led",
+            })
+            pts_luz_bim.append((gx, gy, gz))
+
+        # Fallback inteligente para o modo Noite: ambientes sem luminária cadastrada recebem luz suave no teto
+        for a_l in amb_list_l:
+            ax, ay = float(a_l.get("cx", 0.0)), float(a_l.get("cy", 0.0))
+            az = float(a_l.get("nivel_piso", z_p_ref)) + float(a_l.get("altura_gesso", 2.70)) - 0.18
+            ja_coberto = any(math.hypot(ax - px, ay - py) < 3.4 and abs(az - pz) < 2.2 for px, py, pz in pts_luz_bim)
+            if not ja_coberto:
+                tx, ty, tz = _bim_para_three(ax, ay, az)
+                luzes_out.append({
+                    "x": tx, "y": ty, "z": tz,
+                    "cor": "#ffe4b5",
+                    "int": 1.05,
+                    "dist": 9.0,
+                    "tipo": "amb",
+                })
+                pts_luz_bim.append((ax, ay, az))
+
+    # Abajures / Luminárias de Piso posicionados na Humanização também acendem à noite!
+    for h_g in hum_gpu:
+        if h_g.get("forma") == "luminaria_piso":
+            tx, ty, tz = _bim_para_three(h_g["cx"], h_g["cy"], h_g["z0"] + h_g["h"] - 0.16)
+            luzes_out.append({
+                "x": tx, "y": ty, "z": tz,
+                "cor": "#ffcf87",
+                "int": 1.10,
+                "dist": 6.5,
+                "tipo": "abajur",
+            })
+
+    # Limita a 18 luzes pontuais (priorizando luminárias reais e abajures) para manter 60 FPS na GPU
+    prio_luz = {"lum": 0, "abajur": 1, "led": 2, "amb": 3}
+    luzes_out.sort(key=lambda item: prio_luz.get(item.get("tipo", "amb"), 9))
+    luzes_out = luzes_out[:18]
 
     b = dados.get("bounds_gerais") or [0.0, 0.0, 10.0, 8.0]
     start_x = 0.5 * (float(b[0]) + float(b[2]))
@@ -377,6 +475,7 @@ def montar_cena_passeio_json(
         "luzes": luzes_out,
         "bounds": [round(float(b[0]), 2), round(float(b[1]), 2), round(float(b[2]), 2), round(float(b[3]), 2)],
         "qualidade": str(qualidade_inicial or "medio"),
+        "horario": str(horario_inicial or "meio_dia"),
         "start": {
             "x": round(start_x, 3),
             "y": round(start_y, 3),
@@ -527,6 +626,16 @@ _TEMPLATE_HTML_PASSEIO_3D = r"""<!DOCTYPE html>
         <button id="qbtn-medio" class="q-btn active" onclick="window.__vpSetQualidade('medio')">✨ Médio</button>
         <button id="qbtn-alto" class="q-btn" onclick="window.__vpSetQualidade('alto')">💎 Alto</button>
       </div>
+    </div>
+    <div class="hud-pill">
+      <span>☀️ Sol:</span>
+      <div class="q-seg">
+        <button id="hbtn-manha" class="q-btn" onclick="window.__vpSetHorario('manha')" title="Manhã (~08:30 — Sol Leste)">🌅 Manhã</button>
+        <button id="hbtn-meio_dia" class="q-btn active" onclick="window.__vpSetHorario('meio_dia')" title="Meio-dia (~12:30 — Sol Alto)">☀️ Meio-dia</button>
+        <button id="hbtn-tarde" class="q-btn" onclick="window.__vpSetHorario('tarde')" title="Tarde (~16:45 — Golden Hour Oeste)">🌇 Tarde</button>
+        <button id="hbtn-noite" class="q-btn" onclick="window.__vpSetHorario('noite')" title="Noite (~21:30 — Luminárias Acesas)">🌙 Noite</button>
+      </div>
+      <button id="btn-luzes" class="q-btn" onclick="window.__vpToggleLuzes()" title="Ligar/Desligar luminárias internas (Tecla L)">💡 Auto</button>
     </div>
     <button id="btn-xray" class="hud-btn" onclick="window.__vpToggleXray()">🩻 Raio-X MEP</button>
     <button id="btn-col" class="hud-btn on" onclick="window.__vpToggleCol()">🧱 Colisão: ON</button>
@@ -821,13 +930,63 @@ function iniciarPasseio() {
   fill.position.set(cxB - 16, 12, -cyB - 18);
   scene.add(fill);
 
-  // Luzes pontuais internas a partir das luminárias do projeto
+  // Disco visual do Sol / Lua no céu (helper excluído da exportação .GLB)
+  const sunOrb = new THREE.Mesh(
+    new THREE.SphereGeometry(2.8, 16, 12),
+    new THREE.MeshBasicMaterial({ color: '#fff7d6', fog: false })
+  );
+  sunOrb.userData.isHelper = true;
+  scene.add(sunOrb);
+
+  // Céu estrelado discreto (visível somente no modo Noite, excluído do .GLB)
+  const starPos = [];
+  const rndStar = prng(909);
+  for (let ks = 0; ks < 260; ks++) {
+    const th = rndStar() * Math.PI * 2;
+    const ph = Math.acos(0.14 + rndStar() * 0.85);
+    const rs = 92.0;
+    starPos.push(cxB + rs * Math.sin(ph) * Math.cos(th), rs * Math.cos(ph), -cyB + rs * Math.sin(ph) * Math.sin(th));
+  }
+  const starGeom = new THREE.BufferGeometry();
+  starGeom.setAttribute('position', new THREE.Float32BufferAttribute(starPos, 3));
+  const starField = new THREE.Points(
+    starGeom,
+    new THREE.PointsMaterial({ color: '#e2e8f0', size: 0.75, sizeAttenuation: true, fog: false, transparent: true, opacity: 0.85 })
+  );
+  starField.visible = false;
+  starField.userData.isHelper = true;
+  scene.add(starField);
+
+  // Luzes pontuais internas (luminárias, perfis LED, abajures e fallback de ambientes)
   const luzesInternas = [];
+  const halosLuz = [];
+  const haloGeom = new THREE.SphereGeometry(0.055, 10, 8);
   (CENA_DATA.luzes || []).forEach(function(lz) {
-    const pl = new THREE.PointLight('#fff6e5', 0.30, 8.5, 1.5);
-    pl.position.set(lz[0], lz[1], lz[2]);
+    const lx = Array.isArray(lz) ? lz[0] : Number(lz.x || 0);
+    const ly = Array.isArray(lz) ? lz[1] : Number(lz.y || 2.5);
+    const lz3 = Array.isArray(lz) ? lz[2] : Number(lz.z || 0);
+    const corL = Array.isArray(lz) ? '#ffe4b5' : (lz.cor || '#ffe4b5');
+    const baseInt = Array.isArray(lz) ? 1.0 : Number(lz.int || 1.0);
+    const distL = Array.isArray(lz) ? 9.0 : Number(lz.dist || 9.0);
+    const tipoL = Array.isArray(lz) ? 'lum' : (lz.tipo || 'lum');
+
+    const pl = new THREE.PointLight(corL, 0.25, distL, 1.55);
+    pl.position.set(lx, ly, lz3);
+    pl.userData.baseInt = baseInt;
+    pl.userData.tipoLuz = tipoL;
     scene.add(pl);
     luzesInternas.push(pl);
+
+    // Pequeno bulbo luminoso visível quando aceso (para luminárias reais e fallback no teto)
+    if (tipoL === 'lum' || tipoL === 'amb') {
+      const hMat = new THREE.MeshBasicMaterial({ color: corL, transparent: true, opacity: 0.90 });
+      const hMesh = new THREE.Mesh(haloGeom, hMat);
+      hMesh.position.set(lx, ly + 0.06, lz3);
+      hMesh.visible = false;
+      hMesh.userData.isHelper = true;
+      scene.add(hMesh);
+      halosLuz.push(hMesh);
+    }
   });
 
   // Plano de terreno suave abaixo do elemento mais baixo (suporta subsolos e jardins com Z negativo!)
@@ -865,6 +1024,7 @@ function iniciarPasseio() {
   const grupos3D = {};
   const matsParedes = [];
   const matsArqComTex = [];
+  const matsEmissivosLuz = [];
   const linhasBordasArq = [];
 
   function obterGrupo(nome) {
@@ -921,6 +1081,9 @@ function iniciarPasseio() {
       matCfg.emissiveIntensity = 0.55;
     }
     const mat = new THREE.MeshStandardMaterial(matCfg);
+    if (m.emissive) {
+      matsEmissivosLuz.push(mat);
+    }
     if (m.tex && TEX[m.tex]) {
       matsArqComTex.push({ mat: mat, texKey: m.tex, bump: (m.tex === 'wood' || m.tex === 'stone' || m.tex === 'roof') ? 0.015 : 0.006 });
     }
@@ -995,6 +1158,9 @@ function iniciarPasseio() {
       cfg.emissiveIntensity = kind === 'flame' ? 1.25 : 0.65;
     }
     const m = new THREE.MeshStandardMaterial(cfg);
+    if (emissiveHex && kind !== 'flame') {
+      matsEmissivosLuz.push(m);
+    }
     matCache[key] = m;
     return m;
   }
@@ -1890,8 +2056,148 @@ function iniciarPasseio() {
   }
 
   // ============================================================================
-  // 6. SELETOR DE QUALIDADE EM TEMPO REAL (LEVE / MÉDIO / ALTO)
+  // 6. SELETOR DE HORÁRIO DO SOL (MANHÃ / MEIO-DIA / TARDE / NOITE) & QUALIDADE
   // ============================================================================
+  let horarioAtual = CENA_DATA.horario || 'meio_dia';
+  let luzesManual = null; // null = automático pelo horário; true = forçar ON; false = forçar OFF
+
+  const PRESETS_SOL = {
+    manha: {
+      nome: '🌅 Manhã (08:30 — Sol Leste)',
+      sky: '#cde7ff', fog: '#dceeff', ground: '#c7d2de',
+      sunPos: [28, 13, -10], sunCor: '#ffe3ba', sunInt: 0.96, orbCor: '#fff3c4',
+      hemiSky: '#e0f2fe', hemiGnd: '#c4b8a8', hemiInt: 0.78,
+      fillPos: [-16, 10, 14], fillCor: '#dbeafe', fillInt: 0.30,
+      exposure: 1.06, luzMult: 0.18, luzOnAuto: false, emissInt: 0.35, stars: false
+    },
+    meio_dia: {
+      nome: '☀️ Meio-dia (12:30 — Luz Plena)',
+      sky: '#c9e6ff', fog: '#d8ecfe', ground: '#cbd5e1',
+      sunPos: [7, 34, -10], sunCor: '#fffaf0', sunInt: 1.08, orbCor: '#ffffff',
+      hemiSky: '#f0f9ff', hemiGnd: '#b8b0a4', hemiInt: 0.92,
+      fillPos: [-16, 12, -18], fillCor: '#e0f2fe', fillInt: 0.36,
+      exposure: 1.08, luzMult: 0.22, luzOnAuto: false, emissInt: 0.45, stars: false
+    },
+    tarde: {
+      nome: '🌇 Tarde (16:45 — Golden Hour Oeste)',
+      sky: '#f2b885', fog: '#f5c79d', ground: '#b5a292',
+      sunPos: [-28, 9.5, -8], sunCor: '#ff9b54', sunInt: 1.06, orbCor: '#ffae52',
+      hemiSky: '#fed7aa', hemiGnd: '#7a6254', hemiInt: 0.66,
+      fillPos: [18, 12, 16], fillCor: '#93c5fd', fillInt: 0.30,
+      exposure: 1.04, luzMult: 0.62, luzOnAuto: true, emissInt: 1.05, stars: false
+    },
+    noite: {
+      nome: '🌙 Noite (21:30 — Luminárias Internas Acesas)',
+      sky: '#0a1324', fog: '#0e1a30', ground: '#1e293b',
+      sunPos: [-14, 24, 16], sunCor: '#7aa2e3', sunInt: 0.20, orbCor: '#dbeafe',
+      hemiSky: '#1e3a5f', hemiGnd: '#0f172a', hemiInt: 0.26,
+      fillPos: [16, 10, -14], fillCor: '#1e293b', fillInt: 0.14,
+      exposure: 1.18, luzMult: 1.38, luzOnAuto: true, emissInt: 1.90, stars: true
+    }
+  };
+
+  function atualizarLuzesInternas() {
+    const p = PRESETS_SOL[horarioAtual] || PRESETS_SOL.meio_dia;
+    const acesas = (luzesManual === null) ? p.luzOnAuto : luzesManual;
+    const mult = acesas ? (horarioAtual === 'noite' ? 1.38 : (horarioAtual === 'tarde' ? 0.85 : 0.72)) : 0.0;
+
+    // Em modo Leve à noite, ainda mantemos até 6 luzes-chave acesas para o interior ficar bem iluminado!
+    let maxLuzes = 18;
+    if (qualidadeAtual === 'leve') maxLuzes = acesas ? 6 : 0;
+    else if (qualidadeAtual === 'medio') maxLuzes = acesas ? 10 : 4;
+
+    luzesInternas.forEach(function(pl, idx) {
+      if (acesas && idx < maxLuzes) {
+        pl.visible = true;
+        pl.intensity = (pl.userData.baseInt || 1.0) * mult;
+      } else if (!acesas && horarioAtual !== 'noite' && qualidadeAtual !== 'leve' && idx < 4 && pl.userData.tipoLuz === 'lum') {
+        pl.visible = true;
+        pl.intensity = 0.14;
+      } else {
+        pl.visible = false;
+      }
+    });
+
+    halosLuz.forEach(function(hm, idx) {
+      hm.visible = acesas && idx < maxLuzes;
+    });
+
+    const emInt = acesas ? (horarioAtual === 'noite' ? 1.90 : 1.15) : 0.28;
+    matsEmissivosLuz.forEach(function(mat) {
+      mat.emissiveIntensity = emInt;
+    });
+
+    luzesFogo.forEach(function(pf) {
+      pf.visible = (qualidadeAtual !== 'leve') || (horarioAtual === 'noite');
+      pf.intensity = (horarioAtual === 'noite') ? 1.25 : 0.65;
+    });
+
+    const bLuz = document.getElementById('btn-luzes');
+    if (bLuz) {
+      if (luzesManual === null) {
+        bLuz.textContent = acesas ? '💡 Auto (ON)' : '💡 Auto (OFF)';
+        bLuz.className = 'q-btn' + (acesas ? ' active' : '');
+      } else {
+        bLuz.textContent = acesas ? '💡 Luzes: ON' : '💡 Luzes: OFF';
+        bLuz.className = 'q-btn' + (acesas ? ' active' : '');
+      }
+    }
+  }
+
+  function aplicarHorario(h) {
+    horarioAtual = PRESETS_SOL[h] ? h : 'meio_dia';
+    const p = PRESETS_SOL[horarioAtual];
+    ['manha', 'meio_dia', 'tarde', 'noite'].forEach(function(k) {
+      const b = document.getElementById('hbtn-' + k);
+      if (b) b.className = 'q-btn' + (k === horarioAtual ? ' active' : '');
+    });
+
+    scene.background = new THREE.Color(p.sky);
+    scene.fog.color.set(p.fog);
+    ground.material.color.set(p.ground);
+
+    sun.position.set(cxB + p.sunPos[0], p.sunPos[1], -cyB + p.sunPos[2]);
+    sun.color.set(p.sunCor);
+    sun.intensity = p.sunInt;
+
+    // Posiciona o disco do Sol/Lua na mesma direção ao longe no céu
+    const dLen = Math.hypot(p.sunPos[0], p.sunPos[1], p.sunPos[2]) || 1;
+    sunOrb.position.set(
+      cxB + (p.sunPos[0] / dLen) * 82,
+      Math.max(5, (p.sunPos[1] / dLen) * 82),
+      -cyB + (p.sunPos[2] / dLen) * 82
+    );
+    sunOrb.material.color.set(p.orbCor);
+    starField.visible = Boolean(p.stars);
+
+    hemi.color.set(p.hemiSky);
+    hemi.groundColor.set(p.hemiGnd);
+    hemi.intensity = p.hemiInt;
+
+    fill.position.set(cxB + p.fillPos[0], p.fillPos[1], -cyB + p.fillPos[2]);
+    fill.color.set(p.fillCor);
+    fill.intensity = p.fillInt;
+
+    renderer.toneMappingExposure = p.exposure;
+    atualizarLuzesInternas();
+    renderer.shadowMap.needsUpdate = true;
+  }
+
+  window.__vpSetHorario = function(h) {
+    luzesManual = null; // volta ao comportamento automático do novo horário
+    aplicarHorario(h);
+    const p = PRESETS_SOL[horarioAtual];
+    showToast(p.nome, horarioAtual === 'noite' ? '#fde047' : '#38bdf8');
+  };
+
+  window.__vpToggleLuzes = function() {
+    const p = PRESETS_SOL[horarioAtual] || PRESETS_SOL.meio_dia;
+    const estadoAtual = (luzesManual === null) ? p.luzOnAuto : luzesManual;
+    luzesManual = !estadoAtual;
+    atualizarLuzesInternas();
+    showToast(luzesManual ? '💡 Luminárias internas ACESAS' : '🌑 Luminárias internas APAGADAS', luzesManual ? '#fde047' : '#94a3b8');
+  };
+
   function aplicarQualidade(q, reconstruirHum) {
     qualidadeAtual = q || 'medio';
     ['leve', 'medio', 'alto'].forEach(function(k) {
@@ -1904,7 +2210,6 @@ function iniciarPasseio() {
       renderer.setPixelRatio(1);
       renderer.shadowMap.enabled = false;
       sun.castShadow = false;
-      luzesInternas.forEach(function(l) { l.visible = false; });
       linhasBordasArq.forEach(function(ls) { ls.material.opacity = 0.36; });
     } else if (qualidadeAtual === 'medio') {
       renderer.setPixelRatio(Math.min(dpr, 1.5));
@@ -1912,7 +2217,6 @@ function iniciarPasseio() {
       sun.castShadow = true;
       sun.shadow.mapSize.set(1024, 1024);
       if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
-      luzesInternas.forEach(function(l, i) { l.visible = i < 6; });
       linhasBordasArq.forEach(function(ls) { ls.material.opacity = 0.22; });
     } else {
       renderer.setPixelRatio(Math.min(dpr, 2.0));
@@ -1920,7 +2224,6 @@ function iniciarPasseio() {
       sun.castShadow = true;
       sun.shadow.mapSize.set(2048, 2048);
       if (sun.shadow.map) { sun.shadow.map.dispose(); sun.shadow.map = null; }
-      luzesInternas.forEach(function(l) { l.visible = true; });
       linhasBordasArq.forEach(function(ls) { ls.material.opacity = 0.14; });
     }
 
@@ -1937,6 +2240,7 @@ function iniciarPasseio() {
     if (reconstruirHum !== false) {
       reconstruirHumanizacaoHD();
     }
+    aplicarHorario(horarioAtual);
     renderer.shadowMap.needsUpdate = true;
   }
 
@@ -2133,6 +2437,7 @@ function iniciarPasseio() {
     else if (k === 'shift') acts.fast = true;
     else if (k === 'q') { st.zPiso = Math.max(-15.0, st.zPiso - 0.10); }
     else if (k === 'e') { st.zPiso = Math.min(30.0, st.zPiso + 0.10); }
+    else if (k === 'l') { window.__vpToggleLuzes(); }
   });
   window.addEventListener('keyup', function(e) {
     const k = e.key.toLowerCase();
@@ -2341,15 +2646,15 @@ def renderizar_aba_passeio_3d(
         "**Clique e arraste** para olhar em **360°** • Use **📦 Exportar .GLB** para abrir a cena humanizada direto no **Blender**."
     )
 
-    c1, c2, c3, c4 = st.columns([1.25, 0.90, 0.95, 1.05])
+    c1, c2, c3, c4, c5 = st.columns([1.15, 0.78, 0.90, 0.98, 0.95])
     nomes_ambs = [a["nome"] for a in dados.get("ambientes", [])]
     amb_ini = c1.selectbox(
-        "📍 Ambiente inicial do passeio:",
-        options=["(Automático — Maior Ambiente)"] + nomes_ambs,
+        "📍 Ambiente inicial:",
+        options=["(Automático — Maior)"] + nomes_ambs,
         key="passeio3d_amb_ini",
     )
     alt_olhos = c2.number_input(
-        "👁️ Altura olhos (m):",
+        "👁️ Olhos (m):",
         min_value=0.80,
         max_value=2.60,
         value=1.70,
@@ -2358,23 +2663,31 @@ def renderizar_aba_passeio_3d(
         key="passeio3d_alt_olhos",
     )
     qual_sel = c3.selectbox(
-        "🎨 Qualidade inicial:",
+        "🎨 Qualidade:",
         options=["✨ Médio (HD + 60 FPS)", "💎 Alto (Sombras 2K + Bump)", "⚡ Leve (Máx. FPS)"],
         index=0,
         key="passeio3d_qual_ini",
     )
     qual_cod = "alto" if "Alto" in qual_sel else ("leve" if "Leve" in qual_sel else "medio")
 
+    hor_sel = c4.selectbox(
+        "☀️ Horário / Luz:",
+        options=["☀️ Meio-dia (12:30)", "🌅 Manhã (08:30)", "🌇 Tarde (16:45)", "🌙 Noite (Luzes Acesas)"],
+        index=0,
+        key="passeio3d_hor_ini",
+    )
+    hor_cod = "manha" if "Manhã" in hor_sel else ("tarde" if "Tarde" in hor_sel else ("noite" if "Noite" in hor_sel else "meio_dia"))
+
     pavs = dados.get("pavimentos", [])
     empilhar = False
     if len(pavs) > 1 and ui_3d_mod is not None and m3d_mod is not None:
-        empilhar = c4.toggle(
-            f"🏢 Empilhar {len(pavs)} pavimentos",
+        empilhar = c5.toggle(
+            f"🏢 Empilhar {len(pavs)} pav.",
             value=True,
             key="passeio3d_empilhar",
         )
     else:
-        c4.info("💡 Teclas **Q / E** descem ou sobem de nível (útil p/ subsolos e jardins rebaixados).")
+        c5.caption("💡 **Q/E** sobe/desce nível • **L** liga/desliga luzes internas.")
 
     modelo_exib = modelo_3d_ativo
     if empilhar and ui_3d_mod is not None and m3d_mod is not None:
@@ -2388,6 +2701,7 @@ def renderizar_aba_passeio_3d(
         ambiente_inicial="" if amb_ini.startswith("(") else amb_ini,
         empilhar_pavimentos=bool(empilhar),
         qualidade_inicial=qual_cod,
+        horario_inicial=hor_cod,
     )
     html_out = _TEMPLATE_HTML_PASSEIO_3D.replace("__CENA_JSON__", _safe_json(cena))
     components.html(html_out, height=710)
