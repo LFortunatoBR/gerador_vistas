@@ -1,6 +1,6 @@
 """
-Aba de Modo Reforma — Planta de Demolir (Amarelo), Construir (Vermelho) e Manter (Cinza),
-incluindo Paredes e Esquadrias (Portas e Janelas).
+Aba de Modo Reforma v2.1 — Planta de Demolir (Amarelo), Construir (Vermelho) e Manter (Cinza),
+incluindo Paredes (comparação colinear sem frestas) e Esquadrias (Portas e Janelas).
 """
 
 import hashlib
@@ -12,8 +12,9 @@ from motores import motor_reforma_demolir as mref
 
 def renderizar_aba_reforma_demolir(dados: dict, cfg: dict, mdxf_mod=None) -> None:
     st.caption(
-        "Suba o **.DXF do Levantamento Existente** e mapeie suas layers de **Paredes**, **Portas** e **Janelas** para comparar "
-        "com o projeto proposto — gerando a **Planta de Demolir / Construir (ABNT)** sem lacunas nos encontros, quadro de esquadrias, cálculo de entulho e exportação `.DXF`."
+        f"**Motor {mref.VERSAO_MOTOR_REFORMA}** • Suba o **.DXF do Levantamento Existente** e mapeie separadamente "
+        "**Paredes**, **Portas** e **Janelas** para comparar contra o projeto proposto — sem buracos nos encontros em T, "
+        "com desenho de portas/janelas a demolir/construir/manter, cálculo de entulho e exportação `.DXF`."
     )
 
     c1, c2, c3, c4 = st.columns([1.6, 0.9, 0.9, 0.9])
@@ -21,9 +22,9 @@ def renderizar_aba_reforma_demolir(dados: dict, cfg: dict, mdxf_mod=None) -> Non
     unid_ex = c2.selectbox("Unidade DXF Existente", ["Metros (1.0)", "Centímetros (0.01)", "Milímetros (0.001)"], key="ref_unid_ex")
     esc_ex = 1.0 if "Metros" in unid_ex else (0.01 if "Centímetros" in unid_ex else 0.001)
     tol_m = c3.number_input(
-        "Tolerância Lateral (m)", 0.02, 0.30, 0.08, 0.01, format="%.2f",
-        help="Tolerância lateral entre faces paralelas (padrão 0,08 m evita cruzar as duas faces de uma parede de 15 cm e não cria frestas em encontros T).",
-        key="ref_tol_m",
+        "Tolerância Lateral (m)", 0.02, 0.25, 0.06, 0.01, format="%.2f",
+        help="Tolerância entre faces paralelas (padrão 0,06 m evita confundir as duas faces de uma parede de 15 cm e fecha 100% os encontros em T).",
+        key="ref_tol_m_v2",
     )
     alt_par = c4.number_input("Pé-Direito Parede (m)", 2.0, 6.0, float(cfg.get("nivel_laje_sup", 2.90) - cfg.get("nivel_piso_base", 0.0)), 0.10, key="ref_alt_par")
 
@@ -45,21 +46,27 @@ def renderizar_aba_reforma_demolir(dados: dict, cfg: dict, mdxf_mod=None) -> Non
         if insp_ex:
             lys_ex = insp_ex.get("layers", [])
             sug_ex = insp_ex.get("sugestoes", {})
-            sug_par = sug_ex.get("paredes", []) or lys_ex[:1]
-            sug_por = sug_ex.get("portas", [])
-            sug_jan = sug_ex.get("janelas", [])
-            # Se nenhuma porta/janela foi sugerida automaticamente, busca layers com ESQ/ESQUADRIA
-            if not sug_por and not sug_jan:
-                esqs_auto = [ly for ly in lys_ex if any(k in ly.upper() for k in ("ESQ", "PORTA", "JANEL"))]
-                sug_por = esqs_auto
-                sug_jan = esqs_auto
+            # Filtra somente layers puras de alvenaria/parede/muro (nunca misturando esquadria/soleira/peitoril)
+            sug_par = [
+                ly for ly in (sug_ex.get("paredes", []) or [])
+                if not any(ex_k in ly.upper() for ex_k in ("ESQ", "PORTA", "JANEL", "SOLEIR", "PEITOR"))
+            ] or lys_ex[:1]
+            esqs_auto = [ly for ly in lys_ex if any(k in ly.upper() for k in ("ESQ", "PORTA", "JANEL", "MADEIRA"))]
+            sug_por = sug_ex.get("portas", []) or esqs_auto
+            sug_jan = sug_ex.get("janelas", []) or esqs_auto
 
             cl1, cl2, cl3 = st.columns(3)
-            lys_par_sel = cl1.multiselect("🧱 Layers de Paredes (Existente):", lys_ex, default=sug_par, key=f"ref_ms_par_{h_ex}")
+            lys_par_sel = cl1.multiselect("🧱 Layers de Paredes (Existente — somente alvenaria/muro):", lys_ex, default=sug_par, key=f"ref_ms_par_{h_ex}")
             lys_por_sel = cl2.multiselect("🚪 Layers de Portas (Existente):", lys_ex, default=sug_por, key=f"ref_ms_por_{h_ex}")
             lys_jan_sel = cl3.multiselect("🪟 Layers de Janelas (Existente):", lys_ex, default=sug_jan, key=f"ref_ms_jan_{h_ex}")
 
-            exigir_vao_ex = bool((cfg.get("entrada_dxf") or {}).get("exigir_vao_aberto_janelas", True))
+            misturadas = [ly for ly in lys_par_sel if any(k in ly.upper() for k in ("ESQ", "PORTA", "JANEL", "SOLEIR", "PEITOR"))]
+            if misturadas:
+                st.warning(
+                    f"⚠️ Atenção: {', '.join(misturadas)} está marcada em **Paredes**. "
+                    "Remova layers de esquadrias/soleiras/peitoris do campo **Paredes** (deixe-as apenas em **Portas** / **Janelas**) para não gerar linhas amarelas/cinzas misturadas nos vãos."
+                )
+
             if st.button("🔄 Comparar Existente × Proposto Agora", type="primary", use_container_width=True, key="btn_comp_ref"):
                 with st.spinner("Extraindo paredes e esquadrias do levantamento existente..."):
                     ext_ex = mref.extrair_levantamento_existente_dxf(
@@ -68,7 +75,7 @@ def renderizar_aba_reforma_demolir(dados: dict, cfg: dict, mdxf_mod=None) -> Non
                         layers_portas=lys_por_sel,
                         layers_janelas=lys_jan_sel,
                         escala=esc_ex,
-                        exigir_vao_aberto_janelas=exigir_vao_ex,
+                        exigir_vao_aberto_janelas=False,
                         mdxf_mod=mdxf_mod,
                     )
                     paredes_ex = ext_ex["paredes"]
@@ -96,13 +103,14 @@ def renderizar_aba_reforma_demolir(dados: dict, cfg: dict, mdxf_mod=None) -> Non
             st.rerun()
 
     if paredes_ex or st.session_state.get("ref_usar_atual_como_nova"):
+        esqs_prop = [e for e in dados.get("esquadrias", []) if e.get("ativa", True)]
         res_ref = mref.comparar_paredes_reforma(
             paredes_ex,
             dados.get("paredes", []),
             tolerancia_m=float(tol_m),
             altura_parede_m=float(alt_par),
             esquadrias_existentes=esqs_ex,
-            esquadrias_propostas=dados.get("esquadrias", []),
+            esquadrias_propostas=esqs_prop,
         )
         k1, k2, k3, k4, k5, k6 = st.columns(6)
         k1.metric("🟨 Demolir (Alv.)", f"{res_ref['area_demolir_m2']:.1f} m²", delta=f"{res_ref['comp_demolir_m']:.1f} m lin", delta_color="off")
@@ -126,3 +134,5 @@ def renderizar_aba_reforma_demolir(dados: dict, cfg: dict, mdxf_mod=None) -> Non
         if res_ref["tabela_esquadrias"]:
             st.subheader("🚪🪟 Quadro de Esquadrias na Reforma (Demolir × Construir × Manter)")
             st.dataframe(pd.DataFrame(res_ref["tabela_esquadrias"]), use_container_width=True, hide_index=True)
+        else:
+            st.info("ℹ️ Nenhuma esquadria encontrada. Verifique se as layers de Portas/Janelas foram mapeadas no projeto proposto (barra lateral) e no DXF existente.")
