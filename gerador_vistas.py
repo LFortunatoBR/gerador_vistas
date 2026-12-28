@@ -23,6 +23,7 @@ import motor_planta_moveis_2d as mp2d
 import motor_vistas_cortes as mvc
 
 from core import projeto_schema as pschema
+from core import escritorio_config as ecfg
 try:
     from motores import motor_dxf_otimizador as mdxf_opt
 except Exception:
@@ -53,6 +54,11 @@ from abas import aba_orcamento_obra as ui_orc
 from abas import aba_paginacao_revestimentos as ui_pag
 from abas import aba_passeio_3d as ui_passeio
 from abas import aba_pavimentos as ui_pav
+from abas import aba_elementos_especiais as ui_esp
+from abas import aba_projeto_legal as ui_legal
+from abas import aba_reforma_demolir as ui_ref
+from abas import aba_memorial_compras as ui_mem
+from abas import aba_auditoria_revisoes as ui_qa
 
 st.set_page_config(
     page_title="Gerador BIM 3D, Vistas, Cortes & Fachadas (DXF/IFC)",
@@ -113,6 +119,8 @@ if "lote_cortes_cache" not in st.session_state:
     st.session_state.lote_cortes_cache = None
 if "cfg_global" not in st.session_state:
     st.session_state.cfg_global = {}
+if "plano_ativo_corte" not in st.session_state:
+    st.session_state.plano_ativo_corte = None
 
 
 OPCOES_TELHA = [
@@ -1262,6 +1270,7 @@ def _defaults_layer_com_memoria(chave: str, layers_disp: list[str], sugestoes: d
 # ==============================================================================
 with st.sidebar:
     st.title("🏛️ Gerador BIM & Vistas")
+    ecfg.renderizar_sidebar_white_label(st, st.session_state.cfg_global)
 
     with st.expander("💾 Projeto (Neon DB / Arquivo Local)", expanded=False):
         if db.db_disponivel():
@@ -1755,6 +1764,9 @@ if ok_hum_2d:
     st.toast(msg_hum_2d, icon="🛋️")
     st.rerun()
 
+# Cabeçalho White-Label do Escritório (Logo, Obra, Cliente, Revisão)
+ecfg.renderizar_cabecalho_escritorio(st, cfg, dados)
+
 # Seletor e gerenciador de múltiplos pavimentos (Térreo, 2º Pavimento+)
 ui_pav.renderizar_painel_pavimentos(dados, cfg, limpar_cache_fn=_limpar_cache_lotes)
 
@@ -1773,150 +1785,36 @@ m5.metric("Pilares / Vigas", f"{len(dados['pilares'])} / {len(dados['vigas'])}")
 m6.metric("Pontos Elétricos", sum(1 for el in dados.get("eletrica", []) if el.get("ativa", True)))
 m7.metric("Móveis Ativos", len(mov_ativos))
 
-aba_3d, aba_passeio, aba_hum, aba_esq, aba_moveis, aba_marm, aba_pag, aba_orc, aba_gesso, aba_hvac, aba_calor, aba_ele_nbr, aba_hidro, aba_param, aba_cortes, aba_caderno, aba_export = st.tabs(
-    [
-        "🧊 Maquete 3D (Raio-X BIM)",
-        "🚶 Passeio 3D (1ª Pessoa)",
-        "🛋️ Humanização 2D / 3D",
-        "🚪🪟 Portas & Janelas",
-        "🪑 Móveis & Marcenaria",
-        "🪨 Marmoraria (Pedras)",
-        "🧱 Paginação & Pintura",
-        "💰 Quantitativos IFC4 & Orçamento",
-        "💡 Gesso Complexo & Iluminação",
-        "❄️ AC & Análises (Lux / BTU)",
-        "🌡️💡 Mapa de Calor (Luz & Clima)",
-        "⚡ Elétrica & NBR 5410",
-        "💧 Hidráulica (AF / AQ / ESG / AP)",
-        "⚙️ Ambientes, Telhados, Elétrica & Estrutura",
-        "✂️ Cortes, Vistas Internas & Fachadas",
-        "📑 Caderno Executivo PDF (A3)",
-        "📦 Exportar Lote DXF & Maquete 3D / IFC",
-    ]
-)
 
-# ==============================================================================
-# ABAS MODULARES ISOLADAS (PORTAS/JANELAS, MÓVEIS, GESSO/LUZ, AC/ANÁLISES)
-# ==============================================================================
-with aba_hum:
-    pschema.executar_aba_segura(
-        st,
-        "Humanização 2D / 3D",
-        ui_hum.renderizar_aba_humanizacao,
-        dados,
-        cfg,
-        mmov,
-        _limpar_cache_lotes,
-    )
+# Sincroniza pavimento ativo e constrói modelo 3D uma única vez (compartilhado por todos os 6 Macro-Módulos)
+pschema.sincronizar_pavimento_ativo(dados, cfg)
 
-with aba_esq:
-    pschema.executar_aba_segura(
-        st,
-        "Portas & Janelas",
-        ui_esq.renderizar_aba_esquadrias,
-        dados,
-        cfg,
-        mesq,
-        mvc,
-        _limpar_cache_lotes,
-    )
+dados_ativos = {
+    **dados,
+    "esquadrias": [e for e in dados.get("esquadrias", []) if e.get("ativa", True)],
+    "eletrica": [el for el in dados.get("eletrica", []) if el.get("ativa", True)],
+    "moveis": [m for m in dados.get("moveis", []) if m.get("ativo", True)],
+    "humanizacao": [h for h in dados.get("humanizacao", []) if h.get("ativo", True)],
+    "escadas": [x for x in dados.get("escadas", []) if x.get("ativo", True)],
+    "rampas": [x for x in dados.get("rampas", []) if x.get("ativo", True)],
+    "piscinas": [x for x in dados.get("piscinas", []) if x.get("ativo", True)],
+    "terreno_platos": [x for x in dados.get("terreno_platos", []) if x.get("ativo", True)],
+    "gesso_complexo": [g for g in dados.get("gesso_complexo", []) if g.get("ativo", True)],
+    "iluminacao": [il for il in dados.get("iluminacao", []) if il.get("ativo", True)],
+    "hvac": [eq for eq in dados.get("hvac", []) if eq.get("ativo", True)],
+    "marmoraria": [mr for mr in dados.get("marmoraria", []) if mr.get("ativo", True)],
+    "hidro_nos": dados.get("hidro_nos", []),
+    "hidro_pontos": [hp for hp in dados.get("hidro_pontos", []) if hp.get("ativo", True)],
+    "hidro_ligacoes": [lg for lg in dados.get("hidro_ligacoes", []) if lg.get("ativo", True)],
+    "telhados": [t for t in dados.get("telhados", []) if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"],
+}
 
-with aba_moveis:
-    pschema.executar_aba_segura(
-        st,
-        "Móveis & Marcenaria",
-        ui_moveis.renderizar_aba_moveis,
-        dados,
-        cfg,
-        mmov,
-        mp2d,
-        _limpar_cache_lotes,
-    )
+modelo_3d = m3d.construir_modelo_3d(dados_ativos, cfg)
+telhado_info = modelo_3d.get("telhado_info", {})
 
-with aba_marm:
-    pschema.executar_aba_segura(
-        st,
-        "Marmoraria",
-        ui_marm.renderizar_aba_marmoraria,
-        dados,
-        cfg,
-        _limpar_cache_lotes,
-    )
 
-with aba_pag:
-    pschema.executar_aba_segura(
-        st,
-        "Paginação & Pintura",
-        ui_pag.renderizar_aba_paginacao_revestimentos,
-        dados,
-        cfg,
-        _limpar_cache_lotes,
-    )
+def _render_aba_param_inline():
 
-with aba_orc:
-    pschema.executar_aba_segura(
-        st,
-        "Quantitativos IFC4 & Orçamento",
-        ui_orc.renderizar_aba_orcamento_obra,
-        dados,
-        cfg,
-        _limpar_cache_lotes,
-    )
-
-with aba_gesso:
-    pschema.executar_aba_segura(
-        st,
-        "Gesso & Iluminação",
-        ui_gesso.renderizar_aba_gesso_luz,
-        dados,
-        cfg,
-        _limpar_cache_lotes,
-    )
-
-with aba_hvac:
-    pschema.executar_aba_segura(
-        st,
-        "AC & Análises",
-        ui_hvac.renderizar_aba_hvac_analises,
-        dados,
-        cfg,
-        _limpar_cache_lotes,
-    )
-
-with aba_calor:
-    pschema.executar_aba_segura(
-        st,
-        "Mapa de Calor (Luz & Clima)",
-        ui_calor.renderizar_aba_mapa_calor,
-        dados,
-        cfg,
-        _limpar_cache_lotes,
-    )
-
-with aba_ele_nbr:
-    pschema.executar_aba_segura(
-        st,
-        "Elétrica & NBR 5410",
-        ui_ele_nbr.renderizar_aba_eletrica_nbr5410,
-        dados,
-        cfg,
-        _limpar_cache_lotes,
-    )
-
-with aba_hidro:
-    pschema.executar_aba_segura(
-        st,
-        "Hidráulica (AF / AQ / ESG / AP)",
-        ui_hidro.renderizar_aba_hidraulica,
-        dados,
-        cfg,
-        _limpar_cache_lotes,
-    )
-
-# ==============================================================================
-# ABA 3: AMBIENTES, MULTI-TELHADOS (POR POLILINHAS), ELÉTRICA E VIGAS
-# ==============================================================================
-with aba_param:
     st.subheader("1. Lajes e Níveis Estruturais")
     cl_opt1, cl_opt2, cl_opt3 = st.columns([1.0, 1.15, 1.45])
     cfg["tem_laje_piso"] = cl_opt1.checkbox(
@@ -2725,31 +2623,10 @@ with aba_param:
         else:
             st.caption("Nenhuma viga detectada.")
 
-pschema.sincronizar_pavimento_ativo(dados, cfg)
 
-dados_ativos = {
-    **dados,
-    "esquadrias": [e for e in dados.get("esquadrias", []) if e.get("ativa", True)],
-    "eletrica": [el for el in dados.get("eletrica", []) if el.get("ativa", True)],
-    "moveis": [m for m in dados.get("moveis", []) if m.get("ativo", True)],
-    "humanizacao": [h for h in dados.get("humanizacao", []) if h.get("ativo", True)],
-    "gesso_complexo": [g for g in dados.get("gesso_complexo", []) if g.get("ativo", True)],
-    "iluminacao": [il for il in dados.get("iluminacao", []) if il.get("ativo", True)],
-    "hvac": [eq for eq in dados.get("hvac", []) if eq.get("ativo", True)],
-    "marmoraria": [mr for mr in dados.get("marmoraria", []) if mr.get("ativo", True)],
-    "hidro_nos": dados.get("hidro_nos", []),
-    "hidro_pontos": [hp for hp in dados.get("hidro_pontos", []) if hp.get("ativo", True)],
-    "hidro_ligacoes": [lg for lg in dados.get("hidro_ligacoes", []) if lg.get("ativo", True)],
-    "telhados": [t for t in dados.get("telhados", []) if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"],
-}
 
-modelo_3d = m3d.construir_modelo_3d(dados_ativos, cfg)
-telhado_info = modelo_3d.get("telhado_info", {})
+def _render_aba_cortes_inline():
 
-# ==============================================================================
-# ABA 4: CORTES, VISTAS INTERNAS E FACHADAS (OCLUSÃO + AVANÇO + LOTE DXF/ZIP)
-# ==============================================================================
-with aba_cortes:
     bminx, bminy, bmaxx, bmaxy = dados_ativos["bounds_gerais"]
     col_ctrl, col_planta = st.columns([1.05, 1.35])
 
@@ -2866,6 +2743,7 @@ with aba_cortes:
             key="ms_layers_ocultas_tracejadas_cortes",
         )
 
+    st.session_state.plano_ativo_corte = plano_ativo
     vista_atual = mvc.gerar_vista_ou_corte(dados_ativos, cfg, telhado_info, plano_ativo, opcoes_dxf=opc)
     dxf_indiv = mvc.exportar_vistas_dxf(
         [vista_atual],
@@ -3011,55 +2889,10 @@ with aba_cortes:
 
     st.plotly_chart(mvc.criar_figura_vista_2d_plotly(vista_atual, fundo_escuro=fundo_esc), use_container_width=True)
 
-# ==============================================================================
-# ABA 1: MAQUETE 3D RAIO-X BIM (ISOLADA EM abas/aba_3d.py + motor_modal_3d.py)
-# ==============================================================================
-with aba_3d:
-    pschema.executar_aba_segura(
-        st,
-        "Maquete 3D",
-        ui_3d.renderizar_aba_3d,
-        dados,
-        cfg,
-        modelo_3d,
-        plano_ativo,
-        m3d,
-        mm3d,
-        OPCOES_FUNCAO_ELE_4X2,
-        OPCOES_FUNCAO_ELE_4X4,
-    )
 
-with aba_passeio:
-    pschema.executar_aba_segura(
-        st,
-        "Passeio 3D (1ª Pessoa)",
-        ui_passeio.renderizar_aba_passeio_3d,
-        dados,
-        cfg,
-        modelo_3d,
-        m3d,
-        ui_3d,
-    )
 
-# ==============================================================================
-# ABA CADERNO EXECUTIVO EM PDF A3 (VETORIAL EM ESCALA + CARIMBO ABNT + DETALHES)
-# ==============================================================================
-with aba_caderno:
-    pschema.executar_aba_segura(
-        st,
-        "Caderno Executivo PDF (A3)",
-        ui_caderno.renderizar_aba_caderno_executivo,
-        dados,
-        cfg,
-        telhado_info,
-        st.session_state.cortes_personalizados,
-        _limpar_cache_lotes,
-    )
+def _render_aba_export_inline():
 
-# ==============================================================================
-# ABA 5: EXPORTAÇÃO EM LOTE DXF (ÚNICO OU ZIP POR AMBIENTE) & MAQUETE 3D / IFC4
-# ==============================================================================
-with aba_export:
     col_lote, col_3d_exp = st.columns([1.35, 1.0])
 
     with col_lote:
@@ -3233,3 +3066,132 @@ with aba_export:
             mime="application/octet-stream",
             use_container_width=True,
         )
+
+
+# ==============================================================================
+# NAVEGAÇÃO PROFISSIONAL EM 6 MACRO-MÓDULOS (RÁPIDA & ORGANIZADA)
+# ==============================================================================
+MACRO_MODULOS = [
+    "🏛️ 1. Arquitetura & Legal",
+    "🛋️ 2. Interiores & Humanização",
+    "⚡ 3. Engenharia MEP",
+    "🚶 4. Passeio 3D & Simulações",
+    "📋 5. QA BIM, Revisões & Custos",
+    "📐 6. Pranchas & Exportação",
+]
+
+if hasattr(st, "segmented_control"):
+    macro_sel = st.segmented_control(
+        "Módulo de Trabalho:",
+        options=MACRO_MODULOS,
+        default=st.session_state.get("gv_macro_modulo_sel", MACRO_MODULOS[0]),
+        key="gv_macro_seg_ctrl",
+        label_visibility="collapsed",
+    ) or MACRO_MODULOS[0]
+else:
+    macro_sel = st.radio(
+        "Módulo de Trabalho:",
+        options=MACRO_MODULOS,
+        index=MACRO_MODULOS.index(st.session_state.get("gv_macro_modulo_sel", MACRO_MODULOS[0])) if st.session_state.get("gv_macro_modulo_sel") in MACRO_MODULOS else 0,
+        horizontal=True,
+        key="gv_macro_radio_ctrl",
+        label_visibility="collapsed",
+    )
+st.session_state["gv_macro_modulo_sel"] = macro_sel
+
+if macro_sel == MACRO_MODULOS[0]:
+    t_3d, t_esq, t_esp, t_leg, t_ref, t_par = st.tabs([
+        "🧊 Maquete 3D (Raio-X BIM)",
+        "🚪🪟 Portas & Janelas",
+        "🪜🏊 Escadas, Rampas & Piscina",
+        "📜 Projeto Legal & Quadro Áreas",
+        "🔨 Demolir / Construir (Reforma)",
+        "⚙️ Ambientes, Telhados & Estrutura",
+    ])
+    with t_3d:
+        pschema.executar_aba_segura(
+            st, "Maquete 3D", ui_3d.renderizar_aba_3d,
+            dados, cfg, modelo_3d, st.session_state.get("plano_ativo_corte"),
+            m3d, mm3d, OPCOES_FUNCAO_ELE_4X2, OPCOES_FUNCAO_ELE_4X4,
+        )
+    with t_esq:
+        pschema.executar_aba_segura(st, "Portas & Janelas", ui_esq.renderizar_aba_esquadrias, dados, cfg, mesq, mvc, _limpar_cache_lotes)
+    with t_esp:
+        pschema.executar_aba_segura(st, "Escadas, Rampas & Piscina", ui_esp.renderizar_aba_elementos_especiais, dados, cfg, _limpar_cache_lotes)
+    with t_leg:
+        pschema.executar_aba_segura(st, "Projeto Legal & Quadro Áreas", ui_legal.renderizar_aba_projeto_legal, dados, cfg, _limpar_cache_lotes)
+    with t_ref:
+        pschema.executar_aba_segura(st, "Demolir / Construir (Reforma)", ui_ref.renderizar_aba_reforma_demolir, dados, cfg, mdxf)
+    with t_par:
+        _render_aba_param_inline()
+
+elif macro_sel == MACRO_MODULOS[1]:
+    t_hum, t_mov, t_mrm, t_pag, t_ges = st.tabs([
+        "🛋️ Humanização 2D / 3D",
+        "🪑 Móveis & Marcenaria",
+        "🪨 Marmoraria (Pedras)",
+        "🧱 Paginação & Pintura",
+        "💡 Gesso Complexo & Iluminação",
+    ])
+    with t_hum:
+        pschema.executar_aba_segura(st, "Humanização 2D / 3D", ui_hum.renderizar_aba_humanizacao, dados, cfg, mmov, _limpar_cache_lotes)
+    with t_mov:
+        pschema.executar_aba_segura(st, "Móveis & Marcenaria", ui_moveis.renderizar_aba_moveis, dados, cfg, mmov, mp2d, _limpar_cache_lotes)
+    with t_mrm:
+        pschema.executar_aba_segura(st, "Marmoraria", ui_marm.renderizar_aba_marmoraria, dados, cfg, _limpar_cache_lotes)
+    with t_pag:
+        pschema.executar_aba_segura(st, "Paginação & Pintura", ui_pag.renderizar_aba_paginacao_revestimentos, dados, cfg, _limpar_cache_lotes)
+    with t_ges:
+        pschema.executar_aba_segura(st, "Gesso & Iluminação", ui_gesso.renderizar_aba_gesso_luz, dados, cfg, _limpar_cache_lotes)
+
+elif macro_sel == MACRO_MODULOS[2]:
+    t_ele, t_hid, t_ac = st.tabs([
+        "⚡ Elétrica & NBR 5410",
+        "💧 Hidráulica (AF / AQ / ESG / AP)",
+        "❄️ AC & Análises (Lux / BTU)",
+    ])
+    with t_ele:
+        pschema.executar_aba_segura(st, "Elétrica & NBR 5410", ui_ele_nbr.renderizar_aba_eletrica_nbr5410, dados, cfg, _limpar_cache_lotes)
+    with t_hid:
+        pschema.executar_aba_segura(st, "Hidráulica (AF / AQ / ESG / AP)", ui_hidro.renderizar_aba_hidraulica, dados, cfg, _limpar_cache_lotes)
+    with t_ac:
+        pschema.executar_aba_segura(st, "AC & Análises", ui_hvac.renderizar_aba_hvac_analises, dados, cfg, _limpar_cache_lotes)
+
+elif macro_sel == MACRO_MODULOS[3]:
+    t_pas, t_cal = st.tabs([
+        "🚶 Passeio 3D (1ª Pessoa HD)",
+        "🌡️💡 Mapa de Calor (Luz & Clima)",
+    ])
+    with t_pas:
+        pschema.executar_aba_segura(st, "Passeio 3D (1ª Pessoa)", ui_passeio.renderizar_aba_passeio_3d, dados, cfg, modelo_3d, m3d, ui_3d)
+    with t_cal:
+        pschema.executar_aba_segura(st, "Mapa de Calor (Luz & Clima)", ui_calor.renderizar_aba_mapa_calor, dados, cfg, _limpar_cache_lotes)
+
+elif macro_sel == MACRO_MODULOS[4]:
+    t_qa, t_mem, t_orc = st.tabs([
+        "🛡️ Auditoria QA BIM & Revisões",
+        "📄 Memorial Descritivo & Compras (PDF/XLSX)",
+        "💰 Quantitativos IFC4 & Orçamento",
+    ])
+    with t_qa:
+        pschema.executar_aba_segura(st, "Auditoria QA BIM & Revisões", ui_qa.renderizar_aba_auditoria_revisoes, dados, cfg)
+    with t_mem:
+        pschema.executar_aba_segura(st, "Memorial Descritivo & Compras", ui_mem.renderizar_aba_memorial_compras, dados, cfg)
+    with t_orc:
+        pschema.executar_aba_segura(st, "Quantitativos IFC4 & Orçamento", ui_orc.renderizar_aba_orcamento_obra, dados, cfg, _limpar_cache_lotes)
+
+else:
+    t_cor, t_cad, t_exp = st.tabs([
+        "✂️ Cortes, Vistas Internas & Fachadas",
+        "📑 Caderno Executivo PDF (A3)",
+        "📦 Exportar Lote DXF & Maquete 3D / IFC",
+    ])
+    with t_cor:
+        _render_aba_cortes_inline()
+    with t_cad:
+        pschema.executar_aba_segura(
+            st, "Caderno Executivo PDF (A3)", ui_caderno.renderizar_aba_caderno_executivo,
+            dados, cfg, telhado_info, st.session_state.cortes_personalizados, _limpar_cache_lotes,
+        )
+    with t_exp:
+        _render_aba_export_inline()

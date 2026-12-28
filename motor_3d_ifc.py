@@ -65,6 +65,11 @@ try:
 except Exception:
     mhum = None
 
+try:
+    from motores import motor_elementos_especiais as mesp
+except Exception:
+    mesp = None
+
 
 # ==============================================================================
 # UTILITÁRIOS GEOMÉTRICOS 3D (VÉRTICES MÍNIMOS / PRISMAS QUADRILÁTEROS)
@@ -474,6 +479,11 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "bancadas": [],
         "moveis_internos": [],
         "humanizacao": [],
+        "escadas": [],
+        "rampas": [],
+        "piscinas": [],
+        "piscina_agua": [],
+        "terreno_platos": [],
         "gesso_complexo": [],
         "led_indireto": [],
         "iluminacao": [],
@@ -775,6 +785,15 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         malhas["moveis_internos"] = mov_3d["malhas"].get("moveis_internos", [])
         pontos_moveis = mov_3d.get("pontos_moveis", [])
 
+    # 8c. Escadas (Blondel), Rampas (NBR 9050), Piscinas & Platôs de Terreno
+    if mesp is not None and (dados.get("escadas") or dados.get("rampas") or dados.get("piscinas") or dados.get("terreno_platos")):
+        try:
+            esp_3d = mesp.gerar_malhas_3d_elementos_especiais(dados, cfg_global)
+            for ch_e in ("escadas", "rampas", "piscinas", "piscina_agua", "terreno_platos"):
+                malhas[ch_e] = esp_3d.get(ch_e, [])
+        except Exception:
+            pass
+
     # 8b. Humanização Paramétrica 2D/3D (camas, sofás, mesas, cadeiras, eletros, plantas)
     humanizacao_3d = []
     pontos_humanizacao = []
@@ -1028,6 +1047,11 @@ def criar_figura_3d_plotly(
         ("bancadas", "Bancadas / Tampos", "#607d8b", 0.82, "#263238", 1.8, True),
         ("moveis_internos", "Marcenaria Interna (Prat. / Gavetas)", "#ffb74d", 0.45, "#ef6c00", 1.2, "legendonly"),
         ("humanizacao", "Humanização (Camas, Sofás, Mesas, Plantas)", "#c084fc", 0.72, "#6b21a8", 1.4, True),
+        ("escadas", "Escadas Paramétricas (Blondel)", "#f59e0b", 0.82, "#92400e", 1.6, True),
+        ("rampas", "Rampas Acessíveis (NBR 9050)", "#a855f7", 0.78, "#581c87", 1.5, True),
+        ("piscinas", "Piscinas & Deck", "#cbd5e1", 0.85, "#475569", 1.5, True),
+        ("piscina_agua", "Lâmina d'Água (Piscina)", "#38bdf8", 0.55, "#0284c7", 1.0, True),
+        ("terreno_platos", "Platôs de Terreno", "#84cc16", 0.35, "#4d7c0f", 1.0, True),
         ("gesso_complexo", "Gesso Complexo / Sancas", "#bae6fd", 0.48, "#0284c7", 1.5, True),
         ("led_indireto", "Fitas / Perfis LED", "#facc15", 0.92, "#eab308", 2.4, True),
         ("iluminacao", "Luminárias (Spots / Plafons)", "#fef08a", 0.88, "#ca8a04", 1.6, True),
@@ -1450,6 +1474,11 @@ def exportar_maquete_3d_dxf(modelo_3d: dict) -> bytes:
         "bancadas": ("3D_BANCADAS", 8),
         "moveis_internos": ("3D_MOVEIS_INTERNOS", 40),
         "humanizacao": ("3D_HUMANIZACAO", 140),
+        "escadas": ("3D_ESCADAS", 30),
+        "rampas": ("3D_RAMPAS", 200),
+        "piscinas": ("3D_PISCINAS", 140),
+        "piscina_agua": ("3D_PISCINA_AGUA", 4),
+        "terreno_platos": ("3D_TERRENO", 92),
         "gesso_complexo": ("3D_GESSO_COMPLEXO", 140),
         "led_indireto": ("3D_LED_INDIRETO", 2),
         "iluminacao": ("3D_ILUMINACAO", 50),
@@ -1705,6 +1734,19 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
             if pl_m and pds_m:
                 nome_m = normalizar_texto(mov_n.get("nome", mov_n["id"]))
                 elementos.append(add(f"IFCFURNISHINGELEMENT('{_ifc_guid()}',#{owner},'{nome_m}',$,$,#{pl_m},#{pds_m},$)"))
+
+    # Escadas (IFCSTAIR), Rampas (IFCRAMP) e Piscinas (IFCSLAB)
+    for ch_i, ifc_cls, nome_i, enum_i in (
+        ("escadas", "IFCSTAIR", "Escadas_Parametricas", ".STRAIGHT_RUN_STAIR."),
+        ("rampas", "IFCRAMP", "Rampas_NBR9050", ".STRAIGHT_RUN_RAMP."),
+        ("piscinas", "IFCSLAB", "Piscinas_Deck", ".BASESLAB."),
+    ):
+        faces_i = []
+        for vm, qm in malhas.get(ch_i, []):
+            faces_i.extend(_malha_para_faces_3d(vm, qm))
+        pl_i, pds_i = criar_superficie_faces(faces_i)
+        if pl_i and pds_i:
+            elementos.append(add(f"{ifc_cls}('{_ifc_guid()}',#{owner},'{nome_i}',$,$,#{pl_i},#{pds_i},$,{enum_i})"))
 
     # Humanização 3D (IFCFURNISHINGELEMENT — Camas, Sofás, Mesas, Plantas, Eletros)
     faces_hm = []

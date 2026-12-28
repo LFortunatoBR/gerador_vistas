@@ -56,6 +56,11 @@ try:
 except Exception:
     mhum = None
 
+try:
+    from motores import motor_elementos_especiais as mesp
+except Exception:
+    mesp = None
+
 
 # ==============================================================================
 # CONFIGURAÇÕES DE LAYERS, CORES E OPÇÕES DE SAÍDA (2D PLOTLY & DXF)
@@ -1155,6 +1160,12 @@ def gerar_vista_ou_corte(
             )
             itens_vista.extend(itens_pag)
             textos.extend(txts_pag)
+        except Exception:
+            pass
+
+    if mesp is not None and (dados.get("escadas") or dados.get("rampas")):
+        try:
+            itens_vista.extend(mesp.projetar_elementos_especiais_vista_2d(dados, proj_fn=proj, L_plano=L_plano, profundidade=profundidade))
         except Exception:
             pass
 
