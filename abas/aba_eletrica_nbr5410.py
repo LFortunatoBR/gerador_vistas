@@ -149,35 +149,41 @@ def renderizar_aba_eletrica_nbr5410(
             ba3.caption("Dica: mapeie a layer **Quadros Elétricos (QDG/QDS/Entrada)** na barra lateral para detectar posições automaticamente no DXF.")
 
         qs_atual = dados["quadros_eletricos"]
+        ver_q = int(st.session_state.get("versao_editor_quadros", 0))
 
-        # Painel rápido de escolha de passagem por etapa (Entrada -> QDG e QDG -> QDS 01, 02...)
+        # Painel rápido de escolha de passagem por etapa usando callback on_change
         etapas_q = [q for q in qs_atual if q.get("ativo", True) and q.get("tipo") != "ENTRADA"]
         if etapas_q:
             st.markdown("**🔀 Encaminhamento dos Eletrodutos Alimentadores por Etapa (Teto / Acima do Gesso × Embaixo do Chão):**")
             n_cols_et = min(3, len(etapas_q))
             cols_et = st.columns(n_cols_et)
-            alterou_rota_rapida = False
+
+            def _ao_alterar_rota_etapa(qid_alvo: str, chave_widget: str):
+                novo_val = st.session_state.get(chave_widget)
+                for q_item in dados["quadros_eletricos"]:
+                    if q_item["id"] == qid_alvo:
+                        q_item["rota_alimentacao"] = mel._normalizar_rota_alimentador(novo_val)
+                        break
+                st.session_state["versao_editor_quadros"] = int(st.session_state.get("versao_editor_quadros", 0)) + 1
+                if callable(limpar_cache_fn):
+                    limpar_cache_fn()
+
             for idx_et, q_et in enumerate(etapas_q):
                 pai_lbl = q_et.get("pai_id") or ("ENTRADA" if q_et["tipo"] == "QDG" else "QDG")
                 rota_cur = mel._normalizar_rota_alimentador(q_et.get("rota_alimentacao"))
                 idx_r = mel.OPCOES_ROTA_ALIMENTADOR.index(rota_cur)
-                nova_r = cols_et[idx_et % n_cols_et].selectbox(
+                ch_w = f"sel_rota_etapa_{q_et['id']}_v{ver_q}"
+                cols_et[idx_et % n_cols_et].selectbox(
                     f"Etapa {pai_lbl} → {q_et['id']}",
                     mel.OPCOES_ROTA_ALIMENTADOR,
                     index=idx_r,
-                    key=f"sel_rota_etapa_{q_et['id']}_v{st.session_state.get('versao_editor_quadros', 0)}",
+                    key=ch_w,
+                    on_change=_ao_alterar_rota_etapa,
+                    args=(q_et["id"], ch_w),
                 )
-                if nova_r != rota_cur:
-                    q_et["rota_alimentacao"] = nova_r
-                    alterou_rota_rapida = True
-            if alterou_rota_rapida:
-                st.session_state["versao_editor_quadros"] = st.session_state.get("versao_editor_quadros", 0) + 1
-                if callable(limpar_cache_fn):
-                    limpar_cache_fn()
-                st.rerun()
 
-        ids_pais = [""] + [q["id"] for q in qs_atual]
-        op_rotas_tab = [""] + list(mel.OPCOES_ROTA_ALIMENTADOR)
+        ids_pais = ["—"] + [q["id"] for q in qs_atual]
+        op_rotas_tab = ["—"] + list(mel.OPCOES_ROTA_ALIMENTADOR)
         df_q = pd.DataFrame(
             [
                 {
@@ -185,8 +191,8 @@ def renderizar_aba_eletrica_nbr5410(
                     "id": q["id"],
                     "tipo": q["tipo"],
                     "nome": q["nome"],
-                    "pai_id": q.get("pai_id", ""),
-                    "rota_alimentacao": "" if q["tipo"] == "ENTRADA" else mel._normalizar_rota_alimentador(q.get("rota_alimentacao")),
+                    "pai_id": "—" if q["tipo"] == "ENTRADA" else (q.get("pai_id") or "ENTRADA"),
+                    "rota_alimentacao": "—" if q["tipo"] == "ENTRADA" else mel._normalizar_rota_alimentador(q.get("rota_alimentacao")),
                     "ambiente": q.get("ambiente", ""),
                     "cx": float(q["cx"]),
                     "cy": float(q["cy"]),
@@ -204,7 +210,7 @@ def renderizar_aba_eletrica_nbr5410(
             df_q,
             use_container_width=True,
             hide_index=True,
-            key=f"ed_quadros_ele_v{st.session_state.get('versao_editor_quadros', 0)}",
+            key=f"ed_quadros_ele_v{ver_q}",
             column_config={
                 "ativo": st.column_config.CheckboxColumn("Ativo"),
                 "id": st.column_config.TextColumn("ID", disabled=True),
@@ -223,11 +229,35 @@ def renderizar_aba_eletrica_nbr5410(
                 "reserva_pct": st.column_config.NumberColumn("Reserva (%)", min_value=0.0, max_value=100.0, step=5.0, format="%.0f"),
             },
         )
+        mudou_estrutura_q = False
         for i, row in ed_q.iterrows():
             qi = dados["quadros_eletricos"][i]
-            for col in ("ativo", "tipo", "nome", "pai_id", "rota_alimentacao", "ambiente", "cx", "cy", "z_inst", "rotacao_graus", "distancia_pai_manual_m", "tem_dps", "tem_idr", "reserva_pct"):
+            rota_ant = "" if qi["tipo"] == "ENTRADA" else mel._normalizar_rota_alimentador(qi.get("rota_alimentacao"))
+            pai_ant = qi.get("pai_id", "")
+            tipo_ant = qi.get("tipo", "")
+            ativo_ant = bool(qi.get("ativo", True))
+
+            for col in ("ativo", "tipo", "nome", "ambiente", "cx", "cy", "z_inst", "rotacao_graus", "distancia_pai_manual_m", "tem_dps", "tem_idr", "reserva_pct"):
                 qi[col] = row[col]
+            pai_raw = "" if (pd.isna(row["pai_id"]) or str(row["pai_id"]) in ("—", "None")) else str(row["pai_id"])
+            rota_raw = "" if (pd.isna(row["rota_alimentacao"]) or str(row["rota_alimentacao"]) in ("—", "None")) else str(row["rota_alimentacao"])
+            qi["pai_id"] = pai_raw
+            qi["rota_alimentacao"] = rota_raw
             mel.normalizar_quadro_dict(qi, idx=i + 1)
+
+            if (
+                qi.get("rota_alimentacao", "") != rota_ant
+                or qi.get("pai_id", "") != pai_ant
+                or qi.get("tipo", "") != tipo_ant
+                or bool(qi.get("ativo", True)) != ativo_ant
+            ):
+                mudou_estrutura_q = True
+
+        if mudou_estrutura_q:
+            st.session_state["versao_editor_quadros"] = ver_q + 1
+            if callable(limpar_cache_fn):
+                limpar_cache_fn()
+            st.rerun()
 
         qds_removiveis = [q for q in dados["quadros_eletricos"] if q["tipo"] == "QDS"]
         if qds_removiveis:
