@@ -33,6 +33,7 @@ except Exception:
     except Exception:
         mdxf_opt = None
 from motores import motor_eletrica_nbr5410 as mel
+from motores import motor_eletrica_cargas_circuitos as mcirc
 from motores import motor_gesso_iluminacao as mgl
 from motores import motor_hidraulica as mhidro
 from motores import motor_humanizacao as mhum
@@ -161,8 +162,8 @@ OPCOES_MODO_ALTURA_TEL = [
 
 from catalogos import catalogo_eletrica as _cele_mod
 
-OPCOES_FUNCAO_ELE_4X2 = list(_cele_mod.OPCOES_FUNCAO_ELE_4X2)
-OPCOES_FUNCAO_ELE_4X4 = list(_cele_mod.OPCOES_FUNCAO_ELE_4X4)
+OPCOES_FUNCAO_ELE_4X2 = mcirc.expandir_opcoes_funcao_ele(list(_cele_mod.OPCOES_FUNCAO_ELE_4X2))
+OPCOES_FUNCAO_ELE_4X4 = mcirc.expandir_opcoes_funcao_ele(list(_cele_mod.OPCOES_FUNCAO_ELE_4X4))
 
 
 def _garantir_estrutura_cfg():
@@ -698,24 +699,29 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
             amb_final = _renomear_ambiente_em_todo_projeto(dados_atual, amb_sel, novo_nome_amb)
 
         quadro_n = str(cmd.get("quadro_id", el_alvo.get("quadro_id", "QDG"))).strip() or "QDG"
-        circ_n = str(cmd.get("circuito", el_alvo.get("circuito", "C01"))).strip().upper() or "C01"
-        equip_n = str(cmd.get("equipamento", el_alvo.get("equipamento", ""))).strip()
-        pot_n = max(0.0, min(20000.0, float(cmd.get("potencia_w", el_alvo.get("potencia_w", 100.0)))))
-        tens_n = int(cmd.get("tensao_v", el_alvo.get("tensao_v", 127)))
+        sem_quadro_n = bool(cmd.get("sem_quadro_luz", False)) or (quadro_n == mcirc.QUADRO_SEM_LIGACAO)
+        func_passiva_n = mcirc.eh_funcao_sem_carga_eletrica(funcao_n)
+        sem_carga_n = sem_quadro_n or func_passiva_n
 
-        n_tom_e, _ = _cele_mod.obter_contagem_modulos_caixa(funcao_n)
-        q20_n = max(0, min(n_tom_e, int(cmd.get("qtd_tomadas_20a", el_alvo.get("qtd_tomadas_20a", 0)) or 0)))
-        q220_n = max(0, min(n_tom_e, int(cmd.get("qtd_tomadas_220v", el_alvo.get("qtd_tomadas_220v", 0)) or 0)))
-        cmd_ilum_n = str(cmd.get("comando_iluminacao", el_alvo.get("comando_iluminacao", ""))).strip()
-        cmd_ex_n = bool(cmd.get("comanda_exaustor", el_alvo.get("comanda_exaustor", False)))
+        circ_n = "" if sem_quadro_n else (str(cmd.get("circuito", el_alvo.get("circuito", "C01"))).strip().upper() or "C01")
+        equip_n = mcirc.EQUIP_SEM_CARGA if sem_carga_n else str(cmd.get("equipamento", el_alvo.get("equipamento", ""))).strip()
+        pot_n = 0.0 if sem_carga_n else max(0.0, min(20000.0, float(cmd.get("potencia_w", el_alvo.get("potencia_w", 100.0)))))
+        tens_n = 0 if sem_carga_n else int(cmd.get("tensao_v", el_alvo.get("tensao_v", 127)) or 127)
+
+        n_tom_e, _ = mcirc.contar_tomadas_funcao(funcao_n, cele_mod=_cele_mod)
+        q20_n = 0 if sem_carga_n else max(0, min(n_tom_e, int(cmd.get("qtd_tomadas_20a", el_alvo.get("qtd_tomadas_20a", 0)) or 0)))
+        q220_n = 0 if sem_carga_n else max(0, min(n_tom_e, int(cmd.get("qtd_tomadas_220v", el_alvo.get("qtd_tomadas_220v", 0)) or 0)))
+        cmd_ilum_n = "" if sem_carga_n else str(cmd.get("comando_iluminacao", el_alvo.get("comando_iluminacao", ""))).strip()
+        cmd_ex_n = False if sem_carga_n else bool(cmd.get("comanda_exaustor", el_alvo.get("comanda_exaustor", False)))
 
         el_alvo["caixa"] = caixa_n
         el_alvo["funcao"] = funcao_n
+        el_alvo["sem_quadro_luz"] = sem_quadro_n
         el_alvo["qtd_tomadas_20a"] = q20_n
         el_alvo["qtd_tomadas_220v"] = q220_n
         el_alvo["comando_iluminacao"] = cmd_ilum_n
         el_alvo["comanda_exaustor"] = cmd_ex_n
-        el_alvo["quadro_id"] = quadro_n
+        el_alvo["quadro_id"] = mcirc.QUADRO_SEM_LIGACAO if sem_quadro_n else quadro_n
         el_alvo["circuito"] = circ_n
         if equip_n:
             el_alvo["equipamento"] = equip_n
@@ -735,8 +741,12 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         st.session_state.versao_editor_ele += 1
         st.session_state.versao_editor_amb += 1
         _limpar_cache_lotes()
-        res_t_str = f" • {_cele_mod.resumir_tomadas_caixa(funcao_n, q20_n, q220_n)}" if n_tom_e > 0 else ""
-        st.toast(f"{elid} atualizado ({funcao_n}{res_t_str} • {quadro_n}/{circ_n} • {pot_n:.0f}W)!", icon="⚡")
+        if sem_carga_n:
+            q_msg = mcirc.QUADRO_SEM_LIGACAO if sem_quadro_n else el_alvo["quadro_id"]
+            st.toast(f"📡 {elid} atualizado ({funcao_n} • {q_msg} • Sem carga/tensão)!", icon="📡")
+        else:
+            res_t_str = f" • {_cele_mod.resumir_tomadas_caixa(funcao_n, q20_n, q220_n)}" if n_tom_e > 0 else ""
+            st.toast(f"{elid} atualizado ({funcao_n}{res_t_str} • {quadro_n}/{circ_n} • {pot_n:.0f}W)!", icon="⚡")
         return True
 
     if acao == "EDIT_MOV":
@@ -825,7 +835,7 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
                 ce_g["disjuntor_entrada_a"] = disj_e
 
         mel.normalizar_quadro_dict(q_alvo)
-        mel.normalizar_pontos_eletricos_projeto(dados_atual, st.session_state.cfg_global)
+        mcirc.normalizar_pontos_eletricos_seguro(dados_atual, st.session_state.cfg_global, mel, cele_mod=_cele_mod)
         st.session_state.versao_editor_quadros += 1
         st.session_state.versao_editor_amb += 1
         _limpar_cache_lotes()
@@ -906,7 +916,7 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         il_alvo["obs"] = str(cmd.get("obs", il_alvo.get("obs", ""))).strip()
         il_alvo["ativo"] = bool(cmd.get("ativo", True))
         mgl.normalizar_ponto_iluminacao(il_alvo)
-        mel.normalizar_pontos_eletricos_projeto(dados_atual, st.session_state.cfg_global)
+        mcirc.normalizar_pontos_eletricos_seguro(dados_atual, st.session_state.cfg_global, mel, cele_mod=_cele_mod)
 
         st.session_state.versao_editor_ilum += 1
         st.session_state.versao_editor_amb += 1
@@ -945,7 +955,7 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         hv_alvo["obs"] = str(cmd.get("obs", hv_alvo.get("obs", ""))).strip()
         hv_alvo["ativo"] = bool(cmd.get("ativo", True))
         mhvac.normalizar_equipamento_hvac(hv_alvo)
-        mel.normalizar_pontos_eletricos_projeto(dados_atual, st.session_state.cfg_global)
+        mcirc.normalizar_pontos_eletricos_seguro(dados_atual, st.session_state.cfg_global, mel, cele_mod=_cele_mod)
 
         st.session_state.versao_editor_hvac += 1
         st.session_state.versao_editor_amb += 1
@@ -1731,11 +1741,7 @@ dados.setdefault("moveis", [])
 for i_mv, mv_chk in enumerate(dados["moveis"], start=1):
     mmov.normalizar_movel_dict(mv_chk, idx=i_mv)
 pschema.garantir_estrutura_projeto(dados, cfg)
-_tens_110_el = {el.get("id"): 110 for el in dados.get("eletrica", []) if int(el.get("tensao_v") or 0) == 110}
-mel.normalizar_pontos_eletricos_projeto(dados, cfg)
-for _el_110 in dados.get("eletrica", []):
-    if _el_110.get("id") in _tens_110_el:
-        _el_110["tensao_v"] = 110
+mcirc.normalizar_pontos_eletricos_seguro(dados, cfg, mel, cele_mod=_cele_mod)
 
 # Aplica imediatamente qualquer edição enviada pelo clique 3D ou plantas 2D interativas
 if _processar_comando_edicao_3d(dados):

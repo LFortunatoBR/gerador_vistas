@@ -41,6 +41,11 @@ except Exception:
     mel = None
 
 try:
+    from motores import motor_eletrica_cargas_circuitos as mcirc
+except Exception:
+    mcirc = None
+
+try:
     from motores import motor_marmoraria as mmarm
 except Exception:
     mmarm = None
@@ -749,6 +754,24 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
             ve, qe = _prisma_quad_base(pts_e[0], pts_e[1], pts_e[2], pts_e[3], zc - 0.06, zc + 0.06)
         if ve:
             malhas["eletrica"].append((ve, qe))
+        eh_sem_carga_el = bool(mcirc is not None and mcirc.eh_ponto_sem_carga(el))
+        eh_sem_q_el = bool(mcirc is not None and mcirc.eh_ponto_sem_quadro(el))
+        if eh_sem_carga_el:
+            bloco_carga_hov = (
+                f"<br>Quadro: {'Sem ligação com Quadro de Luz' if eh_sem_q_el else (el.get('quadro_id') or 'Sem ligação com Quadro de Luz')}"
+                + "<br>Carga / Tensão: Sem carga elétrica / Sem tensão (Passagem / Telecom)<br>"
+            )
+        else:
+            bloco_carga_hov = (
+                (f"<br>Tomadas: {mel.resumir_tomadas_caixa(funcao, el.get('qtd_tomadas_20a', 0), el.get('qtd_tomadas_220v', 0))}" if (mel is not None and mel.obter_contagem_modulos_caixa(funcao)[0] > 0) else "")
+                + (
+                    f"<br>Comanda: {' + '.join([x for x in [str(el.get('comando_iluminacao') or '').strip(), 'Exaustor de Banheiro' if el.get('comanda_exaustor') else ''] if x and x != 'Nenhuma / Não definida'])}"
+                    if (str(el.get("comando_iluminacao") or "").strip() not in ("", "Nenhuma / Não definida") or el.get("comanda_exaustor"))
+                    else ""
+                )
+                + f"<br>Quadro: {el.get('quadro_id') or 'QDG'} | Circuito: {el.get('circuito') or '-'}<br>"
+                + f"Carga: {el.get('equipamento') or 'TUG'} ({float(el.get('potencia_w', 100)):.0f}W / {int(el.get('tensao_v', 127))}V)<br>"
+            )
         pontos_eletrica.append(
             {
                 "id": el["id"],
@@ -760,19 +783,12 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
                 "funcao": funcao,
                 "ambiente": el.get("ambiente", ""),
                 "info": (
-                    f"<b>⚡ {el['id']} ({caixa})</b><br>"
+                    f"<b>{'📡' if eh_sem_carga_el else '⚡'} {el['id']} ({caixa})</b><br>"
                     f"Função: {funcao}"
-                    + (f"<br>Tomadas: {mel.resumir_tomadas_caixa(funcao, el.get('qtd_tomadas_20a', 0), el.get('qtd_tomadas_220v', 0))}" if (mel is not None and mel.obter_contagem_modulos_caixa(funcao)[0] > 0) else "")
-                    + (
-                        f"<br>Comanda: {' + '.join([x for x in [str(el.get('comando_iluminacao') or '').strip(), 'Exaustor de Banheiro' if el.get('comanda_exaustor') else ''] if x and x != 'Nenhuma / Não definida'])}"
-                        if (str(el.get("comando_iluminacao") or "").strip() not in ("", "Nenhuma / Não definida") or el.get("comanda_exaustor"))
-                        else ""
-                    )
-                    + f"<br>Quadro: {el.get('quadro_id') or 'QDG'} | Circuito: {el.get('circuito') or '-'}<br>"
-                    f"Carga: {el.get('equipamento') or 'TUG'} ({float(el.get('potencia_w', 100)):.0f}W / {int(el.get('tensao_v', 127))}V)<br>"
-                    f"Ambiente: {el.get('ambiente') or '(Sem ambiente)'} | H: {alt_m:.2f}m"
+                    + bloco_carga_hov
+                    + f"Ambiente: {el.get('ambiente') or '(Sem ambiente)'} | H: {alt_m:.2f}m"
                     + (f"<br>📝 Apoio/Obs: {str(el.get('obs')).strip()}" if str(el.get("obs") or "").strip() else "")
-                    + "<br><i>Clique na caixa para editar módulos, 20A/220V, apoio/obs e carga</i>"
+                    + "<br><i>Clique na caixa para editar função, quadro, apoio/obs e carga</i>"
                 ),
             }
         )
@@ -833,7 +849,8 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
     eletrodutos_3d = {"alimentadores": [], "circuitos": []}
     if mel is not None and (dados.get("quadros_eletricos") or dados.get("eletrica")):
         try:
-            el_redes = mel.gerar_malhas_3d_eletrica_redes(dados, cfg_global)
+            dados_redes_el = mcirc.filtrar_dados_eletricos_com_quadro(dados) if mcirc is not None else dados
+            el_redes = mel.gerar_malhas_3d_eletrica_redes(dados_redes_el, cfg_global)
             malhas["quadros_eletricos"] = el_redes.get("quadros_eletricos", [])
             pontos_quadros = el_redes.get("pontos_quadros", [])
             eletrodutos_3d = el_redes.get("eletrodutos_3d", {"alimentadores": [], "circuitos": []})

@@ -50,10 +50,13 @@ OPCOES_FUNCAO_ELE_4X2_PADRAO = list(
             "1 Interruptor + 2 Tomadas",
             "Interruptor Duplo + Tomada",
             "Campainha",
+            "Caixa de Passagem",
             "Caixa Cega",
             "Rede",
             "Telefone",
             "Antena TV",
+            "Dados + Interfone",
+            "Rede + Antena TV",
         ],
     )
 )
@@ -122,13 +125,29 @@ def _montar_catalogos(dados: dict, opcoes_ele_4x2=None, opcoes_ele_4x4=None) -> 
             opcoes_ilum_proj.append(f"LED {gs_p['id']} — {gs_p.get('ambiente') or 'Geral'}: {gs_p.get('tipo_gesso', '')[:28]}")
     opcoes_ilum_proj = list(dict.fromkeys(opcoes_ilum_proj))
 
+    _extra_passivas = [
+        "Caixa de Passagem",
+        "Caixa Cega",
+        "Rede",
+        "Telefone",
+        "Antena TV",
+        "Dados + Interfone",
+        "Rede + Antena TV",
+    ]
+    _f4x2 = list(dict.fromkeys(list(opcoes_ele_4x2 or OPCOES_FUNCAO_ELE_4X2_PADRAO) + _extra_passivas))
+    _f4x4 = list(dict.fromkeys(list(opcoes_ele_4x4 or OPCOES_FUNCAO_ELE_4X4_PADRAO) + _extra_passivas))
+    _quadros_modal = ["Sem ligação com Quadro de Luz"] + [q for q in quadros_disp if q != "Sem ligação com Quadro de Luz"]
+    _equips_modal = ["Sem Carga Elétrica (Passagem / Telecom / Dados)"] + [
+        k for k in equips_map.keys() if k != "Sem Carga Elétrica (Passagem / Telecom / Dados)"
+    ]
     espec_mods = dict(getattr(cele, "ESPEC_MODULOS_CAIXA", {}))
     cat_ele = {
-        "f_4x2": list(opcoes_ele_4x2 or OPCOES_FUNCAO_ELE_4X2_PADRAO),
-        "f_4x4": list(opcoes_ele_4x4 or OPCOES_FUNCAO_ELE_4X4_PADRAO),
+        "f_4x2": _f4x2,
+        "f_4x4": _f4x4,
         "espec_modulos": espec_mods,
-        "quadros": quadros_disp,
-        "equipamentos": list(equips_map.keys()),
+        "quadros": _quadros_modal,
+        "quadros_reais": quadros_disp,
+        "equipamentos": _equips_modal,
         "equip_specs": equips_map,
         "opcoes_ilum_proj": opcoes_ilum_proj,
         "criterio_carga": str((st.session_state.get("cfg_global") or {}).get("eletrica_nbr5410", {}).get("criterio_carga_tomada") or "continuo_80"),
@@ -281,11 +300,12 @@ def _montar_metadados(dados: dict) -> tuple[dict, dict, dict, dict, list[str]]:
             "caixa": el.get("caixa", "4x2"),
             "funcao": el.get("funcao", "Tomada Simples"),
             "altura_m": round(float(el.get("altura_m", 0.30)), 3),
-            "quadro_id": str(el.get("quadro_id") or "QDG"),
-            "circuito": str(el.get("circuito") or "C01"),
-            "equipamento": str(el.get("equipamento") or "Tomada de Uso Geral (TUG 100 VA)"),
-            "potencia_w": round(float(el.get("potencia_w", 100.0)), 1),
-            "tensao_v": int(el.get("tensao_v", 127)),
+            "sem_quadro_luz": bool(el.get("sem_quadro_luz", False)),
+            "quadro_id": str(el.get("quadro_id") or ("Sem ligação com Quadro de Luz" if el.get("sem_quadro_luz") else "QDG")),
+            "circuito": "" if el.get("sem_quadro_luz") else str(el.get("circuito") or ""),
+            "equipamento": str(el.get("equipamento") or ("Sem Carga Elétrica (Passagem / Telecom / Dados)" if el.get("sem_quadro_luz") else "Tomada de Uso Geral (TUG 100 VA)")),
+            "potencia_w": 0.0 if el.get("sem_quadro_luz") else round(float(el.get("potencia_w", 100.0) or 0.0), 1),
+            "tensao_v": 0 if el.get("sem_quadro_luz") else int(el.get("tensao_v") if el.get("tensao_v") is not None else 127),
             "qtd_tomadas_20a": int(el.get("qtd_tomadas_20a", 0) or 0),
             "qtd_tomadas_220v": int(el.get("qtd_tomadas_220v", 0) or 0),
             "comando_iluminacao": str(el.get("comando_iluminacao") or ""),
@@ -802,6 +822,107 @@ _TEMPLATE_HTML_MODAL_3D = """
             if (parentWin.__gvAtualizarInfoCapEle) parentWin.__gvAtualizarInfoCapEle();
         };
 
+        const QUADRO_SEM_LIGACAO = 'Sem ligação com Quadro de Luz';
+        const EQUIP_SEM_CARGA = 'Sem Carga Elétrica (Passagem / Telecom / Dados)';
+
+        function ehFuncaoSemCargaEle(funcao) {
+            const fu = String(funcao || '').trim().toUpperCase();
+            if (!fu) return false;
+            if (fu.includes('TOMAD') || fu.includes('INTERR') || fu.includes('CAMPAINH') || fu.includes('EXAUST') || fu.includes('DIMMER') || fu.includes('SENSOR')) {
+                return false;
+            }
+            return (
+                fu.includes('REDE') || fu.includes('RJ45') || fu.includes('TELEF') ||
+                fu.includes('ANTENA') || fu.includes('TV') || fu.includes('PASSAGEM') ||
+                fu.includes('CAIXA CEGA') || fu.includes('CEGA') || fu.includes('DADOS') ||
+                fu.includes('INTERF') || fu.includes('HDMI') || fu.includes('FIBRA') || fu.includes('COAX')
+            );
+        }
+
+        parentWin.__gvAtualizarModoCargaEle = function() {
+            const selFunc = parentDoc.getElementById('gv-ele-funcao');
+            const selQdr = parentDoc.getElementById('gv-ele-quadro');
+            const inpCirc = parentDoc.getElementById('gv-ele-circuito');
+            const wrapCarga = parentDoc.getElementById('gv-ele-wrap-carga-ele');
+            const avisoSem = parentDoc.getElementById('gv-ele-aviso-sem-carga');
+            if (!selFunc) return;
+
+            const funcPassiva = ehFuncaoSemCargaEle(selFunc.value);
+            const semQuadro = Boolean(selQdr && selQdr.value === QUADRO_SEM_LIGACAO);
+            const semCarga = funcPassiva || semQuadro;
+
+            if (inpCirc) {
+                inpCirc.disabled = semQuadro;
+                inpCirc.style.opacity = semQuadro ? '0.45' : '1';
+                if (semQuadro) {
+                    inpCirc.value = '';
+                    inpCirc.placeholder = 'Sem ligação';
+                } else {
+                    inpCirc.placeholder = 'ex: C01, TUE01';
+                }
+            }
+            if (wrapCarga) wrapCarga.style.display = semCarga ? 'none' : 'block';
+            if (avisoSem) {
+                avisoSem.style.display = semCarga ? 'block' : 'none';
+                avisoSem.innerHTML = semQuadro
+                    ? '📡 <b>Sem ligação com Quadro de Luz</b> — Ponto de passagem / telecom / dados: <b>sem carga máxima (W)</b> e <b>sem tensão (V)</b>. Não gera circuito nem eletroduto elétrico no 3D.'
+                    : '📡 <b>Ponto de Passagem / Telecom / Dados</b> — <b>Sem carga máxima (W)</b> e <b>sem tensão (V)</b>. Para desligar totalmente do quadro, selecione <i>Sem ligação com Quadro de Luz</i> acima.';
+            }
+        };
+
+        parentWin.__gvAoMudarFuncaoEle = function() {
+            const selFunc = parentDoc.getElementById('gv-ele-funcao');
+            const selQdr = parentDoc.getElementById('gv-ele-quadro');
+            const inpCirc = parentDoc.getElementById('gv-ele-circuito');
+            const selEq = parentDoc.getElementById('gv-ele-equip');
+            const inpPot = parentDoc.getElementById('gv-ele-pot');
+            const selTens = parentDoc.getElementById('gv-ele-tensao');
+            const catE = parentWin.__gvCatEle || {};
+            if (!selFunc) return;
+
+            const funcPassiva = ehFuncaoSemCargaEle(selFunc.value);
+            if (funcPassiva) {
+                if (selQdr) selQdr.value = QUADRO_SEM_LIGACAO;
+                if (inpCirc) inpCirc.value = '';
+                if (selEq) selEq.value = EQUIP_SEM_CARGA;
+                if (inpPot) inpPot.value = '0';
+                if (selTens) selTens.value = '0';
+            } else {
+                if (selQdr && selQdr.value === QUADRO_SEM_LIGACAO) {
+                    const qReal = (catE.quadros_reais && catE.quadros_reais[0]) || 'QDG';
+                    selQdr.value = qReal;
+                }
+                if (inpCirc && !String(inpCirc.value || '').trim()) inpCirc.value = 'C01';
+                if (selTens && (!selTens.value || selTens.value === '0')) selTens.value = '127';
+                if (selEq && selEq.value === EQUIP_SEM_CARGA) {
+                    selEq.value = 'Tomada de Uso Geral (TUG 100 VA)';
+                    parentWin.__gvSyncEleEquip();
+                }
+            }
+            parentWin.__gvAtualizarResumoTomadasEle(false);
+            parentWin.__gvAtualizarModoCargaEle();
+        };
+
+        parentWin.__gvAoMudarQuadroEle = function() {
+            const selQdr = parentDoc.getElementById('gv-ele-quadro');
+            const selFunc = parentDoc.getElementById('gv-ele-funcao');
+            const inpCirc = parentDoc.getElementById('gv-ele-circuito');
+            const inpPot = parentDoc.getElementById('gv-ele-pot');
+            const selTens = parentDoc.getElementById('gv-ele-tensao');
+            if (!selQdr) return;
+            const semQ = selQdr.value === QUADRO_SEM_LIGACAO;
+            const funcPassiva = selFunc ? ehFuncaoSemCargaEle(selFunc.value) : false;
+            if (semQ) {
+                if (inpCirc) inpCirc.value = '';
+                if (inpPot) inpPot.value = '0';
+                if (selTens) selTens.value = '0';
+            } else if (!funcPassiva) {
+                if (inpCirc && !String(inpCirc.value || '').trim()) inpCirc.value = 'C01';
+                if (selTens && (!selTens.value || selTens.value === '0')) selTens.value = '127';
+            }
+            parentWin.__gvAtualizarModoCargaEle();
+        };
+
         function calcCapTomadaEle(tensaoV, correnteA) {
             const v = Math.round(Number(tensaoV || 127));
             const i = Number(correnteA || 10) >= 20 ? 20 : 10;
@@ -891,6 +1012,7 @@ _TEMPLATE_HTML_MODAL_3D = """
                 tit.textContent = '⚡ Editar ' + elid + ' (Caixa ' + caixaAtual + ')';
             }
             parentWin.__gvAtualizarResumoTomadasEle(false);
+            if (parentWin.__gvAtualizarModoCargaEle) parentWin.__gvAtualizarModoCargaEle();
         };
 
         parentWin.__gvSyncEleEquip = function() {
@@ -1267,20 +1389,25 @@ _TEMPLATE_HTML_MODAL_3D = """
             const q220 = (cnt.tomadas > 0 && chk220 && chk220.checked && sel220) ? Math.min(cnt.tomadas, parseInt(sel220.value || '1', 10) || 1) : 0;
             const cmdIl = (selCmdIl && selCmdIl.value && selCmdIl.value !== 'Nenhuma / Não definida') ? selCmdIl.value : '';
 
+            const quadroVal = parentDoc.getElementById('gv-ele-quadro').value;
+            const semQuadro = (quadroVal === QUADRO_SEM_LIGACAO);
+            const semCarga = semQuadro || ehFuncaoSemCargaEle(funcVal);
+
             enviarParaStreamlit({
                 action: 'EDIT_ELE',
                 id: elid,
                 caixa: parentDoc.getElementById('gv-ele-caixa').value,
                 funcao: funcVal,
-                qtd_tomadas_20a: q20,
-                qtd_tomadas_220v: q220,
-                comando_iluminacao: cmdIl,
-                comanda_exaustor: Boolean(chkEx && chkEx.checked),
-                quadro_id: parentDoc.getElementById('gv-ele-quadro').value,
-                circuito: parentDoc.getElementById('gv-ele-circuito').value,
-                equipamento: parentDoc.getElementById('gv-ele-equip').value,
-                potencia_w: lerNum('gv-ele-pot', 100.0),
-                tensao_v: Math.round(lerNum('gv-ele-tensao', 127)),
+                qtd_tomadas_20a: semCarga ? 0 : q20,
+                qtd_tomadas_220v: semCarga ? 0 : q220,
+                comando_iluminacao: semCarga ? '' : cmdIl,
+                comanda_exaustor: semCarga ? false : Boolean(chkEx && chkEx.checked),
+                sem_quadro_luz: semQuadro,
+                quadro_id: quadroVal,
+                circuito: semQuadro ? '' : parentDoc.getElementById('gv-ele-circuito').value,
+                equipamento: semCarga ? EQUIP_SEM_CARGA : parentDoc.getElementById('gv-ele-equip').value,
+                potencia_w: semCarga ? 0.0 : lerNum('gv-ele-pot', 100.0),
+                tensao_v: semCarga ? 0 : Math.round(lerNum('gv-ele-tensao', 127)),
                 ambiente_sel: parentDoc.getElementById('gv-ele-amb-sel').value,
                 novo_nome_amb: parentDoc.getElementById('gv-ele-amb-rename').value,
                 altura_m: lerNum('gv-ele-alt', 0.30),
@@ -1511,10 +1638,14 @@ _TEMPLATE_HTML_MODAL_3D = """
             const optsAmb = '<option value="">(Sem ambiente)</option>' + montarOpts(parentWin.__gvListaAmbs || [], info.ambiente);
             const listaF = info.caixa === '4x4' ? catE.f_4x4 : catE.f_4x2;
             const optsFunc = montarOpts(listaF, info.funcao);
-            const optsQuadro = montarOpts(catE.quadros || ['QDG'], info.quadro_id || 'QDG');
-            const optsEquip = montarOpts(catE.equipamentos || ['Tomada de Uso Geral (TUG 100 VA)'], info.equipamento || 'Tomada de Uso Geral (TUG 100 VA)');
+            const ehPassivaIni = ehFuncaoSemCargaEle(info.funcao);
+            const semQIni = Boolean(info.sem_quadro_luz) || (info.quadro_id === QUADRO_SEM_LIGACAO) || (ehPassivaIni && !info.quadro_id);
+            const qdrIni = semQIni ? QUADRO_SEM_LIGACAO : (info.quadro_id || 'QDG');
+            const eqIni = (ehPassivaIni || semQIni) ? EQUIP_SEM_CARGA : (info.equipamento || 'Tomada de Uso Geral (TUG 100 VA)');
+            const optsQuadro = montarOpts(catE.quadros || [QUADRO_SEM_LIGACAO, 'QDG'], qdrIni);
+            const optsEquip = montarOpts(catE.equipamentos || [EQUIP_SEM_CARGA, 'Tomada de Uso Geral (TUG 100 VA)'], eqIni);
             const optsIlum = montarOpts(catE.opcoes_ilum_proj || ['Nenhuma / Não definida', 'Iluminação Geral do Ambiente'], info.comando_iluminacao || 'Nenhuma / Não definida');
-            const tensAtual = String(info.tensao_v || 127);
+            const tensAtual = (ehPassivaIni || semQIni) ? '0' : String(info.tensao_v || 127);
 
             const cntIni = contarModulosEle(info.funcao);
             const ntIni = cntIni.tomadas;
@@ -1539,7 +1670,7 @@ _TEMPLATE_HTML_MODAL_3D = """
                     </div>
                     <div>
                         <label style="display:block; font-size:11.5px; color:#cbd5e1; margin-bottom:3px;">Função / Módulos:</label>
-                        <select id="gv-ele-funcao" onchange="window.__gvAtualizarResumoTomadasEle(false)" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
+                        <select id="gv-ele-funcao" onchange="window.__gvAoMudarFuncaoEle()" style="width:100%; background:#1e293b; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
                             ${optsFunc}
                         </select>
                     </div>
@@ -1579,45 +1710,49 @@ _TEMPLATE_HTML_MODAL_3D = """
 
                 <div style="background:#1e293b; padding:9px 11px; border-radius:8px; margin-bottom:10px; border:1px solid #334155;">
                     <div style="font-size:11px; color:#fde047; font-weight:bold; margin-bottom:6px;">⚡ Circuito, Quadro de Luz e Carga Máxima (NBR 5410):</div>
-                    <div style="display:grid; grid-template-columns:1fr 0.9fr; gap:8px; margin-bottom:8px;">
+                    <div style="display:grid; grid-template-columns:1.25fr 0.75fr; gap:8px; margin-bottom:8px;">
                         <div>
                             <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Quadro de Luz:</label>
-                            <select id="gv-ele-quadro" style="width:100%; background:#0f172a; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:6px;">
+                            <select id="gv-ele-quadro" onchange="window.__gvAoMudarQuadroEle()" style="width:100%; background:#0f172a; color:#fff; border:1px solid #38bdf8; border-radius:6px; padding:6px;">
                                 ${optsQuadro}
                             </select>
                         </div>
                         <div>
                             <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Circuito (ex: C01, TUE01):</label>
-                            <input id="gv-ele-circuito" type="text" value="${escHtml(info.circuito || 'C01')}" style="width:100%; box-sizing:border-box; background:#020617; color:#fde047; border:1px solid #38bdf8; border-radius:6px; padding:6px 8px; font-weight:bold; text-align:center;" />
+                            <input id="gv-ele-circuito" type="text" value="${escHtml(semQIni ? '' : (info.circuito || 'C01'))}" style="width:100%; box-sizing:border-box; background:#020617; color:#fde047; border:1px solid #38bdf8; border-radius:6px; padding:6px 8px; font-weight:bold; text-align:center;" />
                         </div>
                     </div>
-                    <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Equipamento Conectado (auto-preenche potência):</label>
-                    <select id="gv-ele-equip" onchange="window.__gvSyncEleEquip()" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px; margin-bottom:8px;">
-                        ${optsEquip}
-                    </select>
-                    <div style="display:grid; grid-template-columns:1.2fr 0.8fr; gap:8px; margin-bottom:6px;">
-                        <div>
-                            <label style="display:block; font-size:11px; color:#4ade80; margin-bottom:3px;">Carga Máxima Ligada (W):</label>
-                            <input id="gv-ele-pot" type="number" min="0" max="20000" step="10" value="${Number(info.potencia_w || 0).toFixed(0)}" oninput="window.__gvAtualizarInfoCapEle()" style="width:100%; box-sizing:border-box; background:#020617; color:#4ade80; border:1px solid #22c55e; border-radius:6px; padding:6px; font-weight:bold; text-align:center;" />
+                    <div id="gv-ele-aviso-sem-carga" style="display:none; font-size:11px; color:#93c5fd; background:#0f172a; border:1px dashed #3b82f6; border-radius:6px; padding:7px 9px; line-height:1.45; margin-bottom:8px;"></div>
+                    <div id="gv-ele-wrap-carga-ele">
+                        <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Equipamento Conectado (auto-preenche potência):</label>
+                        <select id="gv-ele-equip" onchange="window.__gvSyncEleEquip()" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px; margin-bottom:8px;">
+                            ${optsEquip}
+                        </select>
+                        <div style="display:grid; grid-template-columns:1.2fr 0.8fr; gap:8px; margin-bottom:6px;">
+                            <div>
+                                <label style="display:block; font-size:11px; color:#4ade80; margin-bottom:3px;">Carga Máxima Ligada (W):</label>
+                                <input id="gv-ele-pot" type="number" min="0" max="20000" step="10" value="${Number(info.potencia_w || 0).toFixed(0)}" oninput="window.__gvAtualizarInfoCapEle()" style="width:100%; box-sizing:border-box; background:#020617; color:#4ade80; border:1px solid #22c55e; border-radius:6px; padding:6px; font-weight:bold; text-align:center;" />
+                            </div>
+                            <div>
+                                <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Tensão (V):</label>
+                                <select id="gv-ele-tensao" onchange="window.__gvSyncEleTensaoOuTomada(true)" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
+                                    <option value="0"${tensAtual === '0' ? ' selected' : ''}>— (Sem tensão)</option>
+                                    <option value="110"${tensAtual === '110' ? ' selected' : ''}>110 V</option>
+                                    <option value="127"${tensAtual === '127' ? ' selected' : ''}>127 V</option>
+                                    <option value="220"${tensAtual === '220' ? ' selected' : ''}>220 V</option>
+                                    <option value="380"${tensAtual === '380' ? ' selected' : ''}>380 V</option>
+                                </select>
+                            </div>
                         </div>
-                        <div>
-                            <label style="display:block; font-size:11px; color:#cbd5e1; margin-bottom:3px;">Tensão (V):</label>
-                            <select id="gv-ele-tensao" onchange="window.__gvSyncEleTensaoOuTomada(true)" style="width:100%; background:#0f172a; color:#fff; border:1px solid #475569; border-radius:6px; padding:6px;">
-                                <option value="110"${tensAtual === '110' ? ' selected' : ''}>110 V</option>
-                                <option value="127"${tensAtual === '127' ? ' selected' : ''}>127 V</option>
-                                <option value="220"${tensAtual === '220' ? ' selected' : ''}>220 V</option>
-                                <option value="380"${tensAtual === '380' ? ' selected' : ''}>380 V</option>
-                            </select>
+                        <div id="gv-ele-cap-info" style="font-size:10.5px; color:#cbd5e1; background:#0f172a; border:1px solid #334155; border-radius:6px; padding:5px 8px; line-height:1.45; margin-bottom:6px;"></div>
+                        <div style="display:flex; gap:5px; margin-bottom:8px;">
+                            <button type="button" onclick="window.__gvAplicarPresetPotEle('continuo')" style="flex:1; background:#0f172a; color:#4ade80; border:1px solid #22c55e; border-radius:5px; padding:4px; font-size:10.5px; cursor:pointer; font-weight:bold;">Contínuo 80%</button>
+                            <button type="button" onclick="window.__gvAplicarPresetPotEle('nominal')" style="flex:1; background:#0f172a; color:#38bdf8; border:1px solid #0284c7; border-radius:5px; padding:4px; font-size:10.5px; cursor:pointer; font-weight:bold;">Nominal 100%</button>
+                            <button type="button" onclick="window.__gvAplicarPresetPotEle('nbr100')" style="flex:1; background:#0f172a; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:10.5px; cursor:pointer;">NBR Mín.</button>
                         </div>
-                    </div>
-                    <div id="gv-ele-cap-info" style="font-size:10.5px; color:#cbd5e1; background:#0f172a; border:1px solid #334155; border-radius:6px; padding:5px 8px; line-height:1.45; margin-bottom:6px;"></div>
-                    <div style="display:flex; gap:5px; margin-bottom:8px;">
-                        <button type="button" onclick="window.__gvAplicarPresetPotEle('continuo')" style="flex:1; background:#0f172a; color:#4ade80; border:1px solid #22c55e; border-radius:5px; padding:4px; font-size:10.5px; cursor:pointer; font-weight:bold;">Contínuo 80%</button>
-                        <button type="button" onclick="window.__gvAplicarPresetPotEle('nominal')" style="flex:1; background:#0f172a; color:#38bdf8; border:1px solid #0284c7; border-radius:5px; padding:4px; font-size:10.5px; cursor:pointer; font-weight:bold;">Nominal 100%</button>
-                        <button type="button" onclick="window.__gvAplicarPresetPotEle('nbr100')" style="flex:1; background:#0f172a; color:#cbd5e1; border:1px solid #475569; border-radius:5px; padding:4px; font-size:10.5px; cursor:pointer;">NBR Mín.</button>
                     </div>
                     <label style="display:block; font-size:11px; color:#93c5fd; margin-bottom:3px;">📝 Observação / Função e Ponto de Apoio:</label>
-                    <input id="gv-ele-obs" type="text" value="${escHtml(info.obs || '')}" placeholder="Ex: Apoio bancada de estudos / TV sala / Cabeceira esquerda..." style="width:100%; box-sizing:border-box; background:#020617; color:#f8fafc; border:1px solid #3b82f6; border-radius:6px; padding:6px 8px; font-size:12px;" />
+                    <input id="gv-ele-obs" type="text" value="${escHtml(info.obs || '')}" placeholder="Ex: Apoio bancada de estudos / TV sala / Ponto RJ45 escrivaninha..." style="width:100%; box-sizing:border-box; background:#020617; color:#f8fafc; border:1px solid #3b82f6; border-radius:6px; padding:6px 8px; font-size:12px;" />
                 </div>
 
                 <div style="background:#1e293b; padding:9px 11px; border-radius:8px; margin-bottom:10px;">
@@ -1665,6 +1800,7 @@ _TEMPLATE_HTML_MODAL_3D = """
             `;
             modal.style.display = 'block';
             parentWin.__gvAtualizarResumoTomadasEle(false);
+            parentWin.__gvAtualizarModoCargaEle();
         }
 
         // ---- Modal 4: Móveis & Marcenaria ----
