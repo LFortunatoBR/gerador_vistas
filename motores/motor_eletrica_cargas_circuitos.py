@@ -177,7 +177,7 @@ def aplicar_criterio_em_todas_tugs(dados: dict, cfg_global: dict, cele_mod=None)
     crit = obter_criterio_carga_tomada(cfg_global)
     atualizados = 0
     for el in dados.get("eletrica", []):
-        if not el.get("ativa", True):
+        if not el.get("ativa", True) or eh_ponto_sem_carga(el):
             continue
         n_tom, _ = contar_tomadas_funcao(el.get("funcao", ""), cele_mod=cele_mod)
         if n_tom <= 0:
@@ -368,7 +368,7 @@ def enriquecer_analise_eletrica_circuitos(
         )
 
     for el in dados.get("eletrica", []):
-        if not el.get("ativa", True):
+        if not el.get("ativa", True) or eh_ponto_sem_carga(el):
             continue
         g = _get_grp(el.get("quadro_id", "QDG"), el.get("circuito", "C01"))
         g["n_caixas"] += 1
@@ -632,3 +632,165 @@ def enriquecer_analise_eletrica_circuitos(
         })
 
     return analise
+
+
+# ==============================================================================
+# CAIXAS 4x2 / 4x4 SEM CARGA ELÉTRICA (REDE, TELEFONE, TV, PASSAGEM, DADOS/INTERFONE)
+# ==============================================================================
+
+QUADRO_SEM_LIGACAO = "Sem ligação com Quadro de Luz"
+EQUIP_SEM_CARGA = "Sem Carga Elétrica (Passagem / Telecom / Dados)"
+TENSAO_SEM_LABEL = "— (Sem tensão)"
+
+FUNCOES_SEM_CARGA_EXTRA = [
+    "Caixa de Passagem",
+    "Caixa Cega",
+    "Rede",
+    "Telefone",
+    "Antena TV",
+    "Dados + Interfone",
+    "Rede + Antena TV",
+]
+
+
+def expandir_opcoes_funcao_ele(lista_base: list[str] | None) -> list[str]:
+    """Garante que Caixa de Passagem, Rede, Telefone, Antena TV, Dados + Interfone e Rede + Antena TV existam nas opções 4x2/4x4."""
+    base = list(lista_base or [])
+    for item in FUNCOES_SEM_CARGA_EXTRA:
+        if item not in base:
+            base.append(item)
+    return base
+
+
+def eh_funcao_sem_carga_eletrica(funcao: str) -> bool:
+    """
+    Identifica caixas 4x2/4x4 passivas ou de sinais (Rede, Telefone, Antena TV,
+    Caixa de Passagem, Caixa Cega, Dados + Interfone, Rede + Antena TV)
+    que não possuem tomadas de energia nem interruptores — logo sem carga (W) e sem tensão (V).
+    """
+    fu = str(funcao or "").strip().upper()
+    if not fu:
+        return False
+    # Se possui tomada de força, interruptor ou campainha, é ponto energizado
+    if any(k in fu for k in ("TOMAD", "INTERR", "CAMPAINH", "EXAUST", "DIMMER", "SENSOR")):
+        return False
+    return any(
+        k in fu
+        for k in (
+            "REDE",
+            "RJ45",
+            "TELEF",
+            "ANTENA",
+            "TV",
+            "PASSAGEM",
+            "CAIXA CEGA",
+            "CEGA",
+            "DADOS",
+            "INTERF",
+            "HDMI",
+            "FIBRA",
+            "COAX",
+        )
+    )
+
+
+def eh_ponto_sem_quadro(el: dict) -> bool:
+    """Retorna True se o ponto foi configurado sem ligação com Quadro de Luz."""
+    if not isinstance(el, dict):
+        return False
+    if bool(el.get("sem_quadro_luz", False)):
+        return True
+    qid = str(el.get("quadro_id") or "").strip().upper()
+    return qid in ("", "SEM_QUADRO", "NENHUM", "NONE", "—") or qid.startswith("SEM LIG") or qid.startswith("SEM QUADRO")
+
+
+def eh_ponto_sem_carga(el: dict) -> bool:
+    """Retorna True se o ponto não possui carga elétrica (W) nem tensão (V)."""
+    if not isinstance(el, dict):
+        return False
+    return eh_ponto_sem_quadro(el) or eh_funcao_sem_carga_eletrica(el.get("funcao", ""))
+
+
+def normalizar_pontos_eletricos_seguro(
+    dados: dict,
+    cfg_global: dict,
+    mel_mod,
+    cele_mod=None,
+) -> None:
+    """
+    Executa a normalização padrão da NBR 5410 preservando:
+      1) Pontos passivos / telecom / passagem (`Rede`, `Telefone`, `Antena TV`,
+         `Caixa de Passagem`, `Caixa Cega`, `Dados + Interfone`, `Rede + Antena TV`):
+         sempre sem carga (0 W), sem tensão (0 V), e com `Sem ligação com Quadro de Luz`
+         por padrão (respeitando se o usuário optar por vincular a algum quadro manualmente);
+      2) Qualquer caixa explicitamente marcada como `Sem ligação com Quadro de Luz`:
+         sem circuito, 0 W e sem tensão (0 V);
+      3) Tensão 110 V em pontos energizados quando escolhida manualmente.
+    """
+    snap = {}
+    for el in dados.get("eletrica", []):
+        eid = el.get("id")
+        snap[eid] = {
+            "sem_quadro_explicit": el.get("sem_quadro_luz", None),
+            "quadro_id": str(el.get("quadro_id") or ""),
+            "circuito": str(el.get("circuito") or ""),
+            "tensao_v": int(el.get("tensao_v") or 0),
+            "potencia_w": el.get("potencia_w", None),
+            "equipamento": str(el.get("equipamento") or ""),
+        }
+
+    if mel_mod is not None and hasattr(mel_mod, "normalizar_pontos_eletricos_projeto"):
+        mel_mod.normalizar_pontos_eletricos_projeto(dados, cfg_global)
+
+    for el in dados.get("eletrica", []):
+        eid = el.get("id")
+        st_ant = snap.get(eid, {})
+        func_passiva = eh_funcao_sem_carga_eletrica(el.get("funcao", ""))
+        qid_ant_u = st_ant.get("quadro_id", "").strip().upper()
+        era_sem_q = (
+            st_ant.get("sem_quadro_explicit") is True
+            or qid_ant_u.startswith("SEM LIG")
+            or qid_ant_u.startswith("SEM QUADRO")
+            or qid_ant_u in ("SEM_QUADRO", "NENHUM", "—")
+        )
+
+        if func_passiva:
+            # Sempre sem carga elétrica (W) e sem tensão (V)
+            el["potencia_w"] = 0.0
+            el["tensao_v"] = 0
+            el["qtd_tomadas_20a"] = 0
+            el["qtd_tomadas_220v"] = 0
+            el["equipamento"] = EQUIP_SEM_CARGA
+            if st_ant.get("sem_quadro_explicit") is False and not era_sem_q and qid_ant_u:
+                el["sem_quadro_luz"] = False
+                el["quadro_id"] = st_ant["quadro_id"]
+                el["circuito"] = st_ant["circuito"]
+            else:
+                el["sem_quadro_luz"] = True
+                el["quadro_id"] = QUADRO_SEM_LIGACAO
+                el["circuito"] = ""
+        elif era_sem_q:
+            el["sem_quadro_luz"] = True
+            el["quadro_id"] = QUADRO_SEM_LIGACAO
+            el["circuito"] = ""
+            el["equipamento"] = EQUIP_SEM_CARGA
+            el["potencia_w"] = 0.0
+            el["tensao_v"] = 0
+            el["qtd_tomadas_20a"] = 0
+            el["qtd_tomadas_220v"] = 0
+        else:
+            el["sem_quadro_luz"] = False
+            if st_ant.get("tensao_v") == 110:
+                el["tensao_v"] = 110
+
+
+def filtrar_dados_eletricos_com_quadro(dados: dict) -> dict:
+    """
+    Retorna cópia rasa de `dados` contendo em `eletrica` APENAS os pontos energizados
+    ligados a um Quadro de Luz — impedindo que caixas de Rede, Telefone, Antena TV,
+    Passagem ou Sem Quadro gerem circuitos fictícios ou eletrodutos elétricos no 3D.
+    """
+    if not isinstance(dados, dict):
+        return dados
+    ele_filtrada = [el for el in dados.get("eletrica", []) if not eh_ponto_sem_carga(el)]
+    return {**dados, "eletrica": ele_filtrada}
