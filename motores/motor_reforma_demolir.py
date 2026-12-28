@@ -1,23 +1,47 @@
 """
 Motor de Reforma — Planta de Demolir (Amarelo), Construir (Vermelho) e Manter (Cinza):
-- Compara geometricamente um DXF de Levantamento Existente contra as paredes do Projeto Proposto;
-- Suporta classificação manual de paredes quando o usuário trabalha a partir de um único DXF;
-- Calcula extensão linear, área de alvenaria, volume de entulho empolado (+35%), número de caçambas
-  e estimativa de blocos/tijolos para a alvenaria nova;
-- Exporta Planta de Demolir / Construir em DXF com layers e cores ABNT (Amarelo tracejado = Demolir,
-  Vermelho = Construir, Cinza = Manter).
+- Comparação geométrica colinear por ângulo entre Levantamento Existente × Projeto Proposto,
+  eliminando lacunas ("espaços vazios") em encontros em T, cantos e pilares mantidos;
+- Comparação completa de Esquadrias (Portas e Janelas) a Manter, Demolir e Construir, com
+  representação técnica (folha + arco de giro / correr / janela 3 linhas) no Plotly e no DXF;
+- Cálculo de extensão linear, área de alvenaria, entulho empolado (+35%), caçambas (4 m³)
+  e estimativa de blocos cerâmicos.
 """
 
 import io
 import math
+import os
+import tempfile
 import plotly.graph_objects as go
-from shapely.geometry import LineString
-from shapely.ops import unary_union
 
 
-def _extrair_linhas_segs_dxf(dxf_bytes: bytes, layers_alvo: list[str], escala: float = 1.0) -> list[dict]:
+def _extrair_linhas_segs_dxf(dxf_bytes: bytes, layers_alvo: list[str], escala: float = 1.0, mdxf_mod=None) -> list[dict]:
+    """Extrai segmentos de paredes (inclusive dentro de blocos INSERT) das layers selecionadas."""
+    if mdxf_mod is not None and hasattr(mdxf_mod, "_ler_doc_dxf") and hasattr(mdxf_mod, "extrair_segmentos_entidade_dxf"):
+        try:
+            doc = mdxf_mod._ler_doc_dxf(dxf_bytes)
+            msp = doc.modelspace()
+            por_layer = mdxf_mod._indexar_entidades_msp_por_layer(msp)
+            segs_raw = []
+            for la in (layers_alvo or []):
+                for ent in por_layer.get(la, ()):
+                    for p1, p2 in mdxf_mod.extrair_segmentos_entidade_dxf(ent, escala=escala, modo="parede"):
+                        if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) >= 0.04:
+                            segs_raw.append((p1, p2))
+            vistos = set()
+            out = []
+            for p1, p2 in segs_raw:
+                a = (round(p1[0], 3), round(p1[1], 3))
+                b = (round(p2[0], 3), round(p2[1], 3))
+                ch = (a, b) if a <= b else (b, a)
+                if ch not in vistos:
+                    vistos.add(ch)
+                    out.append({"x1": round(float(p1[0]), 4), "y1": round(float(p1[1]), 4), "x2": round(float(p2[0]), 4), "y2": round(float(p2[1]), 4)})
+            return out
+        except Exception:
+            pass
+
     import ezdxf
-    import tempfile, os
     segs = []
     set_ly = {str(x).strip().upper() for x in (layers_alvo or [])}
     with tempfile.NamedTemporaryFile(suffix=".dxf", delete=False) as tf:
@@ -52,59 +76,281 @@ def _extrair_linhas_segs_dxf(dxf_bytes: bytes, layers_alvo: list[str], escala: f
     return segs
 
 
-def _extrair_linhas_sh(geom) -> list[tuple[float, float, float, float]]:
+def extrair_levantamento_existente_dxf(
+    dxf_bytes: bytes,
+    layers_paredes: list[str],
+    layers_portas: list[str] | None = None,
+    layers_janelas: list[str] | None = None,
+    escala: float = 1.0,
+    exigir_vao_aberto_janelas: bool = True,
+    mdxf_mod=None,
+) -> dict:
+    """
+    Extrai paredes E esquadrias (portas e janelas) do DXF de levantamento existente
+    reutilizando o extrator vetorial/blocos/arcos do motor_dxf.
+    """
+    lp = list(layers_paredes or [])
+    lpo = list(layers_portas or [])
+    lja = list(layers_janelas or [])
+
+    if mdxf_mod is not None and hasattr(mdxf_mod, "_ler_doc_dxf") and hasattr(mdxf_mod, "_extrair_esquadrias_separadas"):
+        try:
+            doc = mdxf_mod._ler_doc_dxf(dxf_bytes)
+            msp = doc.modelspace()
+            por_layer = mdxf_mod._indexar_entidades_msp_por_layer(msp)
+
+            paredes_segs = []
+            for la in lp:
+                for ent in por_layer.get(la, ()):
+                    for p1, p2 in mdxf_mod.extrair_segmentos_entidade_dxf(ent, escala=escala, modo="parede"):
+                        if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) >= 0.04:
+                            paredes_segs.append((p1, p2))
+
+            vistos = set()
+            paredes_limpas = []
+            for p1, p2 in paredes_segs:
+                a = (round(p1[0], 3), round(p1[1], 3))
+                b = (round(p2[0], 3), round(p2[1], 3))
+                ch = (a, b) if a <= b else (b, a)
+                if ch not in vistos:
+                    vistos.add(ch)
+                    paredes_limpas.append((p1, p2))
+
+            esqs = []
+            if lpo or lja:
+                indice_p = mdxf_mod._IndiceEspacialSegs(paredes_limpas, passo=1.0) if hasattr(mdxf_mod, "_IndiceEspacialSegs") else None
+                esqs = mdxf_mod._extrair_esquadrias_separadas(
+                    msp,
+                    layers_portas=lpo,
+                    layers_janelas=lja,
+                    paredes_segs=paredes_limpas,
+                    escala=escala,
+                    exigir_vao_aberto_janelas=exigir_vao_aberto_janelas,
+                    por_layer=por_layer,
+                    indice_paredes=indice_p,
+                )
+
+            paredes_out = [
+                {"x1": round(float(p1[0]), 4), "y1": round(float(p1[1]), 4), "x2": round(float(p2[0]), 4), "y2": round(float(p2[1]), 4)}
+                for p1, p2 in paredes_limpas
+            ]
+            return {"paredes": paredes_out, "esquadrias": esqs}
+        except Exception:
+            pass
+
+    return {
+        "paredes": _extrair_linhas_segs_dxf(dxf_bytes, lp, escala=escala, mdxf_mod=mdxf_mod),
+        "esquadrias": [],
+    }
+
+
+# ==============================================================================
+# COMPARAÇÃO COLINEAR DE PAREDES (ZERO GAPS EM ENCONTROS EM T E PILARES!)
+# ==============================================================================
+
+def _preparar_segs_colinear(paredes: list[dict]) -> list[tuple]:
+    """Pré-calcula `(x1, y1, x2, y2, L, ux, uy, nx, ny, minx, miny, maxx, maxy)` para cada face."""
     out = []
-    if geom is None or geom.is_empty:
-        return out
-    if geom.geom_type == "LineString":
-        c = list(geom.coords)
-        if len(c) >= 2 and geom.length >= 0.08:
-            for k in range(len(c) - 1):
-                if math.hypot(c[k + 1][0] - c[k][0], c[k + 1][1] - c[k][1]) >= 0.06:
-                    out.append((c[k][0], c[k][1], c[k + 1][0], c[k + 1][1]))
-    elif geom.geom_type in ("MultiLineString", "GeometryCollection"):
-        for g in geom.geoms:
-            out.extend(_extrair_linhas_sh(g))
+    for w in (paredes or []):
+        x1, y1 = float(w["x1"]), float(w["y1"])
+        x2, y2 = float(w["x2"]), float(w["y2"])
+        dx, dy = x2 - x1, y2 - y1
+        L = math.hypot(dx, dy)
+        if L < 0.04:
+            continue
+        ux, uy = dx / L, dy / L
+        nx, ny = -uy, ux
+        out.append((x1, y1, x2, y2, L, ux, uy, nx, ny, min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2)))
     return out
+
+
+def _particionar_segmento_colinear(
+    seg_a: tuple,
+    alvo_segs: list[tuple],
+    tol_lat: float,
+    cos_ang_min: float = 0.94,
+) -> tuple[list[tuple[float, float, float, float]], list[tuple[float, float, float, float]]]:
+    """
+    Divide `seg_a` em `(trechos_coincidentes, trechos_diferentes)` comparando SOMENTE
+    contra segmentos aproximadamente paralelos (`|u_a · u_b| >= cos(20°)`), sem arredondar
+    as extremidades — preservando encontros exatos em T, cantos e faces de pilares!
+    """
+    x1, y1, x2, y2, L, ux, uy, nx, ny, aminx, aminy, amaxx, amaxy = seg_a
+    pad_bb = tol_lat + 0.04
+    matched_intervals: list[tuple[float, float]] = []
+
+    for b in alvo_segs:
+        bx1, by1, bx2, by2, Lb, bux, buy, _, _, bminx, bminy, bmaxx, bmaxy = b
+        # 1. Rejeição rápida por bounding box
+        if bmaxx < aminx - pad_bb or bminx > amaxx + pad_bb or bmaxy < aminy - pad_bb or bminy > amaxy + pad_bb:
+            continue
+        # 2. Somente segmentos paralelos (perpendiculares NUNCA consomem a ponta da parede!)
+        if abs(ux * bux + uy * buy) < cos_ang_min:
+            continue
+
+        # 3. Projeção longitudinal (s) e distância lateral (d) dos dois extremos de B sobre A
+        s1 = (bx1 - x1) * ux + (by1 - y1) * uy
+        d1 = (bx1 - x1) * nx + (by1 - y1) * ny
+        s2 = (bx2 - x1) * ux + (by2 - y1) * uy
+        d2 = (bx2 - x1) * nx + (by2 - y1) * ny
+
+        if s1 <= s2:
+            sa, da, sb, db = s1, d1, s2, d2
+        else:
+            sa, da, sb, db = s2, d2, s1, d1
+
+        ov0 = max(0.0, sa)
+        ov1 = min(L, sb)
+        if ov1 - ov0 <= 0.025:
+            continue
+
+        # Avalia distância lateral no ponto médio do trecho efetivamente sobreposto
+        s_mid = 0.5 * (ov0 + ov1)
+        frac = max(0.0, min(1.0, (s_mid - sa) / max(1e-9, sb - sa)))
+        d_mid = da + frac * (db - da)
+        if abs(d_mid) <= tol_lat:
+            matched_intervals.append((ov0, ov1))
+
+    if not matched_intervals:
+        return [], [(x1, y1, x2, y2)]
+
+    # Une intervalos coincidentes (absorvendo micro-frestas <= 3 cm entre dois trechos coincidentes)
+    matched_intervals.sort(key=lambda iv: iv[0])
+    merged: list[list[float]] = [[matched_intervals[0][0], matched_intervals[0][1]]]
+    for a0, a1 in matched_intervals[1:]:
+        if a0 <= merged[-1][1] + 0.03:
+            if a1 > merged[-1][1]:
+                merged[-1][1] = a1
+        else:
+            merged.append([a0, a1])
+
+    # Absorve micro-pontas residuais <= 2,5 cm nas extremidades de A para evitar artefatos numéricos
+    if merged[0][0] <= 0.025:
+        merged[0][0] = 0.0
+    if L - merged[-1][1] <= 0.025:
+        merged[-1][1] = L
+
+    def _emit_iv(t0: float, t1: float):
+        return (x1 + t0 * ux, y1 + t0 * uy, x1 + t1 * ux, y1 + t1 * uy)
+
+    segs_match = [_emit_iv(t0, t1) for t0, t1 in merged if (t1 - t0) >= 0.04]
+    segs_diff = []
+    cur = 0.0
+    for t0, t1 in merged:
+        if t0 - cur >= 0.04:
+            segs_diff.append(_emit_iv(cur, t0))
+        cur = max(cur, t1)
+    if L - cur >= 0.04:
+        segs_diff.append(_emit_iv(cur, L))
+
+    return segs_match, segs_diff
+
+
+# ==============================================================================
+# COMPARAÇÃO DE ESQUADRIAS (PORTAS & JANELAS: MANTER / DEMOLIR / CONSTRUIR)
+# ==============================================================================
+
+def _normalizar_esq_ref(e: dict, idx: int, origem: str) -> dict | None:
+    p1 = e.get("p1_vao")
+    p2 = e.get("p2_vao")
+    if not p1 or not p2:
+        return None
+    x1, y1 = float(p1[0]), float(p1[1])
+    x2, y2 = float(p2[0]), float(p2[1])
+    L = math.hypot(x2 - x1, y2 - y1)
+    if L < 0.20:
+        return None
+    tipo = "Porta" if str(e.get("tipo", "")).strip().lower().startswith("p") else "Janela"
+    return {
+        "id": str(e.get("id") or (f"{'P' if tipo == 'Porta' else 'J'}{idx:02d}")),
+        "tipo": tipo,
+        "p1": (x1, y1),
+        "p2": (x2, y2),
+        "cx": 0.5 * (x1 + x2),
+        "cy": 0.5 * (y1 + y2),
+        "largura": round(float(e.get("largura", L) or L), 2),
+        "altura": round(float(e.get("altura", 2.10 if tipo == "Porta" else 1.20) or (2.10 if tipo == "Porta" else 1.20)), 2),
+        "espessura": max(0.10, min(0.35, float(e.get("espessura", 0.15) or 0.15))),
+        "tipologia": str(e.get("tipologia") or ""),
+        "ambiente": str(e.get("ambiente") or ""),
+        "ux": (x2 - x1) / L,
+        "uy": (y2 - y1) / L,
+        "origem": origem,
+    }
+
+
+def comparar_esquadrias_reforma(
+    esqs_existentes: list[dict],
+    esqs_propostas: list[dict],
+    tolerancia_m: float = 0.08,
+) -> dict:
+    ex_n = [x for i, e in enumerate(esqs_existentes or [], 1) if (x := _normalizar_esq_ref(e, i, "ex")) is not None]
+    pr_n = [x for i, e in enumerate(esqs_propostas or [], 1) if e.get("ativa", True) and (x := _normalizar_esq_ref(e, i, "pr")) is not None]
+
+    tol_pos = max(0.28, float(tolerancia_m) * 2.5)
+    usados_pr: set[int] = set()
+    manter, demolir, construir = [], [], []
+
+    for e in ex_n:
+        melhor_j = None
+        melhor_d = 1e9
+        for j, p in enumerate(pr_n):
+            if j in usados_pr or p["tipo"] != e["tipo"]:
+                continue
+            d_c = math.hypot(e["cx"] - p["cx"], e["cy"] - p["cy"])
+            if d_c > tol_pos:
+                continue
+            if abs(e["largura"] - p["largura"]) > 0.22:
+                continue
+            if abs(e["ux"] * p["ux"] + e["uy"] * p["uy"]) < 0.85:
+                continue
+            if d_c < melhor_d:
+                melhor_d = d_c
+                melhor_j = j
+        if melhor_j is not None:
+            usados_pr.add(melhor_j)
+            manter.append(pr_n[melhor_j])
+        else:
+            demolir.append(e)
+
+    for j, p in enumerate(pr_n):
+        if j not in usados_pr:
+            construir.append(p)
+
+    return {"manter": manter, "demolir": demolir, "construir": construir}
 
 
 def comparar_paredes_reforma(
     paredes_existentes: list[dict],
     paredes_propostas: list[dict],
-    tolerancia_m: float = 0.14,
+    tolerancia_m: float = 0.08,
     altura_parede_m: float = 2.80,
     espessura_m: float = 0.15,
+    esquadrias_existentes: list[dict] | None = None,
+    esquadrias_propostas: list[dict] | None = None,
 ) -> dict:
     """
-    Classifica cada trecho de parede em:
-      - MANTER: trechos coincidentes dentro de `tolerancia_m`
-      - DEMOLIR: trechos do existente que não aparecem no proposto
-      - CONSTRUIR: trechos do proposto que não existiam no levantamento
-    Obs.: como plantas DXF têm duas faces por parede, divide a extensão de faces por 2 para obter metros lineares de parede!
+    Classifica paredes (sem criar lacunas em encontros T/pilares) e esquadrias em:
+      - MANTER (Cinza)
+      - DEMOLIR (Amarelo Tracejado)
+      - CONSTRUIR (Vermelho)
     """
-    ls_ex = [LineString([(w["x1"], w["y1"]), (w["x2"], w["y2"])]) for w in (paredes_existentes or []) if math.hypot(w["x2"] - w["x1"], w["y2"] - w["y1"]) >= 0.08]
-    ls_pr = [LineString([(w["x1"], w["y1"]), (w["x2"], w["y2"])]) for w in (paredes_propostas or []) if math.hypot(w["x2"] - w["x1"], w["y2"] - w["y1"]) >= 0.08]
-
-    buf_pr = unary_union([l.buffer(tolerancia_m) for l in ls_pr]) if ls_pr else None
-    buf_ex = unary_union([l.buffer(tolerancia_m) for l in ls_ex]) if ls_ex else None
+    segs_ex_p = _preparar_segs_colinear(paredes_existentes)
+    segs_pr_p = _preparar_segs_colinear(paredes_propostas)
+    tol_lat = max(0.02, min(0.35, float(tolerancia_m)))
 
     segs_manter, segs_demolir, segs_construir = [], [], []
 
-    for l in ls_ex:
-        if buf_pr is None:
-            segs_demolir.extend(_extrair_linhas_sh(l))
-        else:
-            segs_manter.extend(_extrair_linhas_sh(l.intersection(buf_pr)))
-            segs_demolir.extend(_extrair_linhas_sh(l.difference(buf_pr)))
+    for sa in segs_ex_p:
+        m_s, d_s = _particionar_segmento_colinear(sa, segs_pr_p, tol_lat=tol_lat)
+        segs_manter.extend(m_s)
+        segs_demolir.extend(d_s)
 
-    for l in ls_pr:
-        if buf_ex is None:
-            segs_construir.extend(_extrair_linhas_sh(l))
-        else:
-            segs_construir.extend(_extrair_linhas_sh(l.difference(buf_ex)))
+    for sb in segs_pr_p:
+        _, c_s = _particionar_segmento_colinear(sb, segs_ex_p, tol_lat=tol_lat)
+        segs_construir.extend(c_s)
 
     def _comp_eixo(segs):
-        # 2 faces paralelas no DXF = 1 parede -> divide por 2.0
         return 0.5 * sum(math.hypot(x2 - x1, y2 - y1) for x1, y1, x2, y2 in segs)
 
     m_manter = _comp_eixo(segs_manter)
@@ -116,14 +362,40 @@ def comparar_paredes_reforma(
     area_man = m_manter * altura_parede_m
 
     vol_entulho_solido = area_dem * espessura_m
-    vol_entulho_empolado = vol_entulho_solido * 1.35  # Empolamento alvenaria + reboco
+    vol_entulho_empolado = vol_entulho_solido * 1.35
     cacambas_4m3 = int(math.ceil(vol_entulho_empolado / 4.0)) if vol_entulho_empolado > 0.1 else 0
-    blocos_novos = int(math.ceil(area_con * 13.5 * 1.08))  # 13,5 blocos/m² + 8% perda
+    blocos_novos = int(math.ceil(area_con * 13.5 * 1.08))
+
+    res_esqs = comparar_esquadrias_reforma(
+        esquadrias_existentes or [],
+        esquadrias_propostas or [],
+        tolerancia_m=tol_lat,
+    )
+
+    tabela_esqs = []
+    for acao_lbl, lst_e in (
+        ("🟨 Demolir / Retirar", res_esqs["demolir"]),
+        ("🟥 Construir / Instalar", res_esqs["construir"]),
+        ("⬜ Manter", res_esqs["manter"]),
+    ):
+        for eq in lst_e:
+            tabela_esqs.append({
+                "Ação": acao_lbl,
+                "Código": eq["id"],
+                "Tipo": eq["tipo"],
+                "Largura (m)": eq["largura"],
+                "Altura (m)": eq["altura"],
+                "Ambiente": eq["ambiente"] or "-",
+            })
 
     return {
         "segs_manter": segs_manter,
         "segs_demolir": segs_demolir,
         "segs_construir": segs_construir,
+        "esqs_manter": res_esqs["manter"],
+        "esqs_demolir": res_esqs["demolir"],
+        "esqs_construir": res_esqs["construir"],
+        "tabela_esquadrias": tabela_esqs,
         "comp_manter_m": round(m_manter, 2),
         "comp_demolir_m": round(m_demolir, 2),
         "comp_construir_m": round(m_construir, 2),
@@ -136,10 +408,55 @@ def comparar_paredes_reforma(
     }
 
 
+# ==============================================================================
+# DESENHO ARQUITETÔNICO DE ESQUADRIAS EM PLANTA (PLOTLY & DXF)
+# ==============================================================================
+
+def _geometria_planta_esquadria(eq: dict) -> list[list[tuple[float, float]]]:
+    """Gera polilinhas técnicas 2D da porta (batentes + folha + arco 90° / correr) ou janela (3 linhas + batentes)."""
+    (x1, y1), (x2, y2) = eq["p1"], eq["p2"]
+    ux, uy = eq["ux"], eq["uy"]
+    nx, ny = -uy, ux
+    L = math.hypot(x2 - x1, y2 - y1)
+    hw = eq["espessura"] * 0.5
+    linhas = []
+
+    # Batentes laterais nas duas extremidades do vão
+    linhas.append([(x1 - nx * hw, y1 - ny * hw), (x1 + nx * hw, y1 + ny * hw)])
+    linhas.append([(x2 - nx * hw, y2 - ny * hw), (x2 + nx * hw, y2 + ny * hw)])
+
+    if eq["tipo"] == "Janela":
+        # Peitoril externo + vidro central + peitoril interno
+        linhas.append([(x1 - nx * hw, y1 - ny * hw), (x2 - nx * hw, y2 - ny * hw)])
+        linhas.append([(x1, y1), (x2, y2)])
+        linhas.append([(x1 + nx * hw, y1 + ny * hw), (x2 + nx * hw, y2 + ny * hw)])
+    else:
+        tip_u = eq.get("tipologia", "").upper()
+        if "CORRER" in tip_u:
+            # 2 folhas de correr desencontradas
+            xm, ym = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+            off = hw * 0.35
+            linhas.append([(x1 + nx * off, y1 + ny * off), (xm + ux * 0.04 + nx * off, ym + uy * 0.04 + ny * off)])
+            linhas.append([(xm - ux * 0.04 - nx * off, ym - uy * 0.04 - ny * off), (x2 - nx * off, y2 - ny * off)])
+        else:
+            # Folha aberta a 90° a partir de p1 + arco de giro suave
+            folha_tip = (x1 + nx * L, y1 + ny * L)
+            linhas.append([(x1, y1), folha_tip])
+            ang0 = math.atan2(y2 - y1, x2 - x1)
+            ang1 = math.atan2(folha_tip[1] - y1, folha_tip[0] - x1)
+            da = (ang1 - ang0 + math.pi) % (2 * math.pi) - math.pi
+            arco = []
+            for k in range(11):
+                a = ang0 + da * (k / 10.0)
+                arco.append((x1 + L * math.cos(a), y1 + L * math.sin(a)))
+            linhas.append(arco)
+    return linhas
+
+
 def criar_figura_reforma_plotly(res_ref: dict, dados: dict) -> go.Figure:
     fig = go.Figure()
 
-    def _add_grupo(segs, cor, nome, dash="solid", width=2.4):
+    def _add_grupo_segs(segs, cor, nome, dash="solid", width=2.4):
         if not segs:
             return
         xs, ys = [], []
@@ -148,23 +465,41 @@ def criar_figura_reforma_plotly(res_ref: dict, dados: dict) -> go.Figure:
             ys.extend([y1, y2, None])
         fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", line=dict(color=cor, width=width, dash=dash), name=nome))
 
-    _add_grupo(res_ref["segs_manter"], "#94a3b8", f"⬜ Manter ({res_ref['comp_manter_m']:.1f} m)", "solid", 2.0)
-    _add_grupo(res_ref["segs_demolir"], "#facc15", f"🟨 Demolir ({res_ref['comp_demolir_m']:.1f} m)", "dash", 3.2)
-    _add_grupo(res_ref["segs_construir"], "#ef4444", f"🟥 Construir ({res_ref['comp_construir_m']:.1f} m)", "solid", 3.4)
+    def _add_grupo_esqs(esqs, cor, nome, dash="solid", width=2.2, prefixo_lbl=""):
+        if not esqs:
+            return
+        xs, ys, lx, ly, ltxt = [], [], [], [], []
+        for eq in esqs:
+            for poly in _geometria_planta_esquadria(eq):
+                for px, py in poly:
+                    xs.append(px); ys.append(py)
+                xs.append(None); ys.append(None)
+            lx.append(eq["cx"]); ly.append(eq["cy"])
+            ltxt.append(f"{prefixo_lbl}{eq['id']}")
+        fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", line=dict(color=cor, width=width, dash=dash), name=nome))
+        fig.add_trace(go.Scatter(x=lx, y=ly, mode="text", text=ltxt, textfont=dict(color=cor, size=8.5), showlegend=False, hoverinfo="skip"))
+
+    _add_grupo_segs(res_ref["segs_manter"], "#94a3b8", f"⬜ Paredes Manter ({res_ref['comp_manter_m']:.1f} m)", "solid", 2.0)
+    _add_grupo_segs(res_ref["segs_demolir"], "#facc15", f"🟨 Paredes Demolir ({res_ref['comp_demolir_m']:.1f} m)", "dash", 3.2)
+    _add_grupo_segs(res_ref["segs_construir"], "#ef4444", f"🟥 Paredes Construir ({res_ref['comp_construir_m']:.1f} m)", "solid", 3.4)
+
+    _add_grupo_esqs(res_ref.get("esqs_manter", []), "#64748b", f"🚪 Esquadrias Manter ({len(res_ref.get('esqs_manter', []))})", "solid", 1.7)
+    _add_grupo_esqs(res_ref.get("esqs_demolir", []), "#fde047", f"🟨 Esquadrias Demolir ({len(res_ref.get('esqs_demolir', []))})", "dot", 2.4, prefixo_lbl="×")
+    _add_grupo_esqs(res_ref.get("esqs_construir", []), "#fb7185", f"🟥 Esquadrias Construir ({len(res_ref.get('esqs_construir', []))})", "solid", 2.6, prefixo_lbl="+")
 
     ambs = dados.get("ambientes", [])
     if ambs:
         fig.add_trace(go.Scatter(
             x=[a["cx"] for a in ambs], y=[a["cy"] for a in ambs], mode="text",
-            text=[a["nome"] for a in ambs], textfont=dict(color="#cbd5e1", size=9.5), showlegend=False,
+            text=[a["nome"] for a in ambs], textfont=dict(color="#cbd5e1", size=9.5), showlegend=False, hoverinfo="skip",
         ))
 
     fig.update_layout(
-        title=dict(text="<b>🔨 Planta de Reforma — Demolir (Amarelo) × Construir (Vermelho) × Manter (Cinza)</b>", x=0.5, font=dict(color="#f8fafc")),
+        title=dict(text="<b>🔨 Planta de Reforma — Paredes & Esquadrias (Demolir × Construir × Manter)</b>", x=0.5, font=dict(color="#f8fafc")),
         plot_bgcolor="#0b1220", paper_bgcolor="#0f172a", font=dict(color="#f8fafc"),
         xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#1e293b", title="X (m)"),
         yaxis=dict(gridcolor="#1e293b", title="Y (m)"),
-        margin=dict(l=12, r=12, t=42, b=12), height=540,
+        margin=dict(l=12, r=12, t=48, b=12), height=580,
         legend=dict(orientation="h", yanchor="bottom", y=1.01, x=0),
     )
     return fig
@@ -179,20 +514,42 @@ def exportar_planta_reforma_dxf(res_ref: dict, dados: dict) -> bytes:
             doc.linetypes.add("DASHED", pattern=[0.20, 0.12, -0.08], description="Tracejado")
         except Exception:
             pass
-    doc.layers.add("ARQ_REF_MANTER", color=8)
-    doc.layers.add("ARQ_REF_DEMOLIR", color=2)
-    doc.layers.add("ARQ_REF_CONSTRUIR", color=1)
-    doc.layers.add("ARQ_REF_TEXTOS", color=7)
+    tem_dashed = "DASHED" in doc.linetypes
+
+    for ly, cor in (
+        ("ARQ_REF_MANTER", 8),
+        ("ARQ_REF_DEMOLIR", 2),
+        ("ARQ_REF_CONSTRUIR", 1),
+        ("ARQ_REF_ESQ_MANTER", 8),
+        ("ARQ_REF_ESQ_DEMOLIR", 2),
+        ("ARQ_REF_ESQ_CONSTRUIR", 1),
+        ("ARQ_REF_TEXTOS", 7),
+    ):
+        doc.layers.add(ly, color=cor)
 
     for x1, y1, x2, y2 in res_ref["segs_manter"]:
         msp.add_line((x1, y1), (x2, y2), dxfattribs={"layer": "ARQ_REF_MANTER"})
     for x1, y1, x2, y2 in res_ref["segs_demolir"]:
         att = {"layer": "ARQ_REF_DEMOLIR"}
-        if "DASHED" in doc.linetypes:
+        if tem_dashed:
             att["linetype"] = "DASHED"
         msp.add_line((x1, y1), (x2, y2), dxfattribs=att)
     for x1, y1, x2, y2 in res_ref["segs_construir"]:
         msp.add_line((x1, y1), (x2, y2), dxfattribs={"layer": "ARQ_REF_CONSTRUIR"})
+
+    for ch_e, ly_e, eh_dash, pref in (
+        ("esqs_manter", "ARQ_REF_ESQ_MANTER", False, ""),
+        ("esqs_demolir", "ARQ_REF_ESQ_DEMOLIR", True, "DEM "),
+        ("esqs_construir", "ARQ_REF_ESQ_CONSTRUIR", False, "NOV "),
+    ):
+        for eq in res_ref.get(ch_e, []):
+            att = {"layer": ly_e}
+            if eh_dash and tem_dashed:
+                att["linetype"] = "DASHED"
+            for poly in _geometria_planta_esquadria(eq):
+                if len(poly) >= 2:
+                    msp.add_lwpolyline(poly, dxfattribs=att)
+            msp.add_text(f"{pref}{eq['id']}", dxfattribs={"layer": ly_e, "height": 0.10, "insert": (eq["cx"], eq["cy"])})
 
     for a in dados.get("ambientes", []):
         msp.add_text(a["nome"], dxfattribs={"layer": "ARQ_REF_TEXTOS", "height": 0.13, "insert": (float(a["cx"]), float(a["cy"]))})
