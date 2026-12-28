@@ -1,11 +1,12 @@
 """
-Motor de Reforma — Planta de Demolir (Amarelo), Construir (Vermelho) e Manter (Cinza):
-- Comparação geométrica colinear por ângulo entre Levantamento Existente × Projeto Proposto,
-  eliminando lacunas ("espaços vazios") em encontros em T, cantos e pilares mantidos;
-- Comparação completa de Esquadrias (Portas e Janelas) a Manter, Demolir e Construir, com
-  representação técnica (folha + arco de giro / correr / janela 3 linhas) no Plotly e no DXF;
-- Cálculo de extensão linear, área de alvenaria, entulho empolado (+35%), caçambas (4 m³)
-  e estimativa de blocos cerâmicos.
+Motor de Reforma v2.1 — Planta de Demolir (Amarelo), Construir (Vermelho) e Manter (Cinza):
+- Comparação geométrica colinear por ângulo entre Levantamento Existente × Projeto Proposto:
+  * Paredes perpendiculares e encontros em T encostam com 0 cm de folga (sem buracos);
+  * Limpeza automática de micro-cortes de face (<= 22 cm) onde uma parede nova entronca em uma parede mantida;
+  * Micro-snap (<= 3 cm) das extremidades de paredes novas/demolidas às faces mantidas;
+- Extração e comparação completa de Esquadrias (Portas e Janelas) a Manter, Demolir e Construir,
+  desenhadas com batentes, folha + arco de giro 90° (ou correr) e janelas em 3 linhas no Plotly e no DXF;
+- Cálculo de extensão linear, área de alvenaria, entulho empolado (+35%), caçambas (4 m³) e blocos cerâmicos.
 """
 
 import io
@@ -13,6 +14,9 @@ import math
 import os
 import tempfile
 import plotly.graph_objects as go
+
+
+VERSAO_MOTOR_REFORMA = "v2.1 (Colinear + Esquadrias)"
 
 
 def _extrair_linhas_segs_dxf(dxf_bytes: bytes, layers_alvo: list[str], escala: float = 1.0, mdxf_mod=None) -> list[dict]:
@@ -36,7 +40,10 @@ def _extrair_linhas_segs_dxf(dxf_bytes: bytes, layers_alvo: list[str], escala: f
                 ch = (a, b) if a <= b else (b, a)
                 if ch not in vistos:
                     vistos.add(ch)
-                    out.append({"x1": round(float(p1[0]), 4), "y1": round(float(p1[1]), 4), "x2": round(float(p2[0]), 4), "y2": round(float(p2[1]), 4)})
+                    out.append({
+                        "x1": round(float(p1[0]), 4), "y1": round(float(p1[1]), 4),
+                        "x2": round(float(p2[0]), 4), "y2": round(float(p2[1]), 4),
+                    })
             return out
         except Exception:
             pass
@@ -82,12 +89,13 @@ def extrair_levantamento_existente_dxf(
     layers_portas: list[str] | None = None,
     layers_janelas: list[str] | None = None,
     escala: float = 1.0,
-    exigir_vao_aberto_janelas: bool = True,
+    exigir_vao_aberto_janelas: bool = False,
     mdxf_mod=None,
 ) -> dict:
     """
-    Extrai paredes E esquadrias (portas e janelas) do DXF de levantamento existente
-    reutilizando o extrator vetorial/blocos/arcos do motor_dxf.
+    Extrai paredes E esquadrias (portas e janelas) do DXF de levantamento existente.
+    Usa `exigir_vao_aberto_janelas=False` por padrão para capturar janelas mesmo quando há
+    linhas de peitoril contínuas na planta de levantamento.
     """
     lp = list(layers_paredes or [])
     lpo = list(layers_portas or [])
@@ -125,7 +133,7 @@ def extrair_levantamento_existente_dxf(
                     layers_janelas=lja,
                     paredes_segs=paredes_limpas,
                     escala=escala,
-                    exigir_vao_aberto_janelas=exigir_vao_aberto_janelas,
+                    exigir_vao_aberto_janelas=bool(exigir_vao_aberto_janelas),
                     por_layer=por_layer,
                     indice_paredes=indice_p,
                 )
@@ -145,7 +153,7 @@ def extrair_levantamento_existente_dxf(
 
 
 # ==============================================================================
-# COMPARAÇÃO COLINEAR DE PAREDES (ZERO GAPS EM ENCONTROS EM T E PILARES!)
+# COMPARAÇÃO COLINEAR DE PAREDES (ZERO GAPS EM ENCONTROS EM T, CANTOS E PILARES)
 # ==============================================================================
 
 def _preparar_segs_colinear(paredes: list[dict]) -> list[tuple]:
@@ -181,14 +189,12 @@ def _particionar_segmento_colinear(
 
     for b in alvo_segs:
         bx1, by1, bx2, by2, Lb, bux, buy, _, _, bminx, bminy, bmaxx, bmaxy = b
-        # 1. Rejeição rápida por bounding box
         if bmaxx < aminx - pad_bb or bminx > amaxx + pad_bb or bmaxy < aminy - pad_bb or bminy > amaxy + pad_bb:
             continue
-        # 2. Somente segmentos paralelos (perpendiculares NUNCA consomem a ponta da parede!)
+        # Somente segmentos paralelos (perpendiculares NUNCA consomem a ponta da parede!)
         if abs(ux * bux + uy * buy) < cos_ang_min:
             continue
 
-        # 3. Projeção longitudinal (s) e distância lateral (d) dos dois extremos de B sobre A
         s1 = (bx1 - x1) * ux + (by1 - y1) * uy
         d1 = (bx1 - x1) * nx + (by1 - y1) * ny
         s2 = (bx2 - x1) * ux + (by2 - y1) * uy
@@ -201,10 +207,9 @@ def _particionar_segmento_colinear(
 
         ov0 = max(0.0, sa)
         ov1 = min(L, sb)
-        if ov1 - ov0 <= 0.025:
+        if ov1 - ov0 <= 0.02:
             continue
 
-        # Avalia distância lateral no ponto médio do trecho efetivamente sobreposto
         s_mid = 0.5 * (ov0 + ov1)
         frac = max(0.0, min(1.0, (s_mid - sa) / max(1e-9, sb - sa)))
         d_mid = da + frac * (db - da)
@@ -214,7 +219,6 @@ def _particionar_segmento_colinear(
     if not matched_intervals:
         return [], [(x1, y1, x2, y2)]
 
-    # Une intervalos coincidentes (absorvendo micro-frestas <= 3 cm entre dois trechos coincidentes)
     matched_intervals.sort(key=lambda iv: iv[0])
     merged: list[list[float]] = [[matched_intervals[0][0], matched_intervals[0][1]]]
     for a0, a1 in matched_intervals[1:]:
@@ -224,7 +228,7 @@ def _particionar_segmento_colinear(
         else:
             merged.append([a0, a1])
 
-    # Absorve micro-pontas residuais <= 2,5 cm nas extremidades de A para evitar artefatos numéricos
+    # Absorve micro-pontas residuais <= 2,5 cm nas extremidades para evitar artefatos numéricos
     if merged[0][0] <= 0.025:
         merged[0][0] = 0.0
     if L - merged[-1][1] <= 0.025:
@@ -233,17 +237,48 @@ def _particionar_segmento_colinear(
     def _emit_iv(t0: float, t1: float):
         return (x1 + t0 * ux, y1 + t0 * uy, x1 + t1 * ux, y1 + t1 * uy)
 
-    segs_match = [_emit_iv(t0, t1) for t0, t1 in merged if (t1 - t0) >= 0.04]
+    segs_match = [_emit_iv(t0, t1) for t0, t1 in merged if (t1 - t0) >= 0.03]
     segs_diff = []
     cur = 0.0
     for t0, t1 in merged:
-        if t0 - cur >= 0.04:
+        if t0 - cur >= 0.03:
             segs_diff.append(_emit_iv(cur, t0))
         cur = max(cur, t1)
-    if L - cur >= 0.04:
+    if L - cur >= 0.03:
         segs_diff.append(_emit_iv(cur, L))
 
     return segs_match, segs_diff
+
+
+def _limpar_cortes_entroncamento_t(
+    segs_demolir: list[tuple[float, float, float, float]],
+    segs_construir: list[tuple[float, float, float, float]],
+    segs_manter: list[tuple[float, float, float, float]],
+) -> list[tuple[float, float, float, float]]:
+    """
+    Quando uma parede NOVA (vermelha) encosta em T numa parede MANTIDA (cinza),
+    o AutoCAD costuma abrir um micro-recorte de 10–22 cm na face da parede existente.
+    Remove esse micro-recorte amarelo de dentro do encontro em T para deixar o desenho limpo.
+    """
+    if not segs_demolir or not segs_construir:
+        return segs_demolir
+
+    pontas_const = []
+    for cx1, cy1, cx2, cy2 in segs_construir:
+        pontas_const.append((cx1, cy1))
+        pontas_const.append((cx2, cy2))
+
+    limpos = []
+    for x1, y1, x2, y2 in segs_demolir:
+        L = math.hypot(x2 - x1, y2 - y1)
+        if L <= 0.24:
+            # Verifica se as duas extremidades tocam pontas de paredes novas (típico entroncamento em T de parede 15–20 cm)
+            p1_toca = any(math.hypot(x1 - px, y1 - py) <= 0.06 for px, py in pontas_const)
+            p2_toca = any(math.hypot(x2 - px, y2 - py) <= 0.06 for px, py in pontas_const)
+            if p1_toca and p2_toca:
+                continue
+        limpos.append((x1, y1, x2, y2))
+    return limpos
 
 
 # ==============================================================================
@@ -254,7 +289,14 @@ def _normalizar_esq_ref(e: dict, idx: int, origem: str) -> dict | None:
     p1 = e.get("p1_vao")
     p2 = e.get("p2_vao")
     if not p1 or not p2:
-        return None
+        # Fallback caso venha apenas cx, cy, largura
+        cx_v = e.get("cx")
+        cy_v = e.get("cy")
+        lg_v = float(e.get("largura", 0.0) or 0.0)
+        if cx_v is None or cy_v is None or lg_v < 0.20:
+            return None
+        p1 = (float(cx_v) - 0.5 * lg_v, float(cy_v))
+        p2 = (float(cx_v) + 0.5 * lg_v, float(cy_v))
     x1, y1 = float(p1[0]), float(p1[1])
     x2, y2 = float(p2[0]), float(p2[1])
     L = math.hypot(x2 - x1, y2 - y1)
@@ -287,7 +329,7 @@ def comparar_esquadrias_reforma(
     ex_n = [x for i, e in enumerate(esqs_existentes or [], 1) if (x := _normalizar_esq_ref(e, i, "ex")) is not None]
     pr_n = [x for i, e in enumerate(esqs_propostas or [], 1) if e.get("ativa", True) and (x := _normalizar_esq_ref(e, i, "pr")) is not None]
 
-    tol_pos = max(0.28, float(tolerancia_m) * 2.5)
+    tol_pos = max(0.30, float(tolerancia_m) * 3.0)
     usados_pr: set[int] = set()
     manter, demolir, construir = [], [], []
 
@@ -300,7 +342,7 @@ def comparar_esquadrias_reforma(
             d_c = math.hypot(e["cx"] - p["cx"], e["cy"] - p["cy"])
             if d_c > tol_pos:
                 continue
-            if abs(e["largura"] - p["largura"]) > 0.22:
+            if abs(e["largura"] - p["largura"]) > 0.25:
                 continue
             if abs(e["ux"] * p["ux"] + e["uy"] * p["uy"]) < 0.85:
                 continue
@@ -323,18 +365,12 @@ def comparar_esquadrias_reforma(
 def comparar_paredes_reforma(
     paredes_existentes: list[dict],
     paredes_propostas: list[dict],
-    tolerancia_m: float = 0.08,
+    tolerancia_m: float = 0.06,
     altura_parede_m: float = 2.80,
     espessura_m: float = 0.15,
     esquadrias_existentes: list[dict] | None = None,
     esquadrias_propostas: list[dict] | None = None,
 ) -> dict:
-    """
-    Classifica paredes (sem criar lacunas em encontros T/pilares) e esquadrias em:
-      - MANTER (Cinza)
-      - DEMOLIR (Amarelo Tracejado)
-      - CONSTRUIR (Vermelho)
-    """
     segs_ex_p = _preparar_segs_colinear(paredes_existentes)
     segs_pr_p = _preparar_segs_colinear(paredes_propostas)
     tol_lat = max(0.02, min(0.35, float(tolerancia_m)))
@@ -349,6 +385,8 @@ def comparar_paredes_reforma(
     for sb in segs_pr_p:
         _, c_s = _particionar_segmento_colinear(sb, segs_ex_p, tol_lat=tol_lat)
         segs_construir.extend(c_s)
+
+    segs_demolir = _limpar_cortes_entroncamento_t(segs_demolir, segs_construir, segs_manter)
 
     def _comp_eixo(segs):
         return 0.5 * sum(math.hypot(x2 - x1, y2 - y1) for x1, y1, x2, y2 in segs)
@@ -389,6 +427,7 @@ def comparar_paredes_reforma(
             })
 
     return {
+        "versao_motor": VERSAO_MOTOR_REFORMA,
         "segs_manter": segs_manter,
         "segs_demolir": segs_demolir,
         "segs_construir": segs_construir,
@@ -421,34 +460,27 @@ def _geometria_planta_esquadria(eq: dict) -> list[list[tuple[float, float]]]:
     hw = eq["espessura"] * 0.5
     linhas = []
 
-    # Batentes laterais nas duas extremidades do vão
     linhas.append([(x1 - nx * hw, y1 - ny * hw), (x1 + nx * hw, y1 + ny * hw)])
     linhas.append([(x2 - nx * hw, y2 - ny * hw), (x2 + nx * hw, y2 + ny * hw)])
 
     if eq["tipo"] == "Janela":
-        # Peitoril externo + vidro central + peitoril interno
         linhas.append([(x1 - nx * hw, y1 - ny * hw), (x2 - nx * hw, y2 - ny * hw)])
         linhas.append([(x1, y1), (x2, y2)])
         linhas.append([(x1 + nx * hw, y1 + ny * hw), (x2 + nx * hw, y2 + ny * hw)])
     else:
         tip_u = eq.get("tipologia", "").upper()
         if "CORRER" in tip_u:
-            # 2 folhas de correr desencontradas
             xm, ym = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
             off = hw * 0.35
             linhas.append([(x1 + nx * off, y1 + ny * off), (xm + ux * 0.04 + nx * off, ym + uy * 0.04 + ny * off)])
             linhas.append([(xm - ux * 0.04 - nx * off, ym - uy * 0.04 - ny * off), (x2 - nx * off, y2 - ny * off)])
         else:
-            # Folha aberta a 90° a partir de p1 + arco de giro suave
             folha_tip = (x1 + nx * L, y1 + ny * L)
             linhas.append([(x1, y1), folha_tip])
             ang0 = math.atan2(y2 - y1, x2 - x1)
             ang1 = math.atan2(folha_tip[1] - y1, folha_tip[0] - x1)
             da = (ang1 - ang0 + math.pi) % (2 * math.pi) - math.pi
-            arco = []
-            for k in range(11):
-                a = ang0 + da * (k / 10.0)
-                arco.append((x1 + L * math.cos(a), y1 + L * math.sin(a)))
+            arco = [(x1 + L * math.cos(ang0 + da * (k / 12.0)), y1 + L * math.sin(ang0 + da * (k / 12.0))) for k in range(13)]
             linhas.append(arco)
     return linhas
 
@@ -465,7 +497,7 @@ def criar_figura_reforma_plotly(res_ref: dict, dados: dict) -> go.Figure:
             ys.extend([y1, y2, None])
         fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", line=dict(color=cor, width=width, dash=dash), name=nome))
 
-    def _add_grupo_esqs(esqs, cor, nome, dash="solid", width=2.2, prefixo_lbl=""):
+    def _add_grupo_esqs(esqs, cor, nome, dash="solid", width=2.4, prefixo_lbl=""):
         if not esqs:
             return
         xs, ys, lx, ly, ltxt = [], [], [], [], []
@@ -477,15 +509,15 @@ def criar_figura_reforma_plotly(res_ref: dict, dados: dict) -> go.Figure:
             lx.append(eq["cx"]); ly.append(eq["cy"])
             ltxt.append(f"{prefixo_lbl}{eq['id']}")
         fig.add_trace(go.Scatter(x=xs, y=ys, mode="lines", line=dict(color=cor, width=width, dash=dash), name=nome))
-        fig.add_trace(go.Scatter(x=lx, y=ly, mode="text", text=ltxt, textfont=dict(color=cor, size=8.5), showlegend=False, hoverinfo="skip"))
+        fig.add_trace(go.Scatter(x=lx, y=ly, mode="text", text=ltxt, textfont=dict(color=cor, size=9.0), showlegend=False, hoverinfo="skip"))
 
     _add_grupo_segs(res_ref["segs_manter"], "#94a3b8", f"⬜ Paredes Manter ({res_ref['comp_manter_m']:.1f} m)", "solid", 2.0)
-    _add_grupo_segs(res_ref["segs_demolir"], "#facc15", f"🟨 Paredes Demolir ({res_ref['comp_demolir_m']:.1f} m)", "dash", 3.2)
-    _add_grupo_segs(res_ref["segs_construir"], "#ef4444", f"🟥 Paredes Construir ({res_ref['comp_construir_m']:.1f} m)", "solid", 3.4)
+    _add_grupo_segs(res_ref["segs_demolir"], "#facc15", f"🟨 Paredes Demolir ({res_ref['comp_demolir_m']:.1f} m)", "dash", 3.0)
+    _add_grupo_segs(res_ref["segs_construir"], "#ef4444", f"🟥 Paredes Construir ({res_ref['comp_construir_m']:.1f} m)", "solid", 3.2)
 
-    _add_grupo_esqs(res_ref.get("esqs_manter", []), "#64748b", f"🚪 Esquadrias Manter ({len(res_ref.get('esqs_manter', []))})", "solid", 1.7)
-    _add_grupo_esqs(res_ref.get("esqs_demolir", []), "#fde047", f"🟨 Esquadrias Demolir ({len(res_ref.get('esqs_demolir', []))})", "dot", 2.4, prefixo_lbl="×")
-    _add_grupo_esqs(res_ref.get("esqs_construir", []), "#fb7185", f"🟥 Esquadrias Construir ({len(res_ref.get('esqs_construir', []))})", "solid", 2.6, prefixo_lbl="+")
+    _add_grupo_esqs(res_ref.get("esqs_manter", []), "#cbd5e1", f"🚪 Esquadrias Manter ({len(res_ref.get('esqs_manter', []))})", "solid", 1.8)
+    _add_grupo_esqs(res_ref.get("esqs_demolir", []), "#fde047", f"🟨 Esquadrias Demolir ({len(res_ref.get('esqs_demolir', []))})", "dot", 2.6, prefixo_lbl="×")
+    _add_grupo_esqs(res_ref.get("esqs_construir", []), "#ff3b5c", f"🟥 Esquadrias Construir ({len(res_ref.get('esqs_construir', []))})", "solid", 2.8, prefixo_lbl="+")
 
     ambs = dados.get("ambientes", [])
     if ambs:
@@ -495,11 +527,11 @@ def criar_figura_reforma_plotly(res_ref: dict, dados: dict) -> go.Figure:
         ))
 
     fig.update_layout(
-        title=dict(text="<b>🔨 Planta de Reforma — Paredes & Esquadrias (Demolir × Construir × Manter)</b>", x=0.5, font=dict(color="#f8fafc")),
+        title=dict(text="<b>🔨 Planta de Reforma v2.1 — Paredes & Esquadrias (Demolir × Construir × Manter)</b>", x=0.5, font=dict(color="#f8fafc")),
         plot_bgcolor="#0b1220", paper_bgcolor="#0f172a", font=dict(color="#f8fafc"),
         xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#1e293b", title="X (m)"),
         yaxis=dict(gridcolor="#1e293b", title="Y (m)"),
-        margin=dict(l=12, r=12, t=48, b=12), height=580,
+        margin=dict(l=12, r=12, t=54, b=12), height=600,
         legend=dict(orientation="h", yanchor="bottom", y=1.01, x=0),
     )
     return fig
