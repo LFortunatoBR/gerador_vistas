@@ -24,6 +24,7 @@ import motor_vistas_cortes as mvc
 
 from core import projeto_schema as pschema
 from core import escritorio_config as ecfg
+from core import persistencia_projeto as pproj
 try:
     from motores import motor_dxf_otimizador as mdxf_opt
 except Exception:
@@ -121,6 +122,12 @@ if "cfg_global" not in st.session_state:
     st.session_state.cfg_global = {}
 if "plano_ativo_corte" not in st.session_state:
     st.session_state.plano_ativo_corte = None
+if "nome_projeto_neon" not in st.session_state:
+    st.session_state.nome_projeto_neon = "Residencial_Executivo"
+if "autosave_neon_ativo" not in st.session_state:
+    st.session_state.autosave_neon_ativo = True
+if "_autosave_status" not in st.session_state:
+    st.session_state._autosave_status = ""
 
 
 OPCOES_TELHA = [
@@ -1272,89 +1279,81 @@ with st.sidebar:
     st.title("🏛️ Gerador BIM & Vistas")
     ecfg.renderizar_sidebar_white_label(st, st.session_state.cfg_global)
 
-    with st.expander("💾 Projeto (Neon DB / Arquivo Local)", expanded=False):
+    placeholder_autosave_st = None
+    placeholder_dl_json = None
+    with st.expander("💾 Projeto (Neon DB / Auto-Save / .bim.json)", expanded=False):
         if db.db_disponivel():
             st.success("Neon PostgreSQL conectado.")
-            nome_proj = st.text_input("Nome do Projeto no Neon", value="Residencial_Executivo")
+            st.session_state["nome_projeto_neon"] = st.text_input(
+                "Nome do Projeto no Neon",
+                value=str(st.session_state.get("nome_projeto_neon") or "Residencial_Executivo"),
+                key="txt_nome_proj_neon_sb",
+            )
+            st.session_state["autosave_neon_ativo"] = st.toggle(
+                "🔄 Auto-Save automático no Neon a cada ajuste",
+                value=bool(st.session_state.get("autosave_neon_ativo", True)),
+                key="tog_autosave_neon_sb",
+            )
+            placeholder_autosave_st = st.empty()
+            if st.session_state.get("_autosave_status"):
+                placeholder_autosave_st.caption(st.session_state["_autosave_status"])
+
             c_s1, c_s2 = st.columns(2)
-            if c_s1.button("Salvar no Neon", use_container_width=True, disabled=st.session_state.dados_planta is None):
-                pschema.sincronizar_pavimento_ativo(st.session_state.dados_planta, st.session_state.cfg_global)
-                payload = {
-                    "dados_planta": st.session_state.dados_planta,
-                    "cfg_global": st.session_state.cfg_global,
-                    "cortes_personalizados": st.session_state.cortes_personalizados,
-                    "operacoes_ambientes": st.session_state.operacoes_ambientes,
-                }
-                ok, msg = db.salvar_projeto_neon(nome_proj, payload)
+            if c_s1.button("💾 Salvar Agora", use_container_width=True, disabled=st.session_state.dados_planta is None):
+                payload = pproj.montar_payload_projeto_completo(st.session_state)
+                ok, msg = db.salvar_projeto_neon(st.session_state["nome_projeto_neon"], payload)
+                if ok:
+                    st.session_state["_autosave_hash_salvo"] = pproj.hash_payload_projeto(payload)
+                    st.session_state["_autosave_json_bytes"] = pproj.serializar_payload_json_bytes(payload)
                 st.toast(msg)
                 (st.success if ok else st.error)(msg)
 
             projs = db.listar_projetos_neon()
             if projs:
-                escolhido = st.selectbox("Projetos salvos", [p["nome"] for p in projs])
-                if c_s2.button("Carregar Neon", use_container_width=True):
+                nomes_p = [p["nome"] for p in projs]
+                idx_p = nomes_p.index(st.session_state["nome_projeto_neon"]) if st.session_state["nome_projeto_neon"] in nomes_p else 0
+                escolhido = st.selectbox("Projetos salvos", nomes_p, index=idx_p, key="sel_proj_neon_sb")
+                if c_s2.button("📂 Carregar Neon", use_container_width=True):
                     carregado = db.carregar_projeto_neon(escolhido)
                     if carregado:
-                        st.session_state.dados_planta = carregado.get("dados_planta")
-                        st.session_state.cfg_global = carregado.get("cfg_global", {})
-                        _garantir_estrutura_cfg()
-                        st.session_state.cortes_personalizados = carregado.get("cortes_personalizados", [])
-                        st.session_state.operacoes_ambientes = carregado.get("operacoes_ambientes", [])
-                        st.session_state.historico_ambientes = []
-                        st.session_state.resumo_sync_dxf = ""
-                        st.session_state.versao_editor_esq += 1
-                        st.session_state.versao_editor_amb += 1
-                        st.session_state.versao_editor_tel += 1
-                        st.session_state.versao_editor_ele += 1
-                        st.session_state.versao_editor_mov += 1
-                        st.session_state.versao_editor_gesso += 1
-                        st.session_state.versao_editor_ilum += 1
-                        st.session_state.versao_editor_hvac += 1
-                        st.session_state.versao_widgets_dxf += 1
-                        _limpar_cache_lotes()
+                        pproj.aplicar_payload_projeto_completo(
+                            st.session_state,
+                            carregado,
+                            _garantir_estrutura_cfg,
+                            _limpar_cache_lotes,
+                            nome_projeto_neon=escolhido,
+                        )
                         st.rerun()
         else:
             st.info("Configure `DATABASE_URL` nos Secrets para ativar o Neon PostgreSQL.")
+            placeholder_autosave_st = st.empty()
+            if st.session_state.get("_autosave_status"):
+                placeholder_autosave_st.caption(st.session_state["_autosave_status"])
 
-        if st.session_state.dados_planta:
-            pschema.sincronizar_pavimento_ativo(st.session_state.dados_planta, st.session_state.cfg_global)
-            json_bytes = json.dumps(
-                {
-                    "dados_planta": st.session_state.dados_planta,
-                    "cfg_global": st.session_state.cfg_global,
-                    "cortes_personalizados": st.session_state.cortes_personalizados,
-                    "operacoes_ambientes": st.session_state.operacoes_ambientes,
-                },
-                ensure_ascii=False,
-                indent=2,
-            ).encode("utf-8")
-            st.download_button(
-                "⬇️ Salvar Projeto (.bim.json)",
-                data=json_bytes,
-                file_name="projeto_vistas.bim.json",
+        placeholder_dl_json = st.empty()
+        if st.session_state.dados_planta is not None:
+            _bytes_dl_ini = st.session_state.get("_autosave_json_bytes") or pproj.serializar_payload_json_bytes(
+                pproj.montar_payload_projeto_completo(st.session_state)
+            )
+            _nome_dl_ini = _nome_seguro_arquivo(st.session_state.get("nome_projeto_neon") or "projeto_vistas")
+            placeholder_dl_json.download_button(
+                "⬇️ Baixar Backup Completo (.bim.json)",
+                data=_bytes_dl_ini,
+                file_name=f"{_nome_dl_ini}.bim.json",
                 mime="application/json",
                 use_container_width=True,
+                key="dl_bim_json_sb_ini",
             )
+
         up_json = st.file_uploader("Abrir Projeto (.bim.json)", type=["json"], key="up_json_proj")
-        if up_json and st.button("Carregar JSON", use_container_width=True):
+        if up_json and st.button("📂 Carregar JSON", use_container_width=True):
             pacote = json.loads(up_json.getvalue().decode("utf-8"))
-            st.session_state.dados_planta = pacote["dados_planta"]
-            st.session_state.cfg_global = pacote.get("cfg_global", {})
-            _garantir_estrutura_cfg()
-            st.session_state.cortes_personalizados = pacote.get("cortes_personalizados", [])
-            st.session_state.operacoes_ambientes = pacote.get("operacoes_ambientes", [])
-            st.session_state.historico_ambientes = []
-            st.session_state.resumo_sync_dxf = ""
-            st.session_state.versao_editor_esq += 1
-            st.session_state.versao_editor_amb += 1
-            st.session_state.versao_editor_tel += 1
-            st.session_state.versao_editor_ele += 1
-            st.session_state.versao_editor_mov += 1
-            st.session_state.versao_editor_gesso += 1
-            st.session_state.versao_editor_ilum += 1
-            st.session_state.versao_editor_hvac += 1
-            st.session_state.versao_widgets_dxf += 1
-            _limpar_cache_lotes()
+            pproj.aplicar_payload_projeto_completo(
+                st.session_state,
+                pacote,
+                _garantir_estrutura_cfg,
+                _limpar_cache_lotes,
+            )
             st.rerun()
 
     st.divider()
@@ -3195,3 +3194,20 @@ else:
         )
     with t_exp:
         _render_aba_export_inline()
+
+# ==============================================================================
+# AUTO-SAVE AUTOMÁTICO (SESSÃO + NEON DB + BACKUP .BIM.JSON SEMPRE ATUALIZADO)
+# ==============================================================================
+_res_as = pproj.executar_autosave_pos_edicao(st.session_state, db)
+if placeholder_autosave_st is not None and _res_as.get("status"):
+    placeholder_autosave_st.caption(_res_as["status"])
+if placeholder_dl_json is not None and _res_as.get("json_bytes"):
+    _nome_dl_fim = _nome_seguro_arquivo(st.session_state.get("nome_projeto_neon") or "projeto_vistas")
+    placeholder_dl_json.download_button(
+        "⬇️ Baixar Backup Completo (.bim.json)",
+        data=_res_as["json_bytes"],
+        file_name=f"{_nome_dl_fim}.bim.json",
+        mime="application/json",
+        use_container_width=True,
+        key="dl_bim_json_sb_live",
+    )
