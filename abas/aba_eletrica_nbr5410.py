@@ -24,11 +24,7 @@ def renderizar_aba_eletrica_nbr5410(
 ) -> None:
     """Aba completa de Circuitos, Dimensionamento Elétrico, Quadros de Luz e Checagem ABNT NBR 5410."""
     ce = mel._obter_cfg_eletrica(cfg)
-    _t110_ids = {el.get("id") for el in dados.get("eletrica", []) if int(el.get("tensao_v") or 0) == 110}
-    mel.normalizar_pontos_eletricos_projeto(dados, cfg)
-    for _el_t in dados.get("eletrica", []):
-        if _el_t.get("id") in _t110_ids:
-            _el_t["tensao_v"] = 110
+    mcirc.normalizar_pontos_eletricos_seguro(dados, cfg, mel, cele_mod=cele)
 
     st.subheader("⚡ Análise, Circuitos e Dimensionamento Elétrico (ABNT NBR 5410)")
     st.caption(
@@ -37,8 +33,9 @@ def renderizar_aba_eletrica_nbr5410(
         "visualize os **esquemas dos quadros (com DPS, IDR, Neutro/Terra separados e 25% de reserva)** e valide todas as normas."
     )
 
+    dados_ele_prev = mcirc.filtrar_dados_eletricos_com_quadro(dados)
     analise_prev = mcirc.enriquecer_analise_eletrica_circuitos(
-        dados, cfg, mel.analisar_sistema_eletrico_nbr5410(dados, cfg), cele_mod=cele
+        dados_ele_prev, cfg, mel.analisar_sistema_eletrico_nbr5410(dados_ele_prev, cfg), cele_mod=cele
     )
     chks = analise_prev["checagem_normas"]
     n_ok = sum(1 for c in chks if "APROVADO" in c["status"])
@@ -147,7 +144,14 @@ def renderizar_aba_eletrica_nbr5410(
             st.rerun()
 
         if ba2.button("⚡ Sugerir Circuitos Automaticamente (NBR 5410)", use_container_width=True, key="btn_auto_circ_nbr"):
+            _passivos_snap = {el["id"]: dict(el) for el in dados.get("eletrica", []) if mcirc.eh_ponto_sem_carga(el)}
             msg_s = mel.sugerir_circuitos_automaticos_nbr5410(dados, cfg)
+            for _el_p in dados.get("eletrica", []):
+                if _el_p["id"] in _passivos_snap:
+                    _el_p["sem_quadro_luz"] = _passivos_snap[_el_p["id"]].get("sem_quadro_luz", True)
+                    _el_p["quadro_id"] = _passivos_snap[_el_p["id"]].get("quadro_id", mcirc.QUADRO_SEM_LIGACAO)
+                    _el_p["circuito"] = _passivos_snap[_el_p["id"]].get("circuito", "")
+            mcirc.normalizar_pontos_eletricos_seguro(dados, cfg, mel, cele_mod=cele)
             st.session_state["versao_editor_ele"] = st.session_state.get("versao_editor_ele", 0) + 1
             st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
             st.session_state["versao_editor_hvac"] = st.session_state.get("versao_editor_hvac", 0) + 1
@@ -292,7 +296,7 @@ def renderizar_aba_eletrica_nbr5410(
             qds_del_id = cr1.selectbox("Remover Quadro Secundário:", [q["id"] for q in qds_removiveis], key="sel_rem_qds_ele")
             if cr2.button("🗑️ Remover QDS", use_container_width=True, key="btn_rem_qds_ele"):
                 dados["quadros_eletricos"] = [q for q in dados["quadros_eletricos"] if q["id"] != qds_del_id]
-                mel.normalizar_pontos_eletricos_projeto(dados, cfg)
+                mcirc.normalizar_pontos_eletricos_seguro(dados, cfg, mel, cele_mod=cele)
                 st.session_state["versao_editor_quadros"] = st.session_state.get("versao_editor_quadros", 0) + 1
                 st.rerun()
 
@@ -330,6 +334,17 @@ def renderizar_aba_eletrica_nbr5410(
                         op_ilum_proj.append(f"LED {gs_p['id']} — {gs_p.get('ambiente') or 'Geral'}: {gs_p.get('tipo_gesso', '')[:26]}")
                 op_ilum_proj = list(dict.fromkeys(op_ilum_proj + [str(el.get("comando_iluminacao") or "") for el in dados["eletrica"]]))
 
+                op_func_ele = mcirc.expandir_opcoes_funcao_ele(list(cele.OPCOES_FUNCAO_ELE_4X4))
+                ids_q_com_sem = [mcirc.QUADRO_SEM_LIGACAO] + [q for q in ids_q_disp if q != mcirc.QUADRO_SEM_LIGACAO]
+                op_equip_ele = [mcirc.EQUIP_SEM_CARGA] + [x for x in cele.OPCOES_EQUIPAMENTOS_ELETRICOS if x != mcirc.EQUIP_SEM_CARGA]
+                op_tens_str = [mcirc.TENSAO_SEM_LABEL] + [f"{v} V" for v in tensoes_disp]
+
+                def _fmt_tensao_tab(el_obj: dict) -> str:
+                    if mcirc.eh_ponto_sem_carga(el_obj) or int(el_obj.get("tensao_v") or 0) <= 0:
+                        return mcirc.TENSAO_SEM_LABEL
+                    lbl_t = f"{int(el_obj.get('tensao_v') or 127)} V"
+                    return lbl_t if lbl_t in op_tens_str else f"{tensoes_disp[0]} V"
+
                 df_pe = pd.DataFrame(
                     [
                         {
@@ -338,16 +353,16 @@ def renderizar_aba_eletrica_nbr5410(
                             "ambiente": el.get("ambiente", ""),
                             "caixa": el.get("caixa", "4x2"),
                             "funcao": el.get("funcao", "Tomada Simples"),
-                            "qtd_tomadas_20a": int(el.get("qtd_tomadas_20a", 0) or 0),
-                            "qtd_tomadas_220v": int(el.get("qtd_tomadas_220v", 0) or 0),
-                            "resumo_tomadas": cele.resumir_tomadas_caixa(el.get("funcao", ""), el.get("qtd_tomadas_20a", 0), el.get("qtd_tomadas_220v", 0)),
-                            "quadro_id": el.get("quadro_id", ids_q_disp[0]),
-                            "circuito": el.get("circuito", "C01"),
-                            "equipamento": el.get("equipamento", cele.OPCOES_EQUIPAMENTOS_ELETRICOS[0]),
-                            "potencia_w": float(el.get("potencia_w", 100.0)),
-                            "tensao_v": int(el.get("tensao_v", tensoes_disp[0])),
-                            "comando_iluminacao": str(el.get("comando_iluminacao") or ""),
-                            "comanda_exaustor": bool(el.get("comanda_exaustor", False)),
+                            "qtd_tomadas_20a": 0 if mcirc.eh_ponto_sem_carga(el) else int(el.get("qtd_tomadas_20a", 0) or 0),
+                            "qtd_tomadas_220v": 0 if mcirc.eh_ponto_sem_carga(el) else int(el.get("qtd_tomadas_220v", 0) or 0),
+                            "resumo_tomadas": "Sem carga / Passagem" if mcirc.eh_ponto_sem_carga(el) else cele.resumir_tomadas_caixa(el.get("funcao", ""), el.get("qtd_tomadas_20a", 0), el.get("qtd_tomadas_220v", 0)),
+                            "quadro_id": mcirc.QUADRO_SEM_LIGACAO if mcirc.eh_ponto_sem_quadro(el) else el.get("quadro_id", ids_q_disp[0]),
+                            "circuito": "" if mcirc.eh_ponto_sem_quadro(el) else el.get("circuito", "C01"),
+                            "equipamento": mcirc.EQUIP_SEM_CARGA if mcirc.eh_ponto_sem_carga(el) else el.get("equipamento", cele.OPCOES_EQUIPAMENTOS_ELETRICOS[0]),
+                            "potencia_w": None if mcirc.eh_ponto_sem_carga(el) else float(el.get("potencia_w", 100.0)),
+                            "tensao_str": _fmt_tensao_tab(el),
+                            "comando_iluminacao": "" if mcirc.eh_ponto_sem_carga(el) else str(el.get("comando_iluminacao") or ""),
+                            "comanda_exaustor": False if mcirc.eh_ponto_sem_carga(el) else bool(el.get("comanda_exaustor", False)),
                             "obs": str(el.get("obs") or ""),
                         }
                         for el in dados["eletrica"]
@@ -363,15 +378,15 @@ def renderizar_aba_eletrica_nbr5410(
                         "id": st.column_config.TextColumn("ID", disabled=True),
                         "ambiente": st.column_config.TextColumn("Ambiente", disabled=True),
                         "caixa": st.column_config.SelectboxColumn("Caixa", options=["4x2", "4x4"]),
-                        "funcao": st.column_config.SelectboxColumn("Função / Módulos", options=cele.OPCOES_FUNCAO_ELE_4X4),
+                        "funcao": st.column_config.SelectboxColumn("Função / Módulos", options=op_func_ele),
                         "qtd_tomadas_20a": st.column_config.NumberColumn("Tom. 20A", min_value=0, max_value=3, step=1, help="Sobrepostas às tomadas existentes (restante = 10A)"),
                         "qtd_tomadas_220v": st.column_config.NumberColumn("Tom. 220V", min_value=0, max_value=3, step=1, help="Sobrepostas às tomadas existentes (restante = 127V)"),
                         "resumo_tomadas": st.column_config.TextColumn("Resumo Tomadas", disabled=True),
-                        "quadro_id": st.column_config.SelectboxColumn("Quadro", options=ids_q_disp),
+                        "quadro_id": st.column_config.SelectboxColumn("Quadro", options=ids_q_com_sem),
                         "circuito": st.column_config.TextColumn("Circuito"),
-                        "equipamento": st.column_config.SelectboxColumn("Equipamento Conectado", options=cele.OPCOES_EQUIPAMENTOS_ELETRICOS),
+                        "equipamento": st.column_config.SelectboxColumn("Equipamento Conectado", options=op_equip_ele),
                         "potencia_w": st.column_config.NumberColumn("Carga Máx. (W)", min_value=0.0, max_value=20000.0, step=10.0, format="%.0f"),
-                        "tensao_v": st.column_config.SelectboxColumn("Tensão (V)", options=tensoes_disp),
+                        "tensao_str": st.column_config.SelectboxColumn("Tensão (V)", options=op_tens_str),
                         "comando_iluminacao": st.column_config.SelectboxColumn("Comanda Iluminação", options=op_ilum_proj),
                         "comanda_exaustor": st.column_config.CheckboxColumn("Exaustor?"),
                         "obs": st.column_config.TextColumn("Observação / Ponto de Apoio", help="Ex.: apoio bancada de estudos, TV sala, cabeceira..."),
@@ -381,37 +396,74 @@ def renderizar_aba_eletrica_nbr5410(
                 for i, row in ed_pe.iterrows():
                     el_i = dados["eletrica"][i]
                     eq_ant = el_i.get("equipamento", "")
-                    pw_ant = float(el_i.get("potencia_w", 0.0))
+                    pw_ant = float(el_i.get("potencia_w", 0.0) or 0.0)
                     fn_ant = str(el_i.get("funcao", ""))
+                    qdr_ant = str(el_i.get("quadro_id", ""))
                     q20_ant = int(el_i.get("qtd_tomadas_20a", 0) or 0)
                     q220_ant = int(el_i.get("qtd_tomadas_220v", 0) or 0)
-                    v_ant = int(el_i.get("tensao_v", 127) or 127)
+                    v_ant = int(el_i.get("tensao_v", 0) or 0)
 
-                    eq_nv = str(row["equipamento"])
-                    pw_nv = float(row["potencia_w"])
                     fn_nv = str(row["funcao"])
-                    v_nv_row = int(row["tensao_v"])
-                    n_tom_nv, _ = cele.obter_contagem_modulos_caixa(fn_nv)
-                    q20_nv = max(0, min(n_tom_nv, int(row["qtd_tomadas_20a"] or 0)))
-                    q220_nv = max(0, min(n_tom_nv, int(row["qtd_tomadas_220v"] or 0)))
+                    qdr_nv = str(row["quadro_id"] or mcirc.QUADRO_SEM_LIGACAO)
+                    eh_pass_ant = mcirc.eh_funcao_sem_carga_eletrica(fn_ant)
+                    eh_pass_nv = mcirc.eh_funcao_sem_carga_eletrica(fn_nv)
 
                     el_i["ativa"] = bool(row["ativa"])
                     el_i["caixa"] = "4x4" if row["caixa"] == "4x4" else "4x2"
                     el_i["funcao"] = fn_nv
+                    el_i["obs"] = str(row.get("obs") or "").strip()
+
+                    # Transição para função passiva (Rede, Telefone, Antena TV, Caixa de Passagem, etc.)
+                    if eh_pass_nv and not eh_pass_ant:
+                        qdr_nv = mcirc.QUADRO_SEM_LIGACAO
+                        houve_troca_eq = True
+
+                    sem_q_nv = (qdr_nv == mcirc.QUADRO_SEM_LIGACAO)
+                    if eh_pass_nv or sem_q_nv:
+                        if (qdr_nv != qdr_ant) or (fn_nv != fn_ant) or (pw_ant > 0) or (v_ant > 0):
+                            houve_troca_eq = True
+                        el_i["sem_quadro_luz"] = sem_q_nv
+                        el_i["quadro_id"] = mcirc.QUADRO_SEM_LIGACAO if sem_q_nv else qdr_nv
+                        el_i["circuito"] = "" if sem_q_nv else str(row["circuito"] or "").strip().upper()
+                        el_i["equipamento"] = mcirc.EQUIP_SEM_CARGA
+                        el_i["potencia_w"] = 0.0
+                        el_i["tensao_v"] = 0
+                        el_i["qtd_tomadas_20a"] = 0
+                        el_i["qtd_tomadas_220v"] = 0
+                        el_i["comando_iluminacao"] = ""
+                        el_i["comanda_exaustor"] = False
+                        continue
+
+                    # Ponto energizado (ou voltou de passivo para energizado!)
+                    el_i["sem_quadro_luz"] = False
+                    el_i["quadro_id"] = qdr_nv if qdr_nv in ids_q_disp else ids_q_disp[0]
+                    el_i["circuito"] = str(row["circuito"] or "C01").strip().upper() or "C01"
+
+                    m_v = re.search(r"(\d+)", str(row["tensao_str"] or ""))
+                    v_nv_row = int(m_v.group(1)) if m_v else 127
+                    eq_nv = str(row["equipamento"] or cele.OPCOES_EQUIPAMENTOS_ELETRICOS[0])
+                    if eq_nv == mcirc.EQUIP_SEM_CARGA:
+                        eq_nv = cele.OPCOES_EQUIPAMENTOS_ELETRICOS[0]
+                    pw_nv = 0.0 if pd.isna(row["potencia_w"]) else float(row["potencia_w"])
+                    n_tom_nv, _ = mcirc.contar_tomadas_funcao(fn_nv, cele_mod=cele)
+                    q20_nv = max(0, min(n_tom_nv, int(0 if pd.isna(row["qtd_tomadas_20a"]) else row["qtd_tomadas_20a"])))
+                    q220_nv = max(0, min(n_tom_nv, int(0 if pd.isna(row["qtd_tomadas_220v"]) else row["qtd_tomadas_220v"])))
+
                     el_i["qtd_tomadas_20a"] = q20_nv
                     el_i["qtd_tomadas_220v"] = q220_nv
-                    el_i["quadro_id"] = str(row["quadro_id"])
-                    el_i["circuito"] = str(row["circuito"] or "C01").strip().upper()
                     el_i["equipamento"] = eq_nv
                     el_i["comando_iluminacao"] = str(row["comando_iluminacao"] or "").strip()
                     el_i["comanda_exaustor"] = bool(row["comanda_exaustor"])
-                    el_i["obs"] = str(row.get("obs") or "").strip()
 
                     crit_at = mcirc.obter_criterio_carga_tomada(cfg)
-                    if (fn_nv != fn_ant) or (q20_nv != q20_ant) or (q220_nv != q220_ant) or (v_nv_row != v_ant):
+                    if (fn_nv != fn_ant) or (q20_nv != q20_ant) or (q220_nv != q220_ant) or (v_nv_row != v_ant) or (qdr_nv != qdr_ant):
                         houve_troca_eq = True
 
-                    if eq_nv != eq_ant and abs(pw_nv - pw_ant) < 0.5 and eq_nv in cele.CATALOGO_EQUIPAMENTOS_ELETRICOS:
+                    if eh_pass_ant and not eh_pass_nv:
+                        el_i["tensao_v"] = v_nv_row or 127
+                        el_i["potencia_w"] = mcirc.potencia_padrao_ponto_por_tomada(el_i, criterio=crit_at, cele_mod=cele) if n_tom_nv > 0 else 100.0
+                        houve_troca_eq = True
+                    elif eq_nv != eq_ant and abs(pw_nv - pw_ant) < 0.5 and eq_nv in cele.CATALOGO_EQUIPAMENTOS_ELETRICOS:
                         spec_nv = cele.CATALOGO_EQUIPAMENTOS_ELETRICOS[eq_nv]
                         v_pref = int(spec_nv["tensao_pref"])
                         el_i["tensao_v"] = v_pref if v_pref in tensoes_disp else tensoes_disp[0]
@@ -546,9 +598,10 @@ def renderizar_aba_eletrica_nbr5410(
             )
             st.dataframe(df_cat_ref, use_container_width=True, hide_index=True)
 
-    # Recalcula e enriquece com a conferência integral Tomada × Cabo × Disjuntor × Circuito Todo
+    # Recalcula e enriquece apenas com os pontos energizados ligados a quadros de luz
+    dados_ele_final = mcirc.filtrar_dados_eletricos_com_quadro(dados)
     analise = mcirc.enriquecer_analise_eletrica_circuitos(
-        dados, cfg, mel.analisar_sistema_eletrico_nbr5410(dados, cfg), cele_mod=cele
+        dados_ele_final, cfg, mel.analisar_sistema_eletrico_nbr5410(dados_ele_final, cfg), cele_mod=cele
     )
 
     # ==========================================================================
