@@ -5,6 +5,7 @@ e alimenta todos os PDFs (Memorial Descritivo, Projeto Legal, Caderno A3), plani
 """
 
 import base64
+import html
 import io
 
 ESCRITORIO_PADRAO = {
@@ -120,42 +121,45 @@ def renderizar_sidebar_white_label(st_mod, cfg_global: dict) -> dict:
 
 def renderizar_cabecalho_escritorio(st_mod, cfg_global: dict, dados: dict) -> None:
     esc = normalizar_cfg_escritorio(cfg_global)
-    cor1 = esc.get("cor_primaria", "#1e3a5f")
-    cor2 = esc.get("cor_destaque", "#0284c7")
+    cor1 = html.escape(str(esc.get("cor_primaria", "#1e3a5f")))
+    cor2 = html.escape(str(esc.get("cor_destaque", "#0284c7")))
+    nome_esc = html.escape(str(esc.get("nome_escritorio", "")))
+    obra = html.escape(str(esc.get("obra", "")))
+    cliente = html.escape(str(esc.get("cliente", "")))
+    resp = html.escape(str(esc.get("responsavel", "")))
+    cau = html.escape(str(esc.get("registro_cau", "")))
+    rev = html.escape(str(esc.get("revisao_atual", "R00")))
+    fase = html.escape(str(esc.get("fase_projeto", "Projeto Executivo")))
+    n_revs = len(dados.get("revisoes", []))
+
     logo_html = ""
     if esc.get("logo_b64"):
         mime = "image/jpeg" if str(esc.get("logo_nome", "")).lower().endswith((".jpg", ".jpeg")) else "image/png"
         logo_html = (
             f'<img src="data:{mime};base64,{esc["logo_b64"]}" '
-            f'style="height:44px; max-width:140px; object-fit:contain; border-radius:6px; background:#ffffff; padding:3px 6px;" />'
+            f'style="height:44px;max-width:140px;object-fit:contain;border-radius:6px;background:#ffffff;padding:3px 6px;" />'
         )
-    rev = esc.get("revisao_atual", "R00")
-    fase = esc.get("fase_projeto", "Projeto Executivo")
-    n_revs = len(dados.get("revisoes", []))
-    st_mod.markdown(
-        f"""
-        <div style="display:flex; align-items:center; justify-content:space-between; flex-wrap:wrap; gap:12px;
-                    background:linear-gradient(90deg, {cor1} 0%, #0f172a 100%);
-                    border-left:5px solid {cor2}; border-radius:10px; padding:10px 16px; margin-bottom:10px;
-                    box-shadow:0 4px 14px rgba(0,0,0,0.22);">
-            <div style="display:flex; align-items:center; gap:12px;">
-                {logo_html}
-                <div>
-                    <div style="font-size:16px; font-weight:700; color:#ffffff; line-height:1.2;">{esc['nome_escritorio']}</div>
-                    <div style="font-size:12px; color:#cbd5e1;">
-                        <b>Obra:</b> {esc['obra']} &nbsp;|&nbsp; <b>Cliente:</b> {esc['cliente']} &nbsp;|&nbsp; {esc['responsavel']} ({esc['registro_cau']})
-                    </div>
-                </div>
-            </div>
-            <div style="display:flex; align-items:center; gap:8px;">
-                <span style="background:rgba(255,255,255,0.12); border:1px solid rgba(255,255,255,0.25); color:#f8fafc; padding:4px 10px; border-radius:999px; font-size:11.5px; font-weight:600;">
-                    📌 {fase}
-                </span>
-                <span style="background:{cor2}; color:#ffffff; padding:4px 10px; border-radius:999px; font-size:11.5px; font-weight:700;">
-                    🏷️ {rev} ({n_revs} hist.)
-                </span>
-            </div>
-        </div>
-        """,
-        unsafe_allow_html=True,
+
+    banner_html = (
+        f'<div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;'
+        f'background:linear-gradient(90deg,{cor1} 0%,#0f172a 100%);'
+        f'border-left:5px solid {cor2};border-radius:10px;padding:10px 16px;margin-bottom:10px;'
+        f'box-shadow:0 4px 14px rgba(0,0,0,0.22);">'
+        f'<div style="display:flex;align-items:center;gap:12px;">'
+        f'{logo_html}'
+        f'<div>'
+        f'<div style="font-size:16px;font-weight:700;color:#ffffff;line-height:1.2;">{nome_esc}</div>'
+        f'<div style="font-size:12px;color:#cbd5e1;">'
+        f'<b>Obra:</b> {obra} &nbsp;|&nbsp; <b>Cliente:</b> {cliente} &nbsp;|&nbsp; {resp} ({cau})'
+        f'</div>'
+        f'</div>'
+        f'</div>'
+        f'<div style="display:flex;align-items:center;gap:8px;">'
+        f'<span style="background:rgba(255,255,255,0.12);border:1px solid rgba(255,255,255,0.25);color:#f8fafc;'
+        f'padding:4px 10px;border-radius:999px;font-size:11.5px;font-weight:600;">📌 {fase}</span>'
+        f'<span style="background:{cor2};color:#ffffff;padding:4px 10px;border-radius:999px;'
+        f'font-size:11.5px;font-weight:700;">🏷️ {rev} ({n_revs} hist.)</span>'
+        f'</div>'
+        f'</div>'
     )
+    st_mod.markdown(banner_html, unsafe_allow_html=True)
