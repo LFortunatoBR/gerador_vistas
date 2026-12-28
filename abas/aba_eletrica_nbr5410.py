@@ -5,6 +5,7 @@ import streamlit.components.v1 as components
 
 from catalogos import catalogo_eletrica as cele
 from motores import motor_eletrica_nbr5410 as mel
+from motores import motor_eletrica_cargas_circuitos as mcirc
 
 
 def _prox_num_qds(quadros: list[dict]) -> int:
@@ -23,7 +24,11 @@ def renderizar_aba_eletrica_nbr5410(
 ) -> None:
     """Aba completa de Circuitos, Dimensionamento Elétrico, Quadros de Luz e Checagem ABNT NBR 5410."""
     ce = mel._obter_cfg_eletrica(cfg)
+    _t110_ids = {el.get("id") for el in dados.get("eletrica", []) if int(el.get("tensao_v") or 0) == 110}
     mel.normalizar_pontos_eletricos_projeto(dados, cfg)
+    for _el_t in dados.get("eletrica", []):
+        if _el_t.get("id") in _t110_ids:
+            _el_t["tensao_v"] = 110
 
     st.subheader("⚡ Análise, Circuitos e Dimensionamento Elétrico (ABNT NBR 5410)")
     st.caption(
@@ -32,7 +37,9 @@ def renderizar_aba_eletrica_nbr5410(
         "visualize os **esquemas dos quadros (com DPS, IDR, Neutro/Terra separados e 25% de reserva)** e valide todas as normas."
     )
 
-    analise_prev = mel.analisar_sistema_eletrico_nbr5410(dados, cfg)
+    analise_prev = mcirc.enriquecer_analise_eletrica_circuitos(
+        dados, cfg, mel.analisar_sistema_eletrico_nbr5410(dados, cfg), cele_mod=cele
+    )
     chks = analise_prev["checagem_normas"]
     n_ok = sum(1 for c in chks if "APROVADO" in c["status"])
     n_al = sum(1 for c in chks if "ALERTA" in c["status"])
@@ -97,6 +104,25 @@ def renderizar_aba_eletrica_nbr5410(
         ce["reserva_pct"] = cp4.number_input("Espaço Livre Mín. (%)", 10.0, 60.0, float(ce["reserva_pct"]), 5.0, key="num_res_pct_nbr")
         ce["incluir_dps"] = cp5.checkbox("Exigir DPS nos Quadros", value=bool(ce["incluir_dps"]), key="chk_dps_glob_nbr")
         ce["incluir_idr"] = cp5.checkbox("Exigir IDR 30mA nos Quadros", value=bool(ce["incluir_idr"]), key="chk_idr_glob_nbr")
+
+        cc1, cc2 = st.columns([2.2, 1.0])
+        crit_atual = mcirc.obter_criterio_carga_tomada(cfg)
+        lbl_atual = mcirc.CRITERIOS_CARGA_TOMADA[crit_atual]
+        lbl_sel = cc1.selectbox(
+            "🔌 Critério de Carga Máxima das Tomadas TUG (NBR 14136 × Tensão/Corrente):",
+            mcirc.OPCOES_CRITERIO_CARGA_LABELS,
+            index=mcirc.OPCOES_CRITERIO_CARGA_LABELS.index(lbl_atual),
+            help="Define qual potência (W) é preenchida automaticamente nas tomadas TUG ao trocar Tensão (110V/127V/220V) ou Corrente (10A/20A).",
+            key="sel_crit_carga_tug_nbr",
+        )
+        ce["criterio_carga_tomada"] = mcirc.LABEL_PARA_CRITERIO[lbl_sel]
+        if cc2.button("⚡ Aplicar Critério às TUGs", use_container_width=True, key="btn_aplicar_crit_tugs"):
+            n_upd = mcirc.aplicar_criterio_em_todas_tugs(dados, cfg, cele_mod=cele)
+            st.session_state["versao_editor_ele"] = st.session_state.get("versao_editor_ele", 0) + 1
+            if callable(limpar_cache_fn):
+                limpar_cache_fn()
+            st.toast(f"{n_upd} tomada(s) TUG atualizadas pela capacidade da tomada ({ce['criterio_carga_tomada']})!", icon="⚡")
+            st.rerun()
 
         st.divider()
         st.markdown("#### 🔌 Quadros de Luz (Entrada Concessionária → QDG → QDS 01, QDS 02, QDS 03...)")
@@ -282,7 +308,7 @@ def renderizar_aba_eletrica_nbr5410(
 
         ids_q_disp = [q["id"] for q in dados["quadros_eletricos"] if q.get("ativo", True) and q["tipo"] != "ENTRADA"]
         sys_info = cele.INFO_SISTEMA_FORNECIMENTO[ce["sistema_fornecimento"]]
-        tensoes_disp = sys_info["tensoes_disp"]
+        tensoes_disp = sorted(set(list(sys_info["tensoes_disp"]) + [110]))
 
         tp_tom, tp_luz, tp_ac, tp_cat = st.tabs(
             [
@@ -322,6 +348,7 @@ def renderizar_aba_eletrica_nbr5410(
                             "tensao_v": int(el.get("tensao_v", tensoes_disp[0])),
                             "comando_iluminacao": str(el.get("comando_iluminacao") or ""),
                             "comanda_exaustor": bool(el.get("comanda_exaustor", False)),
+                            "obs": str(el.get("obs") or ""),
                         }
                         for el in dados["eletrica"]
                     ]
@@ -347,6 +374,7 @@ def renderizar_aba_eletrica_nbr5410(
                         "tensao_v": st.column_config.SelectboxColumn("Tensão (V)", options=tensoes_disp),
                         "comando_iluminacao": st.column_config.SelectboxColumn("Comanda Iluminação", options=op_ilum_proj),
                         "comanda_exaustor": st.column_config.CheckboxColumn("Exaustor?"),
+                        "obs": st.column_config.TextColumn("Observação / Ponto de Apoio", help="Ex.: apoio bancada de estudos, TV sala, cabeceira..."),
                     },
                 )
                 houve_troca_eq = False
@@ -357,10 +385,12 @@ def renderizar_aba_eletrica_nbr5410(
                     fn_ant = str(el_i.get("funcao", ""))
                     q20_ant = int(el_i.get("qtd_tomadas_20a", 0) or 0)
                     q220_ant = int(el_i.get("qtd_tomadas_220v", 0) or 0)
+                    v_ant = int(el_i.get("tensao_v", 127) or 127)
 
                     eq_nv = str(row["equipamento"])
                     pw_nv = float(row["potencia_w"])
                     fn_nv = str(row["funcao"])
+                    v_nv_row = int(row["tensao_v"])
                     n_tom_nv, _ = cele.obter_contagem_modulos_caixa(fn_nv)
                     q20_nv = max(0, min(n_tom_nv, int(row["qtd_tomadas_20a"] or 0)))
                     q220_nv = max(0, min(n_tom_nv, int(row["qtd_tomadas_220v"] or 0)))
@@ -375,26 +405,37 @@ def renderizar_aba_eletrica_nbr5410(
                     el_i["equipamento"] = eq_nv
                     el_i["comando_iluminacao"] = str(row["comando_iluminacao"] or "").strip()
                     el_i["comanda_exaustor"] = bool(row["comanda_exaustor"])
+                    el_i["obs"] = str(row.get("obs") or "").strip()
 
-                    if (fn_nv != fn_ant) or (q20_nv != q20_ant) or (q220_nv != q220_ant):
+                    crit_at = mcirc.obter_criterio_carga_tomada(cfg)
+                    if (fn_nv != fn_ant) or (q20_nv != q20_ant) or (q220_nv != q220_ant) or (v_nv_row != v_ant):
                         houve_troca_eq = True
 
-                    # Se trocou de equipamento sem mexer na potência manualmente, preenche a potência/tensão do catálogo!
                     if eq_nv != eq_ant and abs(pw_nv - pw_ant) < 0.5 and eq_nv in cele.CATALOGO_EQUIPAMENTOS_ELETRICOS:
                         spec_nv = cele.CATALOGO_EQUIPAMENTOS_ELETRICOS[eq_nv]
-                        el_i["potencia_w"] = float(spec_nv["potencia_w"])
-                        el_i["fp"] = float(spec_nv["fp"])
                         v_pref = int(spec_nv["tensao_pref"])
                         el_i["tensao_v"] = v_pref if v_pref in tensoes_disp else tensoes_disp[0]
+                        el_i["fp"] = float(spec_nv["fp"])
+                        if mcirc.eh_equipamento_tug(eq_nv) and n_tom_nv > 0:
+                            el_i["potencia_w"] = mcirc.potencia_padrao_ponto_por_tomada(el_i, criterio=crit_at, cele_mod=cele)
+                        else:
+                            el_i["potencia_w"] = float(spec_nv["potencia_w"])
                         if "Exaustor" in eq_nv:
                             el_i["comanda_exaustor"] = True
                         houve_troca_eq = True
                     else:
-                        el_i["potencia_w"] = round(pw_nv, 1)
                         if n_tom_nv > 0 and q220_nv != q220_ant:
-                            el_i["tensao_v"] = 220 if (q220_nv == n_tom_nv and 220 in tensoes_disp) else tensoes_disp[0]
+                            el_i["tensao_v"] = 220 if (q220_nv == n_tom_nv and 220 in tensoes_disp) else 127
                         else:
-                            el_i["tensao_v"] = int(row["tensao_v"])
+                            el_i["tensao_v"] = v_nv_row
+                            if n_tom_nv > 0 and v_nv_row != v_ant:
+                                el_i["qtd_tomadas_220v"] = n_tom_nv if v_nv_row == 220 else 0
+
+                        trocou_v_ou_20a = (el_i["tensao_v"] != v_ant) or (q20_nv != q20_ant) or (q220_nv != q220_ant)
+                        if trocou_v_ou_20a and abs(pw_nv - pw_ant) < 0.5 and n_tom_nv > 0:
+                            el_i["potencia_w"] = mcirc.potencia_padrao_ponto_por_tomada(el_i, criterio=crit_at, cele_mod=cele)
+                        else:
+                            el_i["potencia_w"] = round(pw_nv, 1)
 
                 if houve_troca_eq:
                     st.session_state["versao_editor_ele"] = st.session_state.get("versao_editor_ele", 0) + 1
@@ -414,6 +455,7 @@ def renderizar_aba_eletrica_nbr5410(
                             "quadro_id": il.get("quadro_id", ids_q_disp[0]),
                             "circuito": il.get("circuito", "IL01"),
                             "potencia_w": round(float(il.get("potencia_w", 10.0)) * (float(il.get("comprimento_m", 1.0)) if il.get("linear") else float(il.get("qtd_no_ponto", 1))), 1),
+                            "obs": str(il.get("obs") or ""),
                         }
                         for il in dados["iluminacao"]
                     ]
@@ -431,12 +473,14 @@ def renderizar_aba_eletrica_nbr5410(
                         "quadro_id": st.column_config.SelectboxColumn("Quadro", options=ids_q_disp),
                         "circuito": st.column_config.TextColumn("Circuito"),
                         "potencia_w": st.column_config.NumberColumn("Pot. Total (W)", disabled=True, format="%.1f"),
+                        "obs": st.column_config.TextColumn("Observação / Ponto de Apoio", help="Ex.: apoio bancada de estudos, leitura cabeceira..."),
                     },
                 )
                 for i, row in ed_il_c.iterrows():
                     dados["iluminacao"][i]["ativo"] = bool(row["ativo"])
                     dados["iluminacao"][i]["quadro_id"] = str(row["quadro_id"])
                     dados["iluminacao"][i]["circuito"] = str(row["circuito"] or "IL01").strip().upper()
+                    dados["iluminacao"][i]["obs"] = str(row.get("obs") or "").strip()
             else:
                 st.info("Nenhum ponto de iluminação cadastrado na aba **💡 Gesso Complexo & Iluminação** ainda.")
 
@@ -502,8 +546,10 @@ def renderizar_aba_eletrica_nbr5410(
             )
             st.dataframe(df_cat_ref, use_container_width=True, hide_index=True)
 
-    # Recalcula com as edições recém-aplicadas nas sub-abas 1 e 2
-    analise = mel.analisar_sistema_eletrico_nbr5410(dados, cfg)
+    # Recalcula e enriquece com a conferência integral Tomada × Cabo × Disjuntor × Circuito Todo
+    analise = mcirc.enriquecer_analise_eletrica_circuitos(
+        dados, cfg, mel.analisar_sistema_eletrico_nbr5410(dados, cfg), cele_mod=cele
+    )
 
     # ==========================================================================
     # SUB-ABA 3: TABELA 1 (CIRCUITOS) E TABELA 2 (QUADROS + 25% RESERVA)
@@ -513,12 +559,16 @@ def renderizar_aba_eletrica_nbr5410(
         if analise["tabela_circuitos"]:
             df_t1 = pd.DataFrame(analise["tabela_circuitos"])
             cols_t1 = [
-                "quadro_id", "circuito", "tipo", "ambientes", "pontos", "equipamentos",
-                "potencia_w", "tensao_v", "fase", "distancia_m", "corrente_ib_a",
-                "disjuntor", "cabo_mm2", "dv_pct", "conduite_mm", "ocupacao_conduite_pct", "status",
+                "quadro_id", "circuito", "tipo", "ambientes", "composicao_pontos", "tipo_tomada_cabo",
+                "pontos", "equipamentos", "obs_pontos",
+                "potencia_w", "pot_simultanea_w", "cap_circuito_w", "uso_simultaneo_pct",
+                "tensao_v", "fase", "distancia_m", "corrente_ib_a",
+                "disjuntor", "cabo_mm2", "dv_pct", "conduite_mm", "ocupacao_conduite_pct",
+                "status", "alerta_circuito",
             ]
+            cols_t1_ok = [c for c in cols_t1 if c in df_t1.columns]
             st.dataframe(
-                df_t1[cols_t1],
+                df_t1[cols_t1_ok],
                 use_container_width=True,
                 hide_index=True,
                 column_config={
@@ -526,9 +576,15 @@ def renderizar_aba_eletrica_nbr5410(
                     "circuito": "Circuito",
                     "tipo": "Tipo",
                     "ambientes": "Ambientes",
-                    "pontos": "Pontos Atendidos",
+                    "composicao_pontos": "Tomadas / Luzes no Circ.",
+                    "tipo_tomada_cabo": "Tomada × Cabo Mín.",
+                    "pontos": "IDs Atendidos",
                     "equipamentos": "Equipamentos / Cargas",
-                    "potencia_w": st.column_config.NumberColumn("Pot. (W)", format="%.0f"),
+                    "obs_pontos": "Obs. / Pontos de Apoio",
+                    "potencia_w": st.column_config.NumberColumn("Pot. Proj. (W)", format="%.0f"),
+                    "pot_simultanea_w": st.column_config.NumberColumn("Máx. Simult. (W)", format="%.0f", help="Soma das cargas caso TODAS as tomadas e luzes deste circuito operem ao mesmo tempo."),
+                    "cap_circuito_w": st.column_config.NumberColumn("Cap. Cabo/Disj. (W)", format="%.0f"),
+                    "uso_simultaneo_pct": st.column_config.NumberColumn("Uso Simult. (%)", format="%.0f%%"),
                     "tensao_v": st.column_config.NumberColumn("V", format="%d"),
                     "fase": "Fase",
                     "distancia_m": st.column_config.NumberColumn("Dist. Seg. (m)", format="%.1f"),
@@ -539,11 +595,18 @@ def renderizar_aba_eletrica_nbr5410(
                     "conduite_mm": "Conduíte",
                     "ocupacao_conduite_pct": st.column_config.NumberColumn("Ocup. (%)", format="%.1f"),
                     "status": "Norma",
+                    "alerta_circuito": "Conferência Circuito (Cabo / Disjuntor / Superaquecimento)",
                 },
             )
+            with st.expander("📊 Tabela de Correlação: Tomada (NBR 14136) × Potência × Cabo (mm²) × Disjuntor (NBR 5410)", expanded=False):
+                st.dataframe(
+                    pd.DataFrame(mcirc.gerar_tabela_referencia_tomadas_cabos(ce.get("fator_agrupamento", 0.80))),
+                    use_container_width=True,
+                    hide_index=True,
+                )
             st.download_button(
                 "⬇️ Exportar Tabela 1 — Circuitos (.CSV)",
-                data=df_t1[cols_t1].to_csv(index=False, sep=";").encode("utf-8-sig"),
+                data=df_t1[cols_t1_ok].to_csv(index=False, sep=";").encode("utf-8-sig"),
                 file_name="TABELA_1_ORDENAMENTO_CIRCUITOS_NBR5410.csv",
                 mime="text/csv",
             )
