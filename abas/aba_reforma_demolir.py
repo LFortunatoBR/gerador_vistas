@@ -17,16 +17,25 @@ def renderizar_aba_reforma_demolir(dados: dict, cfg: dict, mdxf_mod=None) -> Non
         "com desenho de portas/janelas a demolir/construir/manter, cálculo de entulho e exportação `.DXF`."
     )
 
+    rui = cfg.setdefault("estado_ui", {}).setdefault("reforma", {})
     c1, c2, c3, c4 = st.columns([1.6, 0.9, 0.9, 0.9])
     up_ex = c1.file_uploader("Upload DXF do Levantamento Existente (.dxf)", type=["dxf"], key="up_dxf_existente_ref")
-    unid_ex = c2.selectbox("Unidade DXF Existente", ["Metros (1.0)", "Centímetros (0.01)", "Milímetros (0.001)"], key="ref_unid_ex")
+    op_unid_ref = ["Metros (1.0)", "Centímetros (0.01)", "Milímetros (0.001)"]
+    u_salva = rui.get("ref_unid_ex", op_unid_ref[0])
+    unid_ex = c2.selectbox("Unidade DXF Existente", op_unid_ref, index=op_unid_ref.index(u_salva) if u_salva in op_unid_ref else 0, key="ref_unid_ex")
+    rui["ref_unid_ex"] = unid_ex
     esc_ex = 1.0 if "Metros" in unid_ex else (0.01 if "Centímetros" in unid_ex else 0.001)
+
     tol_m = c3.number_input(
-        "Tolerância Lateral (m)", 0.02, 0.25, 0.06, 0.01, format="%.2f",
+        "Tolerância Lateral (m)", 0.02, 0.25, float(rui.get("ref_tol_m_v2", 0.06)), 0.01, format="%.2f",
         help="Tolerância entre faces paralelas (padrão 0,06 m evita confundir as duas faces de uma parede de 15 cm e fecha 100% os encontros em T).",
         key="ref_tol_m_v2",
     )
-    alt_par = c4.number_input("Pé-Direito Parede (m)", 2.0, 6.0, float(cfg.get("nivel_laje_sup", 2.90) - cfg.get("nivel_piso_base", 0.0)), 0.10, key="ref_alt_par")
+    rui["ref_tol_m_v2"] = float(tol_m)
+
+    pd_def = max(2.0, min(6.0, float(cfg.get("nivel_laje_sup", 2.90) - cfg.get("nivel_piso_base", 0.0))))
+    alt_par = c4.number_input("Pé-Direito Parede (m)", 2.0, 6.0, float(rui.get("ref_alt_par", pd_def)), 0.10, key="ref_alt_par")
+    rui["ref_alt_par"] = float(alt_par)
 
     paredes_ex = st.session_state.get("ref_paredes_existentes", [])
     esqs_ex = st.session_state.get("ref_esquadrias_existentes", [])

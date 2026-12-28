@@ -21,25 +21,34 @@ def renderizar_aba_mapa_calor(dados: dict, cfg: dict, limpar_cache_fn=None) -> N
         "considerando **localização geográfica, ângulo do Norte real, trajetória solar, ventos predominantes, envoltória construtiva, luminárias e jatos de ar-condicionado**."
     )
 
+    mui = cfg.setdefault("estado_ui", {}).setdefault("mapa_calor", {})
     # Toggle leve para evitar qualquer processamento extra quando o usuário estiver editando outras abas
     ct_top1, ct_top2 = st.columns([1.8, 1.0])
+    op_modos = [
+        "💡 Iluminação (Mapa de Calor Lux)",
+        "🌡️ Climatização & Térmico (Mapa de Calor °C / BTU)",
+        "📈 Curva Solar & Térmica Diária (06h–22h)",
+    ]
+    modo_salvo = mui.get("mc_modo_analise_radio", op_modos[0])
     modo_analise = ct_top1.radio(
         "Selecione o Mapa de Calor:",
-        [
-            "💡 Iluminação (Mapa de Calor Lux)",
-            "🌡️ Climatização & Térmico (Mapa de Calor °C / BTU)",
-            "📈 Curva Solar & Térmica Diária (06h–22h)",
-        ],
+        op_modos,
+        index=op_modos.index(modo_salvo) if modo_salvo in op_modos else 0,
         horizontal=True,
         key="mc_modo_analise_radio",
     )
+    mui["mc_modo_analise_radio"] = modo_analise
+
     res_map = {"⚡ Rápido (25 cm)": 0.25, "✨ Padrão (18 cm)": 0.18, "💎 Fino (12 cm)": 0.12}
+    op_res = list(res_map.keys())
+    res_salva = mui.get("mc_resolucao_sel", op_res[1])
     res_lbl = ct_top2.selectbox(
         "Malha do Mapa de Calor:",
-        options=list(res_map.keys()),
-        index=1,
+        options=op_res,
+        index=op_res.index(res_salva) if res_salva in op_res else 1,
         key="mc_resolucao_sel",
     )
+    mui["mc_resolucao_sel"] = res_lbl
     bio["resolucao_m"] = res_map[res_lbl]
 
     # ==========================================================================
@@ -130,12 +139,16 @@ def renderizar_aba_mapa_calor(dados: dict, cfg: dict, limpar_cache_fn=None) -> N
     # MODO 1: MAPA DE CALOR LUMINOTÉCNICO (LUX — NBR ISO/CIE 8995-1)
     # ==========================================================================
     if "Iluminação" in modo_analise:
+        op_mluz = ["Artificial + Natural", "Somente Artificial (Noturno)", "Somente Luz Natural (Diurno)"]
+        ml_salvo = mui.get("mc_modo_luz_radio", op_mluz[0])
         modo_luz = st.radio(
             "Fontes consideradas no Mapa de Calor:",
-            ["Artificial + Natural", "Somente Artificial (Noturno)", "Somente Luz Natural (Diurno)"],
+            op_mluz,
+            index=op_mluz.index(ml_salvo) if ml_salvo in op_mluz else 0,
             horizontal=True,
             key="mc_modo_luz_radio",
         )
+        mui["mc_modo_luz_radio"] = modo_luz
         chave_lux = mcalor.assinatura_mapa_calor(dados, bio, f"lux_{modo_luz}")
         if cache.get("k_lux") != chave_lux:
             cache["res_lux"] = mcalor.calcular_mapa_iluminacao(dados, cfg, malha, bio, modo_luz=modo_luz)
@@ -164,12 +177,16 @@ def renderizar_aba_mapa_calor(dados: dict, cfg: dict, limpar_cache_fn=None) -> N
     # MODO 2: MAPA DE CALOR TÉRMICO & CLIMATIZAÇÃO (°C / BTU)
     # ==========================================================================
     elif "Climatização" in modo_analise:
+        op_mac = ["Com Ar-Condicionado", "Passivo (Sem AC — Análise Bioclimática)", "Comparativo Lado a Lado (Passivo × Com AC)"]
+        ma_salvo = mui.get("mc_modo_ac_radio", op_mac[0])
         modo_ac = st.radio(
             "Cenário Térmico:",
-            ["Com Ar-Condicionado", "Passivo (Sem AC — Análise Bioclimática)", "Comparativo Lado a Lado (Passivo × Com AC)"],
+            op_mac,
+            index=op_mac.index(ma_salvo) if ma_salvo in op_mac else 0,
             horizontal=True,
             key="mc_modo_ac_radio",
         )
+        mui["mc_modo_ac_radio"] = modo_ac
 
         if "Comparativo" in modo_ac:
             k_p = mcalor.assinatura_mapa_calor(dados, bio, "term_passivo")
@@ -234,12 +251,14 @@ def renderizar_aba_mapa_calor(dados: dict, cfg: dict, limpar_cache_fn=None) -> N
         perfil = cache["perfil_diario"]
 
         todos_a = list(perfil["por_amb"].keys())
+        def_a = [x for x in (mui.get("mc_diario_ambs_ms") or []) if x in todos_a] or todos_a[: min(6, len(todos_a))]
         sel_a = st.multiselect(
             "Ambientes exibidos na curva horária:",
             options=todos_a,
-            default=todos_a[: min(6, len(todos_a))],
+            default=def_a,
             key="mc_diario_ambs_ms",
         )
+        mui["mc_diario_ambs_ms"] = list(sel_a)
         fig_t, fig_r = mcalor.criar_figura_curva_diaria(perfil, ambientes_sel=sel_a)
         st.plotly_chart(fig_t, use_container_width=True)
         st.plotly_chart(fig_r, use_container_width=True)

@@ -152,6 +152,7 @@ def renderizar_aba_eletrica_nbr5410(
         ver_q = int(st.session_state.get("versao_editor_quadros", 0))
 
         # Painel rápido de escolha de passagem por etapa usando callback on_change
+        # (garante sincronia bidirecional com a tabela sem nunca sobrescrever edições com estado antigo)
         etapas_q = [q for q in qs_atual if q.get("ativo", True) and q.get("tipo") != "ENTRADA"]
         if etapas_q:
             st.markdown("**🔀 Encaminhamento dos Eletrodutos Alimentadores por Etapa (Teto / Acima do Gesso × Embaixo do Chão):**")
@@ -586,7 +587,9 @@ def renderizar_aba_eletrica_nbr5410(
     with sub_esq_norm:
         st.markdown("#### 📐 Desenho Esquemático dos Quadros de Luz (Com DPS, IDR, Neutro/Terra Separados e Reserva ≥ 25%)")
         c_sv1, c_sv2 = st.columns([1.2, 1.2])
-        tema_esc_q = c_sv1.toggle("Fundo Escuro nos Esquemáticos", value=True, key="tog_tema_svg_quadros")
+        ui_el = cfg.setdefault("estado_ui", {}).setdefault("eletrica", {})
+        tema_esc_q = c_sv1.toggle("Fundo Escuro nos Esquemáticos", value=bool(ui_el.get("tog_tema_svg_quadros", True)), key="tog_tema_svg_quadros")
+        ui_el["tog_tema_svg_quadros"] = bool(tema_esc_q)
         dxf_q_bytes = mel.exportar_eletrica_nbr5410_dxf(analise)
         c_sv2.download_button(
             "⬇️ Baixar Esquemáticos dos Quadros (.DXF 1:1)",

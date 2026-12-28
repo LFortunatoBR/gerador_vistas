@@ -23,29 +23,43 @@ _CHAVES_VIS_3D = {
 }
 
 
-def _garantir_estado_vis_3d() -> None:
+def _garantir_estado_vis_3d(cfg: dict | None = None) -> dict:
+    vis_cfg = (cfg.setdefault("estado_ui", {}).setdefault("vis3d", {})) if isinstance(cfg, dict) else {}
     for k, val_pad in _CHAVES_VIS_3D.items():
         if k not in st.session_state:
-            st.session_state[k] = val_pad
+            st.session_state[k] = bool(vis_cfg.get(k, val_pad))
+        vis_cfg[k] = bool(st.session_state[k])
+    return vis_cfg
 
 
-def _aplicar_preset_edicao() -> None:
-    st.session_state["vis3d_telhado"] = False
-    st.session_state["vis3d_paredes"] = False
-    st.session_state["vis3d_gesso"] = False
-    st.session_state["vis3d_laje_sup"] = False
-    st.session_state["vis3d_laje_piso"] = False
-    st.session_state["vis3d_estrutura"] = True
-    st.session_state["vis3d_moveis"] = True
-    st.session_state["vis3d_infra"] = True
-    st.session_state["vis3d_hidro"] = True
-    for k in ("vis3d_hidro_af", "vis3d_hidro_aq", "vis3d_hidro_esg", "vis3d_hidro_ap", "vis3d_hidro_pecas"):
-        st.session_state[k] = True
+def _aplicar_preset_edicao(cfg: dict | None = None) -> None:
+    vis_cfg = (cfg.setdefault("estado_ui", {}).setdefault("vis3d", {})) if isinstance(cfg, dict) else {}
+    preset = {
+        "vis3d_telhado": False,
+        "vis3d_paredes": False,
+        "vis3d_gesso": False,
+        "vis3d_laje_sup": False,
+        "vis3d_laje_piso": False,
+        "vis3d_estrutura": True,
+        "vis3d_moveis": True,
+        "vis3d_infra": True,
+        "vis3d_hidro": True,
+        "vis3d_hidro_af": True,
+        "vis3d_hidro_aq": True,
+        "vis3d_hidro_esg": True,
+        "vis3d_hidro_ap": True,
+        "vis3d_hidro_pecas": True,
+    }
+    for k, v in preset.items():
+        st.session_state[k] = v
+        vis_cfg[k] = v
 
 
-def _aplicar_preset_completo() -> None:
+def _aplicar_preset_completo(cfg: dict | None = None) -> None:
+    vis_cfg = (cfg.setdefault("estado_ui", {}).setdefault("vis3d", {})) if isinstance(cfg, dict) else {}
     for k in _CHAVES_VIS_3D:
         st.session_state[k] = True
+        vis_cfg[k] = True
 
 
 def _filtrar_ativos_pavimento(pav: dict) -> dict:
@@ -202,7 +216,7 @@ def renderizar_aba_3d(
     opcoes_ele_4x2: list[str],
     opcoes_ele_4x4: list[str],
 ) -> None:
-    _garantir_estado_vis_3d()
+    vis_cfg = _garantir_estado_vis_3d(cfg)
 
     st.caption(
         "Arraste para orbitar • Scroll para zoom • **Clique em qualquer Porta, Janela, Caixa Elétrica, Quadro, Nó/Tê Hidráulico (`HDN:`), Peça Sanitária (`HDP:`), Móvel, Marmoraria ou Ambiente** para editar diretamente no 3D."
@@ -213,12 +227,14 @@ def renderizar_aba_3d(
         b1.button(
             "🎯 Modo Edição Livre (Ocultar Telhados, Paredes, Gesso e Lajes)",
             on_click=_aplicar_preset_edicao,
+            args=(cfg,),
             use_container_width=True,
             key="btn_preset_edicao_3d",
         )
         b2.button(
             "👁️ Mostrar Todas as Camadas",
             on_click=_aplicar_preset_completo,
+            args=(cfg,),
             use_container_width=True,
             key="btn_preset_completo_3d",
         )
@@ -227,9 +243,10 @@ def renderizar_aba_3d(
         if len(pavs) > 1:
             empilhar_3d = b3.toggle(
                 f"🏢 Empilhar todos os {len(pavs)} pavimentos no 3D",
-                value=True,
+                value=bool(vis_cfg.get("tog_empilhar_pavimentos_3d", True)),
                 key="tog_empilhar_pavimentos_3d",
             )
+            vis_cfg["tog_empilhar_pavimentos_3d"] = bool(empilhar_3d)
         else:
             b3.caption("Ative ou desative toda a Hidráulica e cada rede de tubulação separadamente abaixo ou na legenda do 3D.")
 
@@ -251,6 +268,8 @@ def renderizar_aba_3d(
         ver_hap = h4.checkbox("🟢 Tubos AP", key="vis3d_hidro_ap", disabled=not ver_hid)
         ver_hpec = h5.checkbox("🚿 Nós/Peças/Caixas", key="vis3d_hidro_pecas", disabled=not ver_hid)
         ver_clash = h6.checkbox("⚠️ Colisões MEP", key="vis3d_clash_mep")
+        for _k_vis in _CHAVES_VIS_3D:
+            vis_cfg[_k_vis] = bool(st.session_state.get(_k_vis, _CHAVES_VIS_3D[_k_vis]))
 
     camadas_ocultas: set[str] = set()
     if not ver_tel:

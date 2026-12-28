@@ -2651,36 +2651,51 @@ def renderizar_aba_passeio_3d(
         "**Clique e arraste** para olhar em **360°** • Use **📦 Exportar .GLB** para abrir a cena humanizada direto no **Blender**."
     )
 
+    pui = cfg.setdefault("estado_ui", {}).setdefault("passeio3d", {})
     c1, c2, c3, c4, c5 = st.columns([1.15, 0.78, 0.90, 0.98, 0.95])
     nomes_ambs = [a["nome"] for a in dados.get("ambientes", [])]
+    op_ambs = ["(Automático — Maior)"] + nomes_ambs
+    amb_salvo = pui.get("passeio3d_amb_ini", op_ambs[0])
+    idx_amb = op_ambs.index(amb_salvo) if amb_salvo in op_ambs else 0
     amb_ini = c1.selectbox(
         "📍 Ambiente inicial:",
-        options=["(Automático — Maior)"] + nomes_ambs,
+        options=op_ambs,
+        index=idx_amb,
         key="passeio3d_amb_ini",
     )
+    pui["passeio3d_amb_ini"] = amb_ini
+
     alt_olhos = c2.number_input(
         "👁️ Olhos (m):",
         min_value=0.80,
         max_value=2.60,
-        value=1.70,
+        value=float(pui.get("passeio3d_alt_olhos", 1.70)),
         step=0.05,
         format="%.2f",
         key="passeio3d_alt_olhos",
     )
+    pui["passeio3d_alt_olhos"] = float(alt_olhos)
+
+    op_qual = ["✨ Médio (HD + 60 FPS)", "💎 Alto (Sombras 2K + Bump)", "⚡ Leve (Máx. FPS)"]
+    q_salva = pui.get("passeio3d_qual_ini", op_qual[0])
     qual_sel = c3.selectbox(
         "🎨 Qualidade:",
-        options=["✨ Médio (HD + 60 FPS)", "💎 Alto (Sombras 2K + Bump)", "⚡ Leve (Máx. FPS)"],
-        index=0,
+        options=op_qual,
+        index=op_qual.index(q_salva) if q_salva in op_qual else 0,
         key="passeio3d_qual_ini",
     )
+    pui["passeio3d_qual_ini"] = qual_sel
     qual_cod = "alto" if "Alto" in qual_sel else ("leve" if "Leve" in qual_sel else "medio")
 
+    op_hor = ["☀️ Meio-dia (12:30)", "🌅 Manhã (08:30)", "🌇 Tarde (16:45)", "🌙 Noite (Luzes Acesas)"]
+    h_salvo = pui.get("passeio3d_hor_ini", op_hor[0])
     hor_sel = c4.selectbox(
         "☀️ Horário / Luz:",
-        options=["☀️ Meio-dia (12:30)", "🌅 Manhã (08:30)", "🌇 Tarde (16:45)", "🌙 Noite (Luzes Acesas)"],
-        index=0,
+        options=op_hor,
+        index=op_hor.index(h_salvo) if h_salvo in op_hor else 0,
         key="passeio3d_hor_ini",
     )
+    pui["passeio3d_hor_ini"] = hor_sel
     hor_cod = "manha" if "Manhã" in hor_sel else ("tarde" if "Tarde" in hor_sel else ("noite" if "Noite" in hor_sel else "meio_dia"))
 
     pavs = dados.get("pavimentos", [])
@@ -2688,9 +2703,10 @@ def renderizar_aba_passeio_3d(
     if len(pavs) > 1 and ui_3d_mod is not None and m3d_mod is not None:
         empilhar = c5.toggle(
             f"🏢 Empilhar {len(pavs)} pav.",
-            value=True,
+            value=bool(pui.get("passeio3d_empilhar", True)),
             key="passeio3d_empilhar",
         )
+        pui["passeio3d_empilhar"] = bool(empilhar)
     else:
         c5.caption("💡 **Q/E** sobe/desce nível • **L** liga/desliga luzes internas.")
 
