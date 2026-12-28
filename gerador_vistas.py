@@ -724,6 +724,7 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         el_alvo["ambiente"] = amb_final
         el_alvo["altura_m"] = round(altura_n, 3)
         el_alvo["rotacao_graus"] = round(float(cmd.get("rotacao_graus", el_alvo.get("rotacao_graus", 0.0))) % 360.0, 1)
+        el_alvo["obs"] = str(cmd.get("obs", el_alvo.get("obs", ""))).strip()
         el_alvo["ativa"] = ativa_n
 
         if aplicar_amb and amb_final:
@@ -902,6 +903,7 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         il_alvo["cy"] = float(cmd.get("cy", il_alvo.get("cy", 2.0)))
         il_alvo["altura_z"] = float(cmd.get("altura_z", il_alvo.get("altura_z", 2.70)))
         il_alvo["rotacao_graus"] = float(cmd.get("rotacao_graus", il_alvo.get("rotacao_graus", 0.0)))
+        il_alvo["obs"] = str(cmd.get("obs", il_alvo.get("obs", ""))).strip()
         il_alvo["ativo"] = bool(cmd.get("ativo", True))
         mgl.normalizar_ponto_iluminacao(il_alvo)
         mel.normalizar_pontos_eletricos_projeto(dados_atual, st.session_state.cfg_global)
@@ -1729,7 +1731,11 @@ dados.setdefault("moveis", [])
 for i_mv, mv_chk in enumerate(dados["moveis"], start=1):
     mmov.normalizar_movel_dict(mv_chk, idx=i_mv)
 pschema.garantir_estrutura_projeto(dados, cfg)
+_tens_110_el = {el.get("id"): 110 for el in dados.get("eletrica", []) if int(el.get("tensao_v") or 0) == 110}
 mel.normalizar_pontos_eletricos_projeto(dados, cfg)
+for _el_110 in dados.get("eletrica", []):
+    if _el_110.get("id") in _tens_110_el:
+        _el_110["tensao_v"] = 110
 
 # Aplica imediatamente qualquer edição enviada pelo clique 3D ou plantas 2D interativas
 if _processar_comando_edicao_3d(dados):

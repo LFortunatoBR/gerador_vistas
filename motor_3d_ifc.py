@@ -770,8 +770,9 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
                     )
                     + f"<br>Quadro: {el.get('quadro_id') or 'QDG'} | Circuito: {el.get('circuito') or '-'}<br>"
                     f"Carga: {el.get('equipamento') or 'TUG'} ({float(el.get('potencia_w', 100)):.0f}W / {int(el.get('tensao_v', 127))}V)<br>"
-                    f"Ambiente: {el.get('ambiente') or '(Sem ambiente)'} | H: {alt_m:.2f}m<br>"
-                    f"<i>Clique na caixa para editar módulos, 20A/220V, comando e carga</i>"
+                    f"Ambiente: {el.get('ambiente') or '(Sem ambiente)'} | H: {alt_m:.2f}m"
+                    + (f"<br>📝 Apoio/Obs: {str(el.get('obs')).strip()}" if str(el.get("obs") or "").strip() else "")
+                    + "<br><i>Clique na caixa para editar módulos, 20A/220V, apoio/obs e carga</i>"
                 ),
             }
         )
@@ -814,6 +815,11 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         malhas["led_indireto"] = gl_3d["malhas"].get("led_indireto", [])
         malhas["iluminacao"] = gl_3d["malhas"].get("iluminacao", [])
         pontos_iluminacao = gl_3d.get("pontos_iluminacao", [])
+        obs_ilu_map = {str(x.get("id", "")): str(x.get("obs") or "").strip() for x in dados.get("iluminacao", [])}
+        for _pi in pontos_iluminacao:
+            _ob_i = obs_ilu_map.get(str(_pi.get("id", "")), "")
+            if _ob_i and "Apoio/Obs" not in str(_pi.get("info", "")):
+                _pi["info"] = f"{_pi.get('info', '')}<br>📝 Apoio/Obs: {_ob_i}"
 
     # 10. Ar-Condicionado / HVAC (motores/motor_infra_hvac.py)
     pontos_hvac = []
