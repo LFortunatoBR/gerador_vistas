@@ -1752,6 +1752,16 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
             except Exception:
                 pot_val = None
 
+        z_raw = cmd.get("altura_z")
+        z_val = None
+        if z_raw is not None and str(z_raw).strip() != "":
+            try:
+                z_f = float(z_raw)
+                if math.isfinite(z_f) and z_f > 0.0:
+                    z_val = z_f
+            except Exception:
+                z_val = None
+
         ok_g, msg_g = aplicar_ligacao_grupo_luminarias(
             dados,
             luminarias_ids=ilums_sel,
@@ -1763,6 +1773,7 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
             modelo_luminaria=str(cmd.get("modelo_luminaria") or "").strip() or None,
             potencia_w=pot_val,
             temp_cor=str(cmd.get("temp_cor") or "").strip() or None,
+            altura_z=z_val,
         )
         return ok_g, msg_g, raw_json
 
@@ -2182,6 +2193,7 @@ def aplicar_ligacao_grupo_luminarias(
     modelo_luminaria: str | None = None,
     potencia_w: float | None = None,
     temp_cor: str | None = None,
+    altura_z: float | None = None,
 ) -> tuple[bool, str]:
     """
     Aplica ligação (Simples, Simples em Série, Three-Way/Four-Way Simples ou Série),
@@ -2221,6 +2233,14 @@ def aplicar_ligacao_grupo_luminarias(
         except Exception:
             pot_novo = None
     cor_nova = str(temp_cor or "").strip()
+    z_novo = None
+    if altura_z is not None:
+        try:
+            zf_v = float(altura_z)
+            if math.isfinite(zf_v) and zf_v > 0.0:
+                z_novo = round(max(0.20, min(30.0, zf_v)), 2)
+        except Exception:
+            z_novo = None
     cat = injetar_modelos_em_catalogo_infra() if mod_novo else {}
 
     por_id = {x["id"]: x for x in dados.get("iluminacao", [])}
@@ -2255,6 +2275,8 @@ def aplicar_ligacao_grupo_luminarias(
             il["potencia_w"] = pot_novo
         if cor_nova:
             il["temp_cor"] = cor_nova
+        if z_novo is not None:
+            il["altura_z"] = z_novo
         if not quadro_ef:
             quadro_ef = str(il.get("quadro_id") or "QDG").strip() or "QDG"
         if not circuito_ef:
@@ -2277,6 +2299,8 @@ def aplicar_ligacao_grupo_luminarias(
         extras_msg.append(f"Pot: {pot_novo:.1f}W")
     if cor_nova:
         extras_msg.append(f"Cor: {cor_nova.split(' ')[0]}")
+    if z_novo is not None:
+        extras_msg.append(f"Z: {z_novo:.2f}m")
     suf = f" • {' | '.join(extras_msg)}" if extras_msg else ""
     return alterados > 0, f"🔗 Ligação [{tecla or 'Auto'}] ({tl}): {', '.join(ints_ok) or 'Sem interruptor'} ➔ {', '.join(lums_ok)}{suf} gravada!"
 
