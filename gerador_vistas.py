@@ -110,6 +110,7 @@ if "versao_editor_hidro" not in st.session_state:
 if "versao_editor_hum" not in st.session_state:
     st.session_state.versao_editor_hum = 0
 mrcp.injetar_modelos_em_catalogo_infra()
+mrcp.corrigir_canvas_distorcido_infra_2d(mpi2d, mp2d)
 if "ultimo_cmd_hum_proc" not in st.session_state:
     st.session_state.ultimo_cmd_hum_proc = ""
 if "ultimo_cmd_rcp_proc" not in st.session_state:
