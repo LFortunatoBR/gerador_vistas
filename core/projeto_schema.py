@@ -33,6 +33,7 @@ CHAVES_ELEMENTOS_PAVIMENTO = (
     "hidro_pontos",
     "hidro_ligacoes",
     "detalhes_executivo",
+    "cftv_cameras",
 )
 
 

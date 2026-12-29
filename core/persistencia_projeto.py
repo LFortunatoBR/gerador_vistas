@@ -25,6 +25,7 @@ VERSOES_EDITORES = (
     "versao_editor_marm",
     "versao_editor_hidro",
     "versao_editor_hum",
+    "versao_editor_cftv",
     "versao_widgets_dxf",
 )
 
@@ -59,6 +60,8 @@ PREFIXOS_WIDGETS_LIMPAR = (
     "gv_macro_seg_",
     "gv_macro_radio_",
     "txt_nome_proj_neon_sb",
+    "rcp_",
+    "cftv_",
 )
 
 
@@ -69,6 +72,7 @@ def garantir_estado_ui(cfg_global: dict) -> dict:
     ui.setdefault("mapa_calor", {})
     ui.setdefault("reforma", {})
     ui.setdefault("eletrica", {})
+    ui.setdefault("rcp", {})
     ui.setdefault("macro_modulo", "🏛️ 1. Arquitetura & Legal")
     return ui
 
