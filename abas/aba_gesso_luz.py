@@ -21,6 +21,11 @@ try:
 except Exception:
     mrcp = None
 
+try:
+    from motores import motor_caderno_rcp_pdf as mrcp_pdf
+except Exception:
+    mrcp_pdf = None
+
 
 def _proximo_id_gesso(dados: dict) -> str:
     nums = []
@@ -445,8 +450,8 @@ def renderizar_aba_gesso_luz(dados: dict, cfg: dict, limpar_cache_fn=None) -> No
 
                 mgl.normalizar_gesso_complexo(gs_sel, dados=dados, cfg_global=cfg)
 
-                b_sync1, b_sync2 = st.columns([1.2, 1.0])
-                if amb_obj and b_sync1.button(f"🔄 Aplicar Forro +{gs_sel['altura_forro_principal']:.2f}m no Ambiente '{amb_sel}'", use_container_width=True, key=f"gs_sync_amb_{gid}"):
+                b_sync1, b_sync2, b_sync3 = st.columns([1.15, 0.95, 1.05])
+                if amb_obj and b_sync1.button(f"🔄 Aplicar Forro +{gs_sel['altura_forro_principal']:.2f}m em '{amb_sel}'", use_container_width=True, key=f"gs_sync_amb_{gid}"):
                     amb_obj["tem_gesso"] = True
                     amb_obj["altura_gesso"] = round(max(1.50, gs_sel["altura_forro_principal"] - z_piso_a), 3)
                     amb_obj["espessura_gesso"] = float(gs_sel["espessura_placa"])
@@ -457,13 +462,24 @@ def renderizar_aba_gesso_luz(dados: dict, cfg: dict, limpar_cache_fn=None) -> No
                     st.rerun()
                 dxf_det = mgl.exportar_detalhamento_gesso_dxf(dados, cfg, amb_sel, gs_sel)
                 b_sync2.download_button(
-                    f"⬇️ Baixar Detalhamento do Gesso ({gid}.dxf)",
+                    f"⬇️ Detalhe CAD ({gid}.dxf)",
                     data=dxf_det,
                     file_name=f"DETALHE_GESSO_{gid}_{amb_sel.replace(' ', '_')}.dxf",
                     mime="application/dxf",
                     use_container_width=True,
                     key=f"dl_dxf_gs_{gid}",
                 )
+                if mrcp_pdf is not None and hasattr(mrcp_pdf, "gerar_pdf_a3_detalhamento_gesso"):
+                    pdf_gs_amb = mrcp_pdf.gerar_pdf_a3_detalhamento_gesso(dados, cfg, ambiente_filtro=amb_sel)
+                    b_sync3.download_button(
+                        f"📄 Prancha A3 — {amb_sel} (.PDF)",
+                        data=pdf_gs_amb,
+                        file_name=f"PRANCHA_A3_GESSO_{amb_sel.replace(' ', '_')}.pdf",
+                        mime="application/pdf",
+                        type="primary",
+                        use_container_width=True,
+                        key=f"dl_pdf_a3_gs_{gid}",
+                    )
 
         col_pl, col_ct = st.columns([1.05, 1.15])
         with col_pl:
