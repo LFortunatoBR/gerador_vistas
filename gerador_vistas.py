@@ -35,6 +35,8 @@ except Exception:
 from motores import motor_eletrica_nbr5410 as mel
 from motores import motor_eletrica_cargas_circuitos as mcirc
 from motores import motor_gesso_iluminacao as mgl
+from motores import motor_planta_refletida_teto as mrcp
+from motores import motor_cftv as mcftv
 from motores import motor_hidraulica as mhidro
 from motores import motor_humanizacao as mhum
 from motores import motor_infra_hvac as mhvac
@@ -46,6 +48,8 @@ from abas import aba_caderno_executivo as ui_caderno
 from abas import aba_eletrica_nbr5410 as ui_ele_nbr
 from abas import aba_esquadrias as ui_esq
 from abas import aba_gesso_luz as ui_gesso
+from abas import aba_planta_refletida_teto as ui_rcp
+from abas import aba_cftv as ui_cftv
 from abas import aba_hidraulica as ui_hidro
 from abas import aba_humanizacao as ui_hum
 from abas import aba_hvac_analises as ui_hvac
@@ -105,8 +109,15 @@ if "versao_editor_hidro" not in st.session_state:
     st.session_state.versao_editor_hidro = 0
 if "versao_editor_hum" not in st.session_state:
     st.session_state.versao_editor_hum = 0
+mrcp.injetar_modelos_em_catalogo_infra()
 if "ultimo_cmd_hum_proc" not in st.session_state:
     st.session_state.ultimo_cmd_hum_proc = ""
+if "ultimo_cmd_rcp_proc" not in st.session_state:
+    st.session_state.ultimo_cmd_rcp_proc = ""
+if "ultimo_cmd_cftv_proc" not in st.session_state:
+    st.session_state.ultimo_cmd_cftv_proc = ""
+if "versao_editor_cftv" not in st.session_state:
+    st.session_state.versao_editor_cftv = 0
 if "versao_widgets_dxf" not in st.session_state:
     st.session_state.versao_widgets_dxf = 0
 if "historico_ambientes" not in st.session_state:
@@ -539,7 +550,7 @@ def _renomear_ambiente_em_todo_projeto(dados_atual: dict, nome_antigo: str, nome
     for el in dados_atual.get("eletrica", []):
         if el.get("ambiente") == nome_antigo:
             el["ambiente"] = novo
-    for ch_extra in ("moveis", "gesso_complexo", "iluminacao", "hvac", "quadros_eletricos", "marmoraria", "hidro_nos", "hidro_pontos", "humanizacao"):
+    for ch_extra in ("moveis", "gesso_complexo", "iluminacao", "hvac", "quadros_eletricos", "marmoraria", "hidro_nos", "hidro_pontos", "humanizacao", "cftv_cameras"):
         for it in dados_atual.get(ch_extra, []):
             if it.get("ambiente") == nome_antigo:
                 it["ambiente"] = novo
@@ -1278,6 +1289,8 @@ def _defaults_layer_com_memoria(chave: str, layers_disp: list[str], sugestoes: d
         return mel.sugerir_layers_quadros_eletricos(layers_disp)
     if chave == "hidraulica":
         return mhidro.sugerir_layers_hidraulica(layers_disp)
+    if chave == "iluminacao":
+        return mrcp.sugerir_layers_iluminacao(layers_disp)
     sug_cat = sugestoes.get(chave, [])
     if chave == "paredes" and not sug_cat:
         return layers_disp[:1]
@@ -1548,6 +1561,12 @@ with st.sidebar:
             default=_defaults_layer_com_memoria("hidraulica", layers_disp, sug, mapa_salvo),
             key=f"ms_hidro_{vw}",
         )
+        l_iluminacao = st.multiselect(
+            "Luminárias / Iluminação (Blocos / Pontos - Opcional)",
+            layers_disp,
+            default=_defaults_layer_com_memoria("iluminacao", layers_disp, sug, mapa_salvo),
+            key=f"ms_ilum_{vw}",
+        )
         l_textos = st.multiselect(
             "Textos de Ambientes",
             layers_disp,
@@ -1569,6 +1588,7 @@ with st.sidebar:
             "eletrica": l_eletrica,
             "quadros_eletricos": l_quadros_ele,
             "hidraulica": l_hidraulica,
+            "iluminacao": l_iluminacao,
             "textos": l_textos,
         }
 
@@ -1611,6 +1631,9 @@ with st.sidebar:
                     if qds_ext:
                         dados_sync["quadros_eletricos"] = qds_ext
                     nos_h_ext, pts_h_ext = mhidro.extrair_hidraulica_completa_dxf(st.session_state.dxf_bytes, l_hidraulica, cfg_global=st.session_state.cfg_global, escala=escala, ambientes=dados_sync.get("ambientes", []))
+                    ilum_ext_dxf = mrcp.extrair_iluminacao_dxf(dxf_proc, l_iluminacao, escala=escala, ambientes=dados_sync.get("ambientes", []), cfg_global=st.session_state.cfg_global, mdxf_mod=mdxf)
+                    if ilum_ext_dxf:
+                        mrcp.mesclar_iluminacao_extraida_no_projeto(dados_sync, ilum_ext_dxf)
                 if nos_h_ext or pts_h_ext:
                     mhidro.mesclar_hidraulica_extraida_no_projeto(dados_sync, st.session_state.cfg_global, nos_h_ext, pts_h_ext)
                 ui_pav.aplicar_dxf_no_pavimento_ativo(st.session_state.dados_planta, dados_sync, st.session_state.cfg_global, preservar_moveis=True)
@@ -1653,6 +1676,9 @@ with st.sidebar:
                     if qds_ext:
                         dados_zero["quadros_eletricos"] = qds_ext
                     nos_h_ext, pts_h_ext = mhidro.extrair_hidraulica_completa_dxf(st.session_state.dxf_bytes, l_hidraulica, cfg_global=st.session_state.cfg_global, escala=escala, ambientes=dados_zero.get("ambientes", []))
+                    ilum_ext_dxf = mrcp.extrair_iluminacao_dxf(dxf_proc, l_iluminacao, escala=escala, ambientes=dados_zero.get("ambientes", []), cfg_global=st.session_state.cfg_global, mdxf_mod=mdxf)
+                    if ilum_ext_dxf:
+                        mrcp.mesclar_iluminacao_extraida_no_projeto(dados_zero, ilum_ext_dxf)
                 if nos_h_ext or pts_h_ext:
                     mhidro.mesclar_hidraulica_extraida_no_projeto(dados_zero, st.session_state.cfg_global, nos_h_ext, pts_h_ext)
                 ui_pav.aplicar_dxf_no_pavimento_ativo(st.session_state.dados_planta, dados_zero, st.session_state.cfg_global, preservar_moveis=False)
@@ -1691,6 +1717,9 @@ with st.sidebar:
                     if qds_ext:
                         st.session_state.dados_planta["quadros_eletricos"] = qds_ext
                     nos_h_ext, pts_h_ext = mhidro.extrair_hidraulica_completa_dxf(st.session_state.dxf_bytes, l_hidraulica, cfg_global=st.session_state.cfg_global, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []))
+                    ilum_ext_dxf = mrcp.extrair_iluminacao_dxf(dxf_proc, l_iluminacao, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []), cfg_global=st.session_state.cfg_global, mdxf_mod=mdxf)
+                    if ilum_ext_dxf:
+                        mrcp.mesclar_iluminacao_extraida_no_projeto(st.session_state.dados_planta, ilum_ext_dxf)
                 if nos_h_ext or pts_h_ext:
                     mhidro.mesclar_hidraulica_extraida_no_projeto(st.session_state.dados_planta, st.session_state.cfg_global, nos_h_ext, pts_h_ext)
                 st.session_state.operacoes_ambientes = []
@@ -1775,6 +1804,36 @@ if ok_hum_2d:
     st.toast(msg_hum_2d, icon="🛋️")
     st.rerun()
 
+ok_rcp_2d, msg_rcp_2d, ult_rcp = mrcp.processar_comando_rcp_2d(
+    dados,
+    st.session_state.get("bridge_rcp_2d_input", ""),
+    st.session_state.get("ultimo_cmd_rcp_proc", ""),
+    cfg_global=cfg,
+)
+if ult_rcp != st.session_state.get("ultimo_cmd_rcp_proc", ""):
+    st.session_state.ultimo_cmd_rcp_proc = ult_rcp
+if ok_rcp_2d:
+    st.session_state.versao_editor_ilum += 1
+    st.session_state.versao_editor_ele += 1
+    _limpar_cache_lotes()
+    st.toast(msg_rcp_2d, icon="💡")
+    st.rerun()
+
+ok_cftv_2d, msg_cftv_2d, ult_cftv = mcftv.processar_comando_cftv_2d(
+    dados,
+    cfg,
+    st.session_state.get("bridge_cftv_2d_input", ""),
+    st.session_state.get("ultimo_cmd_cftv_proc", ""),
+)
+if ult_cftv != st.session_state.get("ultimo_cmd_cftv_proc", ""):
+    st.session_state.ultimo_cmd_cftv_proc = ult_cftv
+if ok_cftv_2d:
+    st.session_state.versao_editor_cftv += 1
+    st.session_state.versao_editor_ele += 1
+    _limpar_cache_lotes()
+    st.toast(msg_cftv_2d, icon="📹")
+    st.rerun()
+
 # Cabeçalho White-Label do Escritório (Logo, Obra, Cliente, Revisão)
 ecfg.renderizar_cabecalho_escritorio(st, cfg, dados)
 
@@ -1817,6 +1876,7 @@ dados_ativos = {
     "hidro_nos": dados.get("hidro_nos", []),
     "hidro_pontos": [hp for hp in dados.get("hidro_pontos", []) if hp.get("ativo", True)],
     "hidro_ligacoes": [lg for lg in dados.get("hidro_ligacoes", []) if lg.get("ativo", True)],
+    "cftv_cameras": [cm for cm in dados.get("cftv_cameras", []) if cm.get("ativo", True)],
     "telhados": [t for t in dados.get("telhados", []) if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"],
 }
 
@@ -3137,12 +3197,13 @@ if macro_sel == MACRO_MODULOS[0]:
         _render_aba_param_inline()
 
 elif macro_sel == MACRO_MODULOS[1]:
-    t_hum, t_mov, t_mrm, t_pag, t_ges = st.tabs([
+    t_hum, t_mov, t_mrm, t_pag, t_ges, t_rcp = st.tabs([
         "🛋️ Humanização 2D / 3D",
         "🪑 Móveis & Marcenaria",
         "🪨 Marmoraria (Pedras)",
         "🧱 Paginação & Pintura",
         "💡 Gesso Complexo & Iluminação",
+        "🌟 Planta Refletida de Teto (RCP)",
     ])
     with t_hum:
         pschema.executar_aba_segura(st, "Humanização 2D / 3D", ui_hum.renderizar_aba_humanizacao, dados, cfg, mmov, _limpar_cache_lotes)
@@ -3154,12 +3215,15 @@ elif macro_sel == MACRO_MODULOS[1]:
         pschema.executar_aba_segura(st, "Paginação & Pintura", ui_pag.renderizar_aba_paginacao_revestimentos, dados, cfg, _limpar_cache_lotes)
     with t_ges:
         pschema.executar_aba_segura(st, "Gesso & Iluminação", ui_gesso.renderizar_aba_gesso_luz, dados, cfg, _limpar_cache_lotes)
+    with t_rcp:
+        pschema.executar_aba_segura(st, "Planta Refletida de Teto (RCP)", ui_rcp.renderizar_aba_planta_refletida_teto, dados, cfg, mdxf, _limpar_cache_lotes)
 
 elif macro_sel == MACRO_MODULOS[2]:
-    t_ele, t_hid, t_ac = st.tabs([
+    t_ele, t_hid, t_ac, t_cftv = st.tabs([
         "⚡ Elétrica & NBR 5410",
         "💧 Hidráulica (AF / AQ / ESG / AP)",
         "❄️ AC & Análises (Lux / BTU)",
+        "📹 Câmeras & CFTV",
     ])
     with t_ele:
         pschema.executar_aba_segura(st, "Elétrica & NBR 5410", ui_ele_nbr.renderizar_aba_eletrica_nbr5410, dados, cfg, _limpar_cache_lotes)
@@ -3167,6 +3231,8 @@ elif macro_sel == MACRO_MODULOS[2]:
         pschema.executar_aba_segura(st, "Hidráulica (AF / AQ / ESG / AP)", ui_hidro.renderizar_aba_hidraulica, dados, cfg, _limpar_cache_lotes)
     with t_ac:
         pschema.executar_aba_segura(st, "AC & Análises", ui_hvac.renderizar_aba_hvac_analises, dados, cfg, _limpar_cache_lotes)
+    with t_cftv:
+        pschema.executar_aba_segura(st, "Câmeras & CFTV", ui_cftv.renderizar_aba_cftv, dados, cfg, _limpar_cache_lotes)
 
 elif macro_sel == MACRO_MODULOS[3]:
     t_pas, t_cal = st.tabs([

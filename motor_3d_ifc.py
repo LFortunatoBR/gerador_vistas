@@ -75,6 +75,16 @@ try:
 except Exception:
     mesp = None
 
+try:
+    from motores import motor_planta_refletida_teto as mrcp
+except Exception:
+    mrcp = None
+
+try:
+    from motores import motor_cftv as mcftv
+except Exception:
+    mcftv = None
+
 
 # ==============================================================================
 # UTILITÁRIOS GEOMÉTRICOS 3D (VÉRTICES MÍNIMOS / PRISMAS QUADRILÁTEROS)
@@ -497,6 +507,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "marmoraria": [],
         "hidro_equipamentos": [],
         "hidro_pontos": [],
+        "cftv": [],
         "telhado": [],
         "telhado_oitoes": [],
     }
@@ -836,6 +847,11 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
             _ob_i = obs_ilu_map.get(str(_pi.get("id", "")), "")
             if _ob_i and "Apoio/Obs" not in str(_pi.get("info", "")):
                 _pi["info"] = f"{_pi.get('info', '')}<br>📝 Apoio/Obs: {_ob_i}"
+    if mrcp is not None and dados.get("iluminacao"):
+        try:
+            malhas["iluminacao"].extend(mrcp.gerar_malhas_3d_iluminacao_extra(dados))
+        except Exception:
+            pass
 
     # 10. Ar-Condicionado / HVAC (motores/motor_infra_hvac.py)
     pontos_hvac = []
@@ -892,6 +908,16 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         except Exception:
             colisoes_mep = []
 
+    # 10f. Sistema de Câmeras de Segurança (CFTV — Blocos 3D, Cones FOV e Cabos)
+    cftv_3d = {"pontos_cameras": [], "rotas_cabos_3d": [], "rota_tomada_3d": None, "cones_3d": []}
+    if mcftv is not None and dados.get("cftv_cameras"):
+        try:
+            res_cf = mcftv.gerar_malhas_3d_cftv(dados, cfg_global)
+            malhas["cftv"] = res_cf.get("malhas", [])
+            cftv_3d = res_cf
+        except Exception:
+            pass
+
     # 11. Múltiplos Telhados
     telhado_info = gerar_geometria_telhados(dados, cfg_global, z_base_padrao=z_topo_laje)
     malhas["telhado"] = telhado_info["faces"]
@@ -917,6 +943,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "colisoes_mep": colisoes_mep,
         "humanizacao_3d": humanizacao_3d,
         "pontos_humanizacao": pontos_humanizacao,
+        "cftv_3d": cftv_3d,
     }
 
 
@@ -1083,6 +1110,7 @@ def criar_figura_3d_plotly(
         ("marmoraria", "Marmoraria / Pedras (Bancadas, Ilhargas, Soleiras)", "#334155", 0.88, "#0f172a", 2.0, True),
         ("hidro_equipamentos", "Hidráulica: Reservatório / Caixas / Conexões", "#0284c7", 0.36, "#0c4a6e", 1.4, True),
         ("hidro_pontos", "Hidráulica: Pontos / Conexões Sanitárias", "#38bdf8", 0.42, "#0369a1", 1.3, True),
+        ("cftv", "📹 Câmeras CFTV & Caixa 4x2 Central", "#10b981", 0.90, "#064e3b", 2.0, True),
     ]
 
     for chave, nome_leg, cor, opac, cor_borda, larg_borda, vis in camadas_extras:
@@ -1355,6 +1383,62 @@ def criar_figura_3d_plotly(
             )
         )
 
+    # 8c-2. Câmeras CFTV (Marcadores, Cones 3D e Cabos até Caixa 4x2 + Tomada)
+    if "cftv" not in ocultas:
+        cf3 = modelo_3d.get("cftv_3d") or {}
+        pts_cf = cf3.get("pontos_cameras") or []
+        if pts_cf:
+            fig.add_trace(
+                go.Scatter3d(
+                    x=[p["x"] for p in pts_cf],
+                    y=[p["y"] for p in pts_cf],
+                    z=[p["z"] for p in pts_cf],
+                    mode="markers+text",
+                    text=[p["id"] for p in pts_cf],
+                    textposition="top center",
+                    textfont=dict(size=9.5, color="#059669"),
+                    marker=dict(size=8, color=["#10b981" if p.get("cabeada") else "#a855f7" for p in pts_cf], symbol="diamond", line=dict(color="#fef08a", width=1.6)),
+                    hovertext=[p["info"] for p in pts_cf],
+                    hoverinfo="text",
+                    legendgroup="cftv", showlegend=False,
+                    name="📹 Câmeras CFTV",
+                )
+            )
+        rot_cf = cf3.get("rotas_cabos_3d") or []
+        if rot_cf:
+            cx_f, cy_f, cz_f = [], [], []
+            for r in rot_cf:
+                for pt in r.get("pts_3d", []):
+                    cx_f.append(pt[0]); cy_f.append(pt[1]); cz_f.append(pt[2])
+                cx_f.append(None); cy_f.append(None); cz_f.append(None)
+            rt_t = cf3.get("rota_tomada_3d")
+            if rt_t:
+                for pt in rt_t.get("pts_3d", []):
+                    cx_f.append(pt[0]); cy_f.append(pt[1]); cz_f.append(pt[2])
+                cx_f.append(None); cy_f.append(None); cz_f.append(None)
+            fig.add_trace(
+                go.Scatter3d(
+                    x=cx_f, y=cy_f, z=cz_f, mode="lines",
+                    line=dict(color="#10b981", width=3.5),
+                    name="📹 Cabos CFTV (Câmeras ➔ Caixa 4x2 ➔ Tomada)",
+                    legendgroup="cftv", hoverinfo="skip",
+                )
+            )
+        cones_cf = cf3.get("cones_3d") or []
+        if cones_cf:
+            kx, ky, kz = [], [], []
+            for seg in cones_cf:
+                kx.extend([seg[0][0], seg[1][0], None])
+                ky.extend([seg[0][1], seg[1][1], None])
+                kz.extend([seg[0][2], seg[1][2], None])
+            fig.add_trace(
+                go.Scatter3d(
+                    x=kx, y=ky, z=kz, mode="lines",
+                    line=dict(color="#34d399", width=1.5, dash="dash"),
+                    legendgroup="cftv", showlegend=False, hoverinfo="skip",
+                )
+            )
+
     # 8d. Marcadores de Colisões 3D (Confrontação Elétrica × Hidráulica)
     if "colisoes_mep" not in ocultas:
         cls_mep = modelo_3d.get("colisoes_mep", [])
@@ -1510,6 +1594,7 @@ def exportar_maquete_3d_dxf(modelo_3d: dict) -> bytes:
         "marmoraria": ("3D_MARMORARIA", 250),
         "hidro_equipamentos": ("3D_HIDRO_EQUIP", 5),
         "hidro_pontos": ("3D_HIDRO_PONTOS", 4),
+        "cftv": ("3D_CFTV_CAMERAS", 3),
     }
 
     for layer, cor in list(mapa_layers.values()) + [("3D_TELHADO", 14), ("3D_TELHADO_OITOES", 8)]:

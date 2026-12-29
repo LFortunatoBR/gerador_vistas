@@ -188,7 +188,12 @@ def _montar_catalogos(dados: dict, opcoes_ele_4x2=None, opcoes_ele_4x4=None) -> 
         "cooktops": list(getattr(cmarm, "OPCOES_TIPO_COOKTOP", ["Sem Cooktop", "Cooktop 4 Bocas (56x48)", "Cooktop 5 Bocas (73x48)"])),
     }
 
-    # Catálogo Iluminação
+    # Catálogo Iluminação (inclui Ventilador de Teto c/ Luminária e Refletores Quintal)
+    try:
+        from motores import motor_planta_refletida_teto as _mrcp_cat
+        _mrcp_cat.injetar_modelos_em_catalogo_infra()
+    except Exception:
+        _mrcp_cat = None
     lum_specs = {}
     if cinfra is not None and hasattr(cinfra, "CATALOGO_LUMINARIAS"):
         for k_l, v_l in cinfra.CATALOGO_LUMINARIAS.items():
@@ -205,6 +210,10 @@ def _montar_catalogos(dados: dict, opcoes_ele_4x2=None, opcoes_ele_4x4=None) -> 
             "Plafon LED Sobrepor 24W": {"potencia_w": 24.0, "fluxo_lm": 2100.0, "temp_cor": "4000K (Branco Neutro)", "tensao": "Bivolt", "linear": False},
             "Perfil LED Embutido 24V 18W/m": {"potencia_w": 18.0, "fluxo_lm": 1600.0, "temp_cor": "3000K (Branco Quente)", "tensao": "24V", "linear": True},
         }
+    if _mrcp_cat is not None:
+        for _kl, _vl in _mrcp_cat.NOVOS_MODELOS_ILUMINACAO.items():
+            if _kl not in lum_specs:
+                lum_specs[_kl] = {"potencia_w": float(_vl.get("potencia_w", 30.0)), "fluxo_lm": float(_vl.get("fluxo_lm", 2500.0)), "temp_cor": str(_vl.get("temp_cor", "4000K (Branco Neutro)")), "tensao": str(_vl.get("tensao", "Bivolt")), "linear": bool(_vl.get("linear", False))}
     cat_ilu = {
         "modelos": list(lum_specs.keys()),
         "specs": lum_specs,
