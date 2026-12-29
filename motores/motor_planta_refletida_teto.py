@@ -78,12 +78,52 @@ NOVOS_MODELOS_ILUMINACAO = {
 
 OPCOES_TIPO_LIGACAO_ILUM = [
     "Simples (1 Interruptor)",
-    "Em Série / Grupo (Múltiplas Luminárias)",
-    "Three-Way / Paralelo (2 Interruptores)",
-    "Four-Way / Intermediário (3+ Interruptores)",
+    "Simples em Série / Grupo (Múltiplas Luminárias)",
+    "Three-Way Simples (2 Interruptores)",
+    "Three-Way em Série / Grupo (2 Interruptores • Múltiplas Luminárias)",
+    "Four-Way Simples (3+ Interruptores)",
+    "Four-Way em Série / Grupo (3+ Interruptores • Múltiplas Luminárias)",
     "Sensor de Presença / Fotocélula",
     "Direto no Quadro (Sem Interruptor)",
 ]
+
+_ALIASES_TIPO_LIGACAO = {
+    "Simples em Série / Grupo (Múltiplas Luminárias)": "Simples em Série / Grupo (Múltiplas Luminárias)",
+    "Three-Way em Série / Grupo (2 Interruptores • Múltiplas Luminárias)": "Three-Way Simples (2 Interruptores)",
+    "Four-Way em Série / Grupo (3+ Interruptores • Múltiplas Luminárias)": "Four-Way Simples (3+ Interruptores)",
+}
+
+
+def normalizar_tipo_ligacao_rcp(tipo_raw: str, n_lums: int = 1, n_ints: int = 1) -> str:
+    """Normaliza tipos legados e atuais preservando a distinção Simples vs Em Série para 1-Way, 3-Way e 4-Way."""
+    tl = str(tipo_raw or "").strip()
+    if tl in OPCOES_TIPO_LIGACAO_ILUM:
+        return tl
+    if tl in _ALIASES_TIPO_LIGACAO:
+        base = _ALIASES_TIPO_LIGACAO[tl]
+        if n_lums > 1:
+            if "Three-Way" in base:
+                return "Three-Way em Série / Grupo (2 Interruptores • Múltiplas Luminárias)"
+            if "Four-Way" in base:
+                return "Four-Way em Série / Grupo (3+ Interruptores • Múltiplas Luminárias)"
+        return base
+    tu = _norm(tl)
+    eh_ser = ("SERIE" in tu) or ("GRUPO" in tu) or (n_lums > 1 and "SIMPLES" not in tu)
+    if "FOUR" in tu or "4W" in tu or "INTERMED" in tu:
+        return OPCOES_TIPO_LIGACAO_ILUM[5] if eh_ser else OPCOES_TIPO_LIGACAO_ILUM[4]
+    if "THREE" in tu or "3W" in tu or "PARALEL" in tu:
+        return OPCOES_TIPO_LIGACAO_ILUM[3] if eh_ser else OPCOES_TIPO_LIGACAO_ILUM[2]
+    if "SERIE" in tu or "GRUPO" in tu:
+        return OPCOES_TIPO_LIGACAO_ILUM[1]
+    if "SENSOR" in tu or "FOTOCEL" in tu:
+        return OPCOES_TIPO_LIGACAO_ILUM[6]
+    if "DIRETO" in tu:
+        return OPCOES_TIPO_LIGACAO_ILUM[7]
+    if n_ints >= 3:
+        return OPCOES_TIPO_LIGACAO_ILUM[5] if n_lums > 1 else OPCOES_TIPO_LIGACAO_ILUM[4]
+    if n_ints == 2:
+        return OPCOES_TIPO_LIGACAO_ILUM[3] if n_lums > 1 else OPCOES_TIPO_LIGACAO_ILUM[2]
+    return OPCOES_TIPO_LIGACAO_ILUM[0]
 
 OPCOES_TEMP_COR_RCP = [
     "2700K (Extra Quente)",
@@ -591,10 +631,11 @@ def normalizar_campos_rcp_iluminacao(dados: dict) -> None:
         il.setdefault("temp_cor", "3000K (Branco Quente)")
         il.setdefault("obs", "")
         il.setdefault("tecla_comando", "")
-        tl = str(il.get("tipo_ligacao") or OPCOES_TIPO_LIGACAO_ILUM[0])
-        if tl not in OPCOES_TIPO_LIGACAO_ILUM:
-            tl = OPCOES_TIPO_LIGACAO_ILUM[0]
-        il["tipo_ligacao"] = tl
+        il["tipo_ligacao"] = normalizar_tipo_ligacao_rcp(
+            il.get("tipo_ligacao", ""),
+            n_lums=2 if str(il.get("serie_anterior_id") or "").strip() else 1,
+            n_ints=len(il.get("interruptores_ids") or []),
+        )
         ints = il.get("interruptores_ids")
         if not isinstance(ints, list):
             ints = []
@@ -625,8 +666,136 @@ def normalizar_campos_rcp_iluminacao(dados: dict) -> None:
             il["formato_perfil"] = ""
 
 
+def _contar_teclas_funcao_el(el: dict) -> int:
+    """Estima a quantidade de interruptores (teclas) de uma caixa 4x2 ou 4x4."""
+    n_man = int(el.get("n_teclas_manual") or 0)
+    if n_man >= 1:
+        return max(1, min(12, n_man))
+    fu = _norm(el.get("funcao", ""))
+    n_t = 1
+    m_n = re.search(r"(\d+)\s*(?:INTERR|TECLA)", fu)
+    if m_n:
+        n_t = int(m_n.group(1))
+    elif "SEXTUPL" in fu:
+        n_t = 6
+    elif "QUINTUPL" in fu:
+        n_t = 5
+    elif "QUADRUPL" in fu:
+        n_t = 4
+    elif "TRIPL" in fu:
+        n_t = 3
+    elif "DUPL" in fu:
+        n_t = 2
+    tc_salvo = el.get("teclas_config")
+    if isinstance(tc_salvo, list) and len(tc_salvo) > n_t:
+        n_t = len(tc_salvo)
+    return max(1, min(12, n_t))
+
+
+def obter_teclas_config_caixa(dados: dict, el: dict) -> list[dict]:
+    """
+    Retorna a configuração individual de cada interruptor (Tecla 1, Tecla 2, ..., Tecla N)
+    dentro de uma mesma caixa 4x2 ou 4x4 — cada um com seu próprio Quadro de Luz, Circuito,
+    Tecla, Tipo de Ligação (Simples / Série / 3-Way Simples ou Série / 4-Way Simples ou Série),
+    Interruptores Parceiros e Luminárias comandadas.
+    """
+    el_id = str(el.get("id") or "")
+    n_teclas = _contar_teclas_funcao_el(el)
+    q_default = str(el.get("quadro_id") or "QDG").strip()
+    if q_default.upper().startswith("SEM ") or not q_default:
+        q_default = "QDG"
+    c_default = str(el.get("circuito") or "IL01").strip().upper() or "IL01"
+
+    lums_ativas = [il for il in dados.get("iluminacao", []) if il.get("ativo", True)]
+    grupos_por_tecla: dict[str, list[dict]] = {}
+    for il in lums_ativas:
+        if el_id in (il.get("interruptores_ids") or []):
+            tk = str(il.get("tecla_comando") or "").strip() or f"({il['id']})"
+            grupos_por_tecla.setdefault(tk, []).append(il)
+
+    slots_out: list[dict] = []
+    tc_salvo = el.get("teclas_config")
+    usados_teclas = set()
+
+    if isinstance(tc_salvo, list) and tc_salvo:
+        for idx_s, s_raw in enumerate(tc_salvo, start=1):
+            if not isinstance(s_raw, dict):
+                continue
+            tecla_s = str(s_raw.get("tecla") or "").strip()[:8]
+            lums_s = [str(x).strip() for x in (s_raw.get("luminarias_ids") or []) if str(x).strip()]
+            if tecla_s and tecla_s in grupos_por_tecla:
+                usados_teclas.add(tecla_s)
+                lums_proj = [x["id"] for x in grupos_por_tecla[tecla_s]]
+                if lums_proj:
+                    lums_s = lums_proj
+            parcs_s = [str(x).strip() for x in (s_raw.get("parceiros_ids") or []) if str(x).strip() and str(x).strip() != el_id]
+            parcs_s = list(dict.fromkeys(parcs_s))
+            q_s = str(s_raw.get("quadro_id") or q_default).strip() or q_default
+            c_s = str(s_raw.get("circuito") or c_default).strip().upper() or c_default
+            tl_s = normalizar_tipo_ligacao_rcp(
+                s_raw.get("tipo_ligacao", OPCOES_TIPO_LIGACAO_ILUM[0]),
+                n_lums=len(lums_s),
+                n_ints=1 + len(parcs_s),
+            )
+            slots_out.append({
+                "slot": idx_s,
+                "quadro_id": q_s,
+                "circuito": c_s,
+                "tecla": tecla_s,
+                "tipo_ligacao": tl_s,
+                "parceiros_ids": parcs_s,
+                "luminarias_ids": list(dict.fromkeys(lums_s)),
+            })
+
+    for tk, lst_il in sorted(grupos_por_tecla.items()):
+        if tk in usados_teclas:
+            continue
+        ref = lst_il[0]
+        parcs_g = []
+        for x in lst_il:
+            for pi in (x.get("interruptores_ids") or []):
+                if pi != el_id and pi not in parcs_g:
+                    parcs_g.append(pi)
+        tecla_clean = "" if (tk.startswith("(") and tk.endswith(")")) else tk
+        tl_g = normalizar_tipo_ligacao_rcp(
+            ref.get("tipo_ligacao", OPCOES_TIPO_LIGACAO_ILUM[0]),
+            n_lums=len(lst_il),
+            n_ints=1 + len(parcs_g),
+        )
+        slot_vazio = next((s for s in slots_out if not s["luminarias_ids"] and not s["tecla"]), None)
+        novo_s = {
+            "slot": len(slots_out) + 1,
+            "quadro_id": str(ref.get("quadro_id") or q_default).strip() or q_default,
+            "circuito": str(ref.get("circuito") or c_default).strip().upper() or c_default,
+            "tecla": tecla_clean,
+            "tipo_ligacao": tl_g,
+            "parceiros_ids": parcs_g,
+            "luminarias_ids": [x["id"] for x in lst_il],
+        }
+        if slot_vazio is not None:
+            novo_s["slot"] = slot_vazio["slot"]
+            slot_vazio.update(novo_s)
+        else:
+            slots_out.append(novo_s)
+
+    while len(slots_out) < n_teclas:
+        slots_out.append({
+            "slot": len(slots_out) + 1,
+            "quadro_id": q_default,
+            "circuito": c_default,
+            "tecla": "",
+            "tipo_ligacao": OPCOES_TIPO_LIGACAO_ILUM[0],
+            "parceiros_ids": [],
+            "luminarias_ids": [],
+        })
+
+    for i_ren, s_it in enumerate(slots_out, start=1):
+        s_it["slot"] = i_ren
+    return slots_out
+
+
 def obter_interruptores_planta(dados: dict) -> list[dict]:
-    """Retorna todas as caixas elétricas ativas que contenham pelo menos 1 interruptor."""
+    """Retorna todas as caixas elétricas ativas que contenham pelo menos 1 interruptor, com suas teclas individuais."""
     out = []
     for el in dados.get("eletrica", []):
         if not el.get("ativa", True):
@@ -634,17 +803,8 @@ def obter_interruptores_planta(dados: dict) -> list[dict]:
         fu = _norm(el.get("funcao", ""))
         eq = _norm(el.get("equipamento", ""))
         if any(k in fu for k in ("INTERR", "DIMMER", "PULSAD", "PARALEL", "THREE", "FOUR", "INTERMED", "SENSOR", "TECLA")) or ("INTERR" in eq):
-            # Quantidade estimada de teclas
-            n_teclas = 1
-            m_n = re.search(r"(\d+)\s*INTERR", fu)
-            if m_n:
-                n_teclas = int(m_n.group(1))
-            elif "TRIPL" in fu:
-                n_teclas = 3
-            elif "DUPL" in fu:
-                n_teclas = 2
-            elif "PARALEL" in fu or "THREE" in fu:
-                n_teclas = 1
+            teclas_cfg = obter_teclas_config_caixa(dados, el)
+            n_teclas = max(_contar_teclas_funcao_el(el), len(teclas_cfg))
             out.append({
                 "id": el["id"],
                 "x": float(el.get("x", 0.0)),
@@ -653,11 +813,134 @@ def obter_interruptores_planta(dados: dict) -> list[dict]:
                 "caixa": str(el.get("caixa", "4x2")),
                 "funcao": str(el.get("funcao", "Interruptor Simples")),
                 "ambiente": str(el.get("ambiente", "")),
+                "quadro_id": str(el.get("quadro_id") or "QDG"),
+                "circuito": str(el.get("circuito") or "IL01"),
                 "n_teclas": n_teclas,
+                "teclas_config": teclas_cfg,
                 "comando_iluminacao": str(el.get("comando_iluminacao") or ""),
                 "obs": str(el.get("obs") or ""),
             })
     return out
+
+
+def salvar_teclas_caixa_interruptor(
+    dados: dict,
+    el_id: str,
+    teclas_raw: list[dict],
+    n_teclas_manual: int | None = None,
+) -> tuple[bool, str]:
+    """
+    Salva a configuração individual de cada interruptor (Tecla 1, 2, ..., N) de uma caixa 4x2 ou 4x4:
+    - Cada interruptor pode vir de um Quadro de Luz e Circuito diferentes;
+    - Cada interruptor escolhe individualmente Simples / Simples em Série / Three-Way Simples ou Série / Four-Way Simples ou Série;
+    - Atualiza `el["teclas_config"]`, todas as luminárias vinculadas em `dados["iluminacao"]` e sincroniza parceiros.
+    """
+    normalizar_campos_rcp_iluminacao(dados)
+    el_alvo = next((x for x in dados.get("eletrica", []) if x["id"] == el_id), None)
+    if not el_alvo:
+        return False, f"Caixa elétrica {el_id} não encontrada."
+
+    ilums_por_id = {x["id"]: x for x in dados.get("iluminacao", []) if x.get("ativo", True)}
+    lums_por_circ: dict[str, list[str]] = {}
+    for il in ilums_por_id.values():
+        ch_c = f"{il.get('quadro_id', 'QDG')}/{il.get('circuito', 'IL01')}".upper()
+        lums_por_circ.setdefault(ch_c, []).append(il["id"])
+
+    slots_limpos: list[dict] = []
+    todos_lums_da_caixa: set[str] = set()
+
+    for idx_s, sr in enumerate(teclas_raw or [], start=1):
+        if not isinstance(sr, dict):
+            continue
+        q_s = str(sr.get("quadro_id") or el_alvo.get("quadro_id") or "QDG").strip() or "QDG"
+        c_s = str(sr.get("circuito") or "IL01").strip().upper() or "IL01"
+        tecla_s = str(sr.get("tecla") or "").strip()[:8]
+        parcs_s = list(dict.fromkeys(
+            str(x).strip() for x in (sr.get("parceiros_ids") or [])
+            if str(x).strip() and str(x).strip() != el_id
+        ))
+        lums_s = list(dict.fromkeys(
+            str(x).strip() for x in (sr.get("luminarias_ids") or [])
+            if str(x).strip() in ilums_por_id
+        ))
+        for ch_c in (sr.get("circuitos_sel") or []):
+            for lid_c in lums_por_circ.get(str(ch_c).strip().upper(), []):
+                if lid_c not in lums_s:
+                    lums_s.append(lid_c)
+
+        tl_s = normalizar_tipo_ligacao_rcp(
+            sr.get("tipo_ligacao", OPCOES_TIPO_LIGACAO_ILUM[0]),
+            n_lums=len(lums_s),
+            n_ints=1 + len(parcs_s),
+        )
+        if lums_s and not tecla_s:
+            tecla_s = _proxima_tecla_comando(dados)
+            usadas_cx = {x["tecla"].lower() for x in slots_limpos if x.get("tecla")}
+            while tecla_s.lower() in usadas_cx:
+                idx_ch = ord(tecla_s[0].lower()) + 1 if len(tecla_s) == 1 and tecla_s.isalpha() else 123
+                tecla_s = chr(idx_ch) if idx_ch <= 122 else f"t{len(slots_limpos) + 1}"
+
+        slots_limpos.append({
+            "slot": idx_s,
+            "quadro_id": q_s,
+            "circuito": c_s,
+            "tecla": tecla_s,
+            "tipo_ligacao": tl_s,
+            "parceiros_ids": parcs_s,
+            "luminarias_ids": lums_s,
+        })
+        todos_lums_da_caixa.update(lums_s)
+
+    if not slots_limpos:
+        slots_limpos = [{
+            "slot": 1,
+            "quadro_id": str(el_alvo.get("quadro_id") or "QDG").strip() or "QDG",
+            "circuito": str(el_alvo.get("circuito") or "IL01").strip().upper() or "IL01",
+            "tecla": "",
+            "tipo_ligacao": OPCOES_TIPO_LIGACAO_ILUM[0],
+            "parceiros_ids": [],
+            "luminarias_ids": [],
+        }]
+
+    # 1. Remove el_id de luminárias que anteriormente estavam ligadas a esta caixa e foram desmarcadas
+    for il in ilums_por_id.values():
+        if el_id in (il.get("interruptores_ids") or []) and il["id"] not in todos_lums_da_caixa:
+            il["interruptores_ids"] = [x for x in il["interruptores_ids"] if x != el_id]
+
+    # 2. Aplica a configuração individual de CADA interruptor (Quadro, Circuito, Tecla, Tipo, Parceiros) nas suas luminárias
+    qtd_vinculadas = 0
+    for sl in slots_limpos:
+        if not sl["luminarias_ids"]:
+            continue
+        ints_grupo = [el_id] + list(sl["parceiros_ids"])
+        eh_serie = ("Série" in sl["tipo_ligacao"]) or ("Grupo" in sl["tipo_ligacao"])
+        ant_id = ""
+        for idx_l, lid in enumerate(sl["luminarias_ids"]):
+            il = ilums_por_id.get(lid)
+            if not il:
+                continue
+            il["quadro_id"] = sl["quadro_id"]
+            il["circuito"] = sl["circuito"]
+            il["tecla_comando"] = sl["tecla"]
+            il["tipo_ligacao"] = sl["tipo_ligacao"]
+            il["interruptores_ids"] = list(ints_grupo)
+            il["serie_anterior_id"] = ant_id if (eh_serie and idx_l > 0) else ""
+            ant_id = lid
+            qtd_vinculadas += 1
+
+    # 3. Grava a configuração completa por interruptor dentro da caixa elétrica (persiste no Neon e .bim.json!)
+    el_alvo["teclas_config"] = slots_limpos
+    if n_teclas_manual is not None and int(n_teclas_manual) >= 1:
+        el_alvo["n_teclas_manual"] = max(len(slots_limpos), int(n_teclas_manual))
+    else:
+        el_alvo["n_teclas_manual"] = max(int(el_alvo.get("n_teclas_manual") or 0), len(slots_limpos))
+
+    if slots_limpos and (not el_alvo.get("quadro_id") or str(el_alvo.get("quadro_id")).upper().startswith("SEM ")):
+        el_alvo["quadro_id"] = slots_limpos[0]["quadro_id"]
+        el_alvo["circuito"] = slots_limpos[0]["circuito"]
+
+    sincronizar_comandos_nos_interruptores(dados)
+    return True, f"🔴 Caixa {el_id} salva: {len(slots_limpos)} interruptor(es) individuais configurados ({qtd_vinculadas} luminária(s) vinculadas)!"
 
 
 # ==============================================================================
@@ -1084,21 +1367,48 @@ def _proxima_tecla_comando(dados: dict) -> str:
 
 
 def sincronizar_comandos_nos_interruptores(dados: dict) -> None:
-    """Atualiza o resumo textual `comando_iluminacao` de cada interruptor a partir das ligações da RCP."""
+    """Atualiza `comando_iluminacao` de cada caixa elétrica refletindo cada interruptor individual (Quadro, Circuito, Tecla e Tipo)."""
+    def _cod_tipo(tipo_l: str) -> str:
+        eh_s = ("Série" in tipo_l) or ("Grupo" in tipo_l)
+        if "Four-Way" in tipo_l:
+            return "4W-Série" if eh_s else "4W"
+        if "Three-Way" in tipo_l:
+            return "3W-Série" if eh_s else "3W"
+        if eh_s:
+            return "S-Série"
+        if "Sensor" in tipo_l:
+            return "Sensor"
+        return "S"
+
     mapa_int: dict[str, list[str]] = {}
     for il in dados.get("iluminacao", []):
         if not il.get("ativo", True):
             continue
         tecla = str(il.get("tecla_comando") or "").strip()
         tipo_l = str(il.get("tipo_ligacao") or OPCOES_TIPO_LIGACAO_ILUM[0])
-        cod_t = "3W" if "Three-Way" in tipo_l else ("4W" if "Four-Way" in tipo_l else ("Série" if "Série" in tipo_l else "S"))
-        lbl_il = f"[{tecla or il['id']}:{cod_t}] {il['id']}"
+        q_c = f"{il.get('quadro_id', 'QDG')}/{il.get('circuito', 'IL01')}"
+        lbl_il = f"[{tecla or il['id']}:{_cod_tipo(tipo_l)} {q_c}] {il['id']}"
         for iid_int in (il.get("interruptores_ids") or []):
             mapa_int.setdefault(str(iid_int), []).append(lbl_il)
 
     for el in dados.get("eletrica", []):
-        if el["id"] in mapa_int:
-            el["comando_iluminacao"] = " + ".join(dict.fromkeys(mapa_int[el["id"]]))[:90]
+        eid = el.get("id")
+        tc = el.get("teclas_config")
+        if isinstance(tc, list) and any(s.get("luminarias_ids") for s in tc if isinstance(s, dict)):
+            partes = []
+            for s in tc:
+                if not isinstance(s, dict) or not s.get("luminarias_ids"):
+                    continue
+                cod = _cod_tipo(str(s.get("tipo_ligacao") or ""))
+                q_c = f"{s.get('quadro_id', 'QDG')}/{s.get('circuito', 'IL01')}"
+                tk = str(s.get("tecla") or f"I{s.get('slot', 1)}")
+                lums_txt = "+".join(s["luminarias_ids"][:3]) + (f"+{len(s['luminarias_ids']) - 3}" if len(s["luminarias_ids"]) > 3 else "")
+                partes.append(f"I{s.get('slot', 1)}[{tk}:{cod} {q_c}] {lums_txt}")
+            if partes:
+                el["comando_iluminacao"] = " | ".join(partes)[:220]
+                continue
+        if eid in mapa_int:
+            el["comando_iluminacao"] = " + ".join(dict.fromkeys(mapa_int[eid]))[:220]
 
 
 def resumir_ligacoes_rcp(dados: dict) -> list[dict]:
@@ -1135,13 +1445,22 @@ def resumir_ligacoes_rcp(dados: dict) -> list[dict]:
         tl = g["tipo_ligacao"]
         n_int = len(g["interruptores"])
         n_lum = len(g["luminarias"])
+        eh_serie_tl = ("Série" in tl) or ("Grupo" in tl)
         if "Three-Way" in tl:
-            fiacao = "Fase + 2 Retornos Paralelos (1,5 mm²) + Neutro + PE"
+            fiacao = (
+                f"Fase + 2 Retornos Paralelos (1,5 mm²) + Retorno em Série ({n_lum} lum.) + Neutro + PE"
+                if eh_serie_tl
+                else "Fase + 2 Retornos Paralelos (1,5 mm²) + 1 Retorno + Neutro + PE"
+            )
             status = "🟢 OK (2 pontos)" if n_int == 2 else f"⚠️ Three-Way requer 2 interruptores (atual: {n_int})"
         elif "Four-Way" in tl:
-            fiacao = "Fase + 2 Retornos Paralelos + 2 Retornos Intermediários (1,5 mm²)"
+            fiacao = (
+                f"Fase + 2 Retornos Paralelos + 2 Retornos Intermediários + Série ({n_lum} lum.) (1,5 mm²)"
+                if eh_serie_tl
+                else "Fase + 2 Retornos Paralelos + 2 Retornos Intermediários (1,5 mm²)"
+            )
             status = "🟢 OK (3+ pontos)" if n_int >= 3 else f"⚠️ Four-Way requer 3+ interruptores (atual: {n_int})"
-        elif "Série" in tl:
+        elif eh_serie_tl:
             fiacao = f"Fase + Retorno encadeado em série ({n_lum} luminárias no mesmo comando)"
             status = "🟢 OK" if n_int >= 1 else "🟠 Vincule ao menos 1 interruptor"
         elif "Sensor" in tl:
@@ -1426,9 +1745,9 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
         # Se o usuário selecionou 2+ interruptores e deixou em Simples, promove automaticamente para Three-Way / Four-Way
         if tipo_l == OPCOES_TIPO_LIGACAO_ILUM[0]:
             if len(ints_sel) >= 3:
-                tipo_l = "Four-Way / Intermediário (3+ Interruptores)"
+                tipo_l = "Four-Way em Série / Grupo (3+ Interruptores • Múltiplas Luminárias)"
             elif len(ints_sel) == 2:
-                tipo_l = "Three-Way / Paralelo (2 Interruptores)"
+                tipo_l = "Three-Way em Série / Grupo (2 Interruptores • Múltiplas Luminárias)"
 
         tecla = str(cmd.get("tecla_comando") or "").strip()[:8] or _proxima_tecla_comando(dados)
 
@@ -1450,6 +1769,18 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
 
         sincronizar_comandos_nos_interruptores(dados)
         return True, f"🔗 Ligação [{tecla}] ({tipo_l}): {', '.join(ints_sel) or 'Auto'} ➔ {', '.join(ilums_sel)} gravada!", raw_json
+
+    if acao == "SAVE_SWITCH_BOX_RCP":
+        el_id = str(cmd.get("interruptor_id") or "").strip()
+        teclas_raw = cmd.get("teclas_config") or []
+        n_man = cmd.get("n_teclas_manual")
+        ok_b, msg_b = salvar_teclas_caixa_interruptor(
+            dados,
+            el_id,
+            teclas_raw,
+            n_teclas_manual=int(n_man) if n_man is not None else None,
+        )
+        return ok_b, msg_b, raw_json
 
     if acao == "LINK_RCP_SWITCH":
         # Ação disparada ao clicar diretamente em um Interruptor no gráfico 2D da RCP!
@@ -1479,11 +1810,11 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
         tipo_l = str(cmd.get("tipo_ligacao") or "").strip()
         if tipo_l not in OPCOES_TIPO_LIGACAO_ILUM:
             if len(ints_sel) >= 3:
-                tipo_l = "Four-Way / Intermediário (3+ Interruptores)"
+                tipo_l = "Four-Way em Série / Grupo (3+ Interruptores • Múltiplas Luminárias)"
             elif len(ints_sel) == 2:
-                tipo_l = "Three-Way / Paralelo (2 Interruptores)"
+                tipo_l = "Three-Way em Série / Grupo (2 Interruptores • Múltiplas Luminárias)"
             elif len(alvos) > 1:
-                tipo_l = "Em Série / Grupo (Múltiplas Luminárias)"
+                tipo_l = "Simples em Série / Grupo (Múltiplas Luminárias)"
             else:
                 tipo_l = OPCOES_TIPO_LIGACAO_ILUM[0]
 
@@ -1772,9 +2103,9 @@ def aplicar_ligacao_grupo_luminarias(
         tl = OPCOES_TIPO_LIGACAO_ILUM[0]
     if tl == OPCOES_TIPO_LIGACAO_ILUM[0]:
         if len(ints_ok) >= 3:
-            tl = "Four-Way / Intermediário (3+ Interruptores)"
+            tl = "Four-Way em Série / Grupo (3+ Interruptores • Múltiplas Luminárias)"
         elif len(ints_ok) == 2:
-            tl = "Three-Way / Paralelo (2 Interruptores)"
+            tl = "Three-Way em Série / Grupo (2 Interruptores • Múltiplas Luminárias)"
 
     tecla = str(tecla_comando or "").strip()[:8]
     if not tecla or (tecla.startswith("(") and tecla.endswith(")")):
