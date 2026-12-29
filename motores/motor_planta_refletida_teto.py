@@ -1994,16 +1994,34 @@ def exportar_planta_refletida_teto_dxf(dados: dict) -> bytes:
             f"{amb['nome']} (F={float(amb.get('altura_gesso', 2.70)):.2f}m)" if amb.get("tem_gesso", True) else amb["nome"],
             dxfattribs={"layer": "ARQ_RCP_TEXTOS", "height": 0.11, "insert": (float(amb["cx"]), float(amb["cy"]))},
         )
+    try:
+        from motores import motor_gesso_iluminacao as _mgl_dxf
+    except Exception:
+        _mgl_dxf = None
     for gs in dados.get("gesso_complexo", []):
         if not gs.get("ativo", True):
             continue
-        cx_g, cy_g = float(gs.get("cx", 0)), float(gs.get("cy", 0))
-        lx_g = float(gs.get("largura", 2.0)) * 0.5
-        ly_g = float(gs.get("comprimento", gs.get("profundidade", 2.0))) * 0.5
-        msp.add_lwpolyline(
-            [(cx_g - lx_g, cy_g - ly_g), (cx_g + lx_g, cy_g - ly_g), (cx_g + lx_g, cy_g + ly_g), (cx_g - lx_g, cy_g + ly_g), (cx_g - lx_g, cy_g - ly_g)],
-            dxfattribs={"layer": "ARQ_RCP_GESSO_SANCAS"},
-        )
+        desenhou_exato = False
+        if _mgl_dxf is not None and hasattr(_mgl_dxf, "obter_geometria_2d_gesso"):
+            try:
+                g2d = _mgl_dxf.obter_geometria_2d_gesso(gs, dados)
+                for ring in g2d.get("poligonos_gesso") or []:
+                    if len(ring) >= 3:
+                        msp.add_lwpolyline(ring, dxfattribs={"layer": "ARQ_RCP_GESSO_SANCAS"})
+                        desenhou_exato = True
+                if gs.get("tem_led_indireto", False):
+                    for p1, p2 in g2d.get("led_segmentos") or []:
+                        msp.add_line(p1, p2, dxfattribs={"layer": "ARQ_RCP_LUMINARIAS"})
+            except Exception:
+                desenhou_exato = False
+        if not desenhou_exato:
+            cx_g, cy_g = float(gs.get("cx", 0)), float(gs.get("cy", 0))
+            lx_g = float(gs.get("largura", 2.0)) * 0.5
+            ly_g = float(gs.get("comprimento", gs.get("profundidade", 2.0))) * 0.5
+            msp.add_lwpolyline(
+                [(cx_g - lx_g, cy_g - ly_g), (cx_g + lx_g, cy_g - ly_g), (cx_g + lx_g, cy_g + ly_g), (cx_g - lx_g, cy_g + ly_g), (cx_g - lx_g, cy_g - ly_g)],
+                dxfattribs={"layer": "ARQ_RCP_GESSO_SANCAS"},
+            )
 
     # 3. Interruptores (Destaque vermelho)
     ints_map = {}

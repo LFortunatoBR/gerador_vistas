@@ -411,22 +411,51 @@ def desenhar_prancha_rcp_no_canvas(
         f_txt = f"F={float(a.get('altura_gesso', 2.70)):.2f}m" if a.get("tem_gesso", True) else "Sem Forro"
         c.drawCentredString(tx(a["cx"]), ty(a["cy"]) - 4.5, f_txt)
 
+    try:
+        from motores import motor_gesso_iluminacao as _mgl_pdf
+    except Exception:
+        _mgl_pdf = None
     for gs in dados.get("gesso_complexo", []):
         if not gs.get("ativo", True):
             continue
-        gx = tx(float(gs.get("cx", 0)) - float(gs.get("largura", 2.0)) * 0.5)
-        gy = ty(float(gs.get("cy", 0)) - float(gs.get("comprimento", gs.get("profundidade", 2.0))) * 0.5)
-        gw = float(gs.get("largura", 2.0)) * pt_por_m
-        gh = float(gs.get("comprimento", gs.get("profundidade", 2.0))) * pt_por_m
-        c.setStrokeColor(colors.HexColor("#0284c7"))
-        c.setLineWidth(1.0)
-        c.rect(gx, gy, gw, gh, fill=0, stroke=1)
-        if gs.get("tem_led_indireto", False):
-            c.setStrokeColor(colors.HexColor("#d97706"))
-            c.setLineWidth(0.9)
-            c.setDash(3.0, 1.8)
-            c.rect(gx + 1.8, gy + 1.8, max(2.0, gw - 3.6), max(2.0, gh - 3.6), fill=0, stroke=1)
-            c.setDash()
+        des_pdf = False
+        if _mgl_pdf is not None and hasattr(_mgl_pdf, "obter_geometria_2d_gesso"):
+            try:
+                g2p = _mgl_pdf.obter_geometria_2d_gesso(gs, dados)
+                c.setStrokeColor(colors.HexColor("#0284c7"))
+                c.setLineWidth(1.0)
+                for ring in g2p.get("poligonos_gesso") or []:
+                    if len(ring) >= 3:
+                        p_pdf = c.beginPath()
+                        p_pdf.moveTo(tx(ring[0][0]), ty(ring[0][1]))
+                        for pt in ring[1:]:
+                            p_pdf.lineTo(tx(pt[0]), ty(pt[1]))
+                        p_pdf.close()
+                        c.drawPath(p_pdf, stroke=1, fill=0)
+                        des_pdf = True
+                if gs.get("tem_led_indireto", False):
+                    c.setStrokeColor(colors.HexColor("#d97706"))
+                    c.setLineWidth(0.9)
+                    c.setDash(3.0, 1.8)
+                    for p1, p2 in g2p.get("led_segmentos") or []:
+                        c.line(tx(p1[0]), ty(p1[1]), tx(p2[0]), ty(p2[1]))
+                    c.setDash()
+            except Exception:
+                des_pdf = False
+        if not des_pdf:
+            gx = tx(float(gs.get("cx", 0)) - float(gs.get("largura", 2.0)) * 0.5)
+            gy = ty(float(gs.get("cy", 0)) - float(gs.get("comprimento", gs.get("profundidade", 2.0))) * 0.5)
+            gw = float(gs.get("largura", 2.0)) * pt_por_m
+            gh = float(gs.get("comprimento", gs.get("profundidade", 2.0))) * pt_por_m
+            c.setStrokeColor(colors.HexColor("#0284c7"))
+            c.setLineWidth(1.0)
+            c.rect(gx, gy, gw, gh, fill=0, stroke=1)
+            if gs.get("tem_led_indireto", False):
+                c.setStrokeColor(colors.HexColor("#d97706"))
+                c.setLineWidth(0.9)
+                c.setDash(3.0, 1.8)
+                c.rect(gx + 1.8, gy + 1.8, max(2.0, gw - 3.6), max(2.0, gh - 3.6), fill=0, stroke=1)
+                c.setDash()
 
     # 3. Traçados de Comando (Curvas Bézier Tracejadas: Simples / Série / 3-Way / 4-Way)
     int_map = {it["id"]: it for it in interruptores}

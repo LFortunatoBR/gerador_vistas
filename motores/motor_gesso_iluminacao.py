@@ -1,1052 +1,1442 @@
 """
-Motor Paramétrico de Gesso Complexo (Sancas, Rebaixos, Cortineiros, Rasgos de Luz)
-e Iluminação (Spots, Plafons, Pendentes, Arandelas, Fitas/Perfis de LED).
-
-Entrega saídas padronizadas:
-- Normalização e criação de elementos (`dados['gesso_complexo']` e `dados['iluminacao']`)
-- Gerador automático de grade de spots e perímetro de fita de LED por ambiente
-- Adaptador 3D (`gerar_malhas_3d_gesso_luz`)
-- Adaptador 2D com oclusão (`projetar_gesso_luz_para_vista_2d`)
-- Exportação da Planta de Forro + Luminotécnico em DXF 1:1 (`exportar_planta_forro_luminotecnico_dxf`)
+Motor Paramétrico de Gesso Complexo, Sancas, Rasgos, Ilhas, Detalhamento em Corte e Iluminação.
+- Totalmente blindado contra NaN / None / geometrias degeneradas (evita travamentos do app).
+- Suporta:
+  1) Por Paredes do Ambiente (1, 2 em L, 2 opostas, 3 em U ou 4 paredes) com offsets iguais ou
+     diferentes por parede e larguras editáveis;
+  2) Por Coordenadas Exatas (X, Y) sem precisar colar nas paredes;
+  3) Polígono Real do Ambiente (4, 5, 6+ paredes) com offset uniforme ou por aresta;
+  4) Traçado Livre por Vértices (X, Y);
+- Gera malhas 3D de vértices mínimos, planta 2D do forro, Corte / Detalhamento Técnico do Gesso
+  (completo ou ampliação 1:5) com todas as alturas/larguras editáveis e exportação DXF.
 """
 
 import io
 import math
 import re
-from shapely.geometry import Polygon, box as sh_box
+import unicodedata
+from typing import Any
 
-from catalogos.catalogo_infra import (
-    CATALOGO_LUMINARIAS,
-    OPCOES_LUMINARIAS,
-    OPCOES_TEMPERATURA_COR,
-    OPCOES_TIPO_GESSO,
-    PRESETS_GESSO,
-)
+try:
+    import ezdxf
+except Exception:
+    ezdxf = None
 
-
-def _chave_id(codigo: str) -> tuple[str, int, str]:
-    m = re.match(r"^([A-Za-z]+)(\d+)$", str(codigo or "").strip())
-    if m:
-        return (m.group(1).upper(), int(m.group(2)), str(codigo))
-    return (str(codigo).upper(), 999999, str(codigo))
+import plotly.graph_objects as go
+from shapely.geometry import LineString, Point, Polygon, box
+from shapely.ops import unary_union
 
 
-def _prisma_eixo_alinhado(xmin, ymin, xmax, ymax, z0, z1):
-    if xmax <= xmin + 1e-4 or ymax <= ymin + 1e-4 or z1 <= z0 + 1e-4:
-        return [], []
-    v = [
-        (xmin, ymin, z0), (xmax, ymin, z0), (xmax, ymax, z0), (xmin, ymax, z0),
-        (xmin, ymin, z1), (xmax, ymin, z1), (xmax, ymax, z1), (xmin, ymax, z1),
-    ]
-    quads = [
-        (0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
-        (2, 3, 7, 6), (1, 2, 6, 5), (3, 0, 4, 7),
-    ]
-    return v, quads
+OPCOES_TIPO_GESSO = [
+    "Sanca Invertida / Rasgo Lateral (Luz Indireta)",
+    "Sanca Aberta (Luz Indireta)",
+    "Sanca Fechada (Rebaixo / Moldura)",
+    "Tabica Metálica / Dilatação",
+    "Cortineiro Iluminado (Recuo p/ Cortina)",
+    "Ilha / Placa Flutuante (LED Perimetral)",
+    "Rasgo / Canaleta de Luz Embutida",
+]
 
+OPCOES_MODO_GEOMETRIA_GESSO = [
+    "Por Paredes do Ambiente (Offsets Individuais)",
+    "Por Coordenadas Exatas (X, Y)",
+    "Polígono Real do Ambiente (4+ Paredes)",
+    "Traçado Livre (Vértices X, Y)",
+]
 
-def _prisma_segmento(p1, p2, largura: float, z0: float, z1: float):
-    dx, dy = p2[0] - p1[0], p2[1] - p1[1]
-    L = math.hypot(dx, dy)
-    if L < 1e-4 or z1 <= z0 + 1e-4:
-        return [], []
-    ox, oy = -dy / L * (largura / 2.0), dx / L * (largura / 2.0)
-    v = [
-        (p1[0] - ox, p1[1] - oy, z0), (p2[0] - ox, p2[1] - oy, z0),
-        (p2[0] + ox, p2[1] + oy, z0), (p1[0] + ox, p1[1] + oy, z0),
-        (p1[0] - ox, p1[1] - oy, z1), (p2[0] - ox, p2[1] - oy, z1),
-        (p2[0] + ox, p2[1] + oy, z1), (p1[0] + ox, p1[1] + oy, z1),
-    ]
-    quads = [
-        (0, 3, 2, 1), (4, 5, 6, 7), (0, 1, 5, 4),
-        (2, 3, 7, 6), (1, 2, 6, 5), (3, 0, 4, 7),
-    ]
-    return v, quads
+OPCOES_TEMP_COR_GESSO = [
+    "2700K (Extra Quente)",
+    "3000K (Branco Quente)",
+    "4000K (Branco Neutro)",
+    "5000K (Branco Neutro)",
+    "6000K (Branco Frio)",
+]
 
 
 # ==============================================================================
-# NORMALIZAÇÃO E CRIAÇÃO: GESSO COMPLEXO
+# UTILITÁRIOS SEGUROS (BLINDAGEM CONTRA NaN / None / STRINGS COM VÍRGULA)
 # ==============================================================================
 
-def criar_gesso_complexo(
-    ambiente: str,
-    tipo_gesso: str = "Sanca Aberta (Luz Indireta)",
-    idx: int = 1,
-    z_laje_sup: float = 2.90,
-    z_piso_amb: float = 0.0,
-) -> dict:
-    tg = tipo_gesso if tipo_gesso in PRESETS_GESSO else OPCOES_TIPO_GESSO[0]
-    p = PRESETS_GESSO[tg]
-    alt_forro = round(max(1.90, z_laje_sup - z_piso_amb - float(p["rebaixo_m"])), 3)
-    item = {
-        "id": f"GS{idx:02d}",
-        "ativo": True,
-        "ambiente": str(ambiente or "").strip(),
-        "tipo_gesso": tg,
-        "altura_forro_m": alt_forro,
-        "espessura_m": float(p["espessura_m"]),
-        "largura_faixa": float(p["largura_faixa"]),
-        "altura_testeira": float(p["altura_testeira"]),
-        "tem_led_indireto": bool(p["tem_led_indireto"]),
-        "potencia_led_wm": float(p["potencia_led_wm"]),
-        "fluxo_led_lmm": float(p["fluxo_led_lmm"]),
-        "tensao_led": "24V" if float(p["potencia_led_wm"]) >= 12.0 else "12V",
-        "temp_cor_led": "3000K (Branco Quente)",
-        "lado_cortineiro": "Norte (+Y)",
-        "acabamento": "Chapa ST 12,5/15mm + Perfil F530 + Pintura PVA Branco Neve",
-        "obs": "",
-    }
-    return normalizar_gesso_complexo(item, idx=idx)
-
-
-def normalizar_gesso_complexo(g: dict, idx: int = 1) -> dict:
-    tg = str(g.get("tipo_gesso") or OPCOES_TIPO_GESSO[0])
-    if tg not in PRESETS_GESSO:
-        tg = OPCOES_TIPO_GESSO[0]
-    p = PRESETS_GESSO[tg]
-    g["id"] = str(g.get("id") or f"GS{idx:02d}")
-    g["ativo"] = bool(g.get("ativo", True))
-    g["ambiente"] = str(g.get("ambiente") or "").strip()
-    g["tipo_gesso"] = tg
-    g["altura_forro_m"] = round(max(1.80, min(6.00, float(g.get("altura_forro_m", 2.65)))), 3)
-    g["espessura_m"] = round(max(0.010, min(0.060, float(g.get("espessura_m", p["espessura_m"])))), 3)
-    g["largura_faixa"] = round(max(0.0, min(2.0, float(g.get("largura_faixa", p["largura_faixa"])))), 3)
-    g["altura_testeira"] = round(max(0.04, min(0.60, float(g.get("altura_testeira", p["altura_testeira"])))), 3)
-    g["tem_led_indireto"] = bool(g.get("tem_led_indireto", p["tem_led_indireto"]))
-    g["potencia_led_wm"] = round(max(0.0, min(60.0, float(g.get("potencia_led_wm", p["potencia_led_wm"])))), 2)
-    g["fluxo_led_lmm"] = round(max(0.0, min(5000.0, float(g.get("fluxo_led_lmm", p["fluxo_led_lmm"])))), 1)
-    g["tensao_led"] = "12V" if str(g.get("tensao_led", "24V")) == "12V" else "24V"
-    g["temp_cor_led"] = str(g.get("temp_cor_led") or OPCOES_TEMPERATURA_COR[1])
-    g["lado_cortineiro"] = str(g.get("lado_cortineiro") or "Norte (+Y)")
-    g["acabamento"] = str(g.get("acabamento") or "Chapa ST 12,5/15mm + Perfil F530 + Pintura PVA Branco Neve").strip()
-    g["obs"] = str(g.get("obs") or "").strip()
-    return g
-
-
-def calcular_perimetro_led_gesso(g: dict, amb_obj: dict | None) -> tuple[float, list[tuple[tuple[float, float], tuple[float, float]]]]:
-    """
-    Calcula o comprimento total (m) e os segmentos 2D da fita de LED indireta vinculada a um elemento
-    de gesso complexo (sanca aberta, tabica perimetral, cortineiro, rasgo de luz ou ilha flutuante).
-    """
-    if not amb_obj or not g.get("ativo", True) or not g.get("tem_led_indireto", False):
-        return 0.0, []
-
-    bx0, by0, bx1, by1 = amb_obj["bounds"]
-    lx, ly = max(0.2, bx1 - bx0), max(0.2, by1 - by0)
-    tg = g["tipo_gesso"]
-    faixa = max(0.06, float(g.get("largura_faixa", 0.25)))
-    segs = []
-
-    if tg == "Cortineiro Iluminado":
-        lado = g.get("lado_cortineiro", "Norte (+Y)")
-        rec = min(faixa * 0.7, min(lx, ly) * 0.35)
-        if "Norte" in lado:
-            segs.append(((bx0 + 0.05, by1 - rec), (bx1 - 0.05, by1 - rec)))
-        elif "Sul" in lado:
-            segs.append(((bx0 + 0.05, by0 + rec), (bx1 - 0.05, by0 + rec)))
-        elif "Leste" in lado:
-            segs.append(((bx1 - rec, by0 + 0.05), (bx1 - rec, by1 - 0.05)))
-        else:
-            segs.append(((bx0 + rec, by0 + 0.05), (bx0 + rec, by1 - 0.05)))
-    elif tg == "Rasgo de Luz / Perfil Embutido":
-        if lx >= ly:
-            ym = 0.5 * (by0 + by1)
-            segs.append(((bx0 + 0.35, ym), (bx1 - 0.35, ym)))
-        else:
-            xm = 0.5 * (bx0 + bx1)
-            segs.append(((xm, by0 + 0.35), (xm, by1 - 0.35)))
+def _safe_float(val: Any, default: float, vmin: float | None = None, vmax: float | None = None) -> float:
+    if val is None:
+        out = float(default)
     else:
-        # Sanca aberta, invertida/tabica ou ilha flutuante: perímetro interno recuado
-        rec = min(faixa, min(lx, ly) * 0.38)
-        ix0, iy0, ix1, iy1 = bx0 + rec, by0 + rec, bx1 - rec, by1 - rec
-        if ix1 > ix0 + 0.10 and iy1 > iy0 + 0.10:
-            segs.extend([
-                ((ix0, iy0), (ix1, iy0)),
-                ((ix1, iy0), (ix1, iy1)),
-                ((ix1, iy1), (ix0, iy1)),
-                ((ix0, iy1), (ix0, iy0)),
-            ])
+        try:
+            if isinstance(val, str):
+                s = val.strip().replace(",", ".")
+                out = float(s) if s else float(default)
+            else:
+                out = float(val)
+            if not math.isfinite(out):
+                out = float(default)
+        except Exception:
+            out = float(default)
+    if vmin is not None and out < vmin:
+        out = float(vmin)
+    if vmax is not None and out > vmax:
+        out = float(vmax)
+    return out
 
-    comp = sum(math.hypot(p2[0] - p1[0], p2[1] - p1[1]) for p1, p2 in segs)
-    return round(comp, 3), segs
+
+def _safe_int(val: Any, default: int, vmin: int | None = None, vmax: int | None = None) -> int:
+    fv = _safe_float(val, float(default))
+    iv = int(round(fv))
+    if vmin is not None and iv < vmin:
+        iv = int(vmin)
+    if vmax is not None and iv > vmax:
+        iv = int(vmax)
+    return iv
+
+
+def _safe_bool(val: Any, default: bool = False) -> bool:
+    if val is None:
+        return bool(default)
+    if isinstance(val, bool):
+        return val
+    if isinstance(val, (int, float)):
+        if isinstance(val, float) and not math.isfinite(val):
+            return bool(default)
+        return bool(val)
+    s = str(val).strip().lower()
+    if s in ("true", "1", "sim", "yes", "s", "on"):
+        return True
+    if s in ("false", "0", "nao", "não", "no", "n", "off", "", "nan", "none"):
+        return False
+    return bool(default)
+
+
+def _norm_txt(txt: Any) -> str:
+    n = unicodedata.normalize("NFKD", str(txt or "")).encode("ASCII", "ignore").decode("ASCII")
+    return n.upper().strip()
+
+
+def _iterar_poligonos_sh(geom):
+    if geom is None or geom.is_empty:
+        return
+    if geom.geom_type == "Polygon":
+        if geom.area > 1e-5:
+            yield geom
+    elif geom.geom_type in ("MultiPolygon", "GeometryCollection"):
+        for g in geom.geoms:
+            yield from _iterar_poligonos_sh(g)
+
+
+def _obter_ambiente_por_nome(dados: dict, nome: str) -> dict | None:
+    alvo = str(nome or "").strip()
+    if not alvo:
+        return None
+    for a in dados.get("ambientes", []) or []:
+        if str(a.get("nome") or "").strip() == alvo:
+            return a
+    alvo_u = _norm_txt(alvo)
+    for a in dados.get("ambientes", []) or []:
+        if _norm_txt(a.get("nome", "")) == alvo_u:
+            return a
+    return None
+
+
+def _bounds_do_ambiente(dados: dict, ambiente_nome: str) -> tuple[float, float, float, float, list[tuple[float, float]]]:
+    amb = _obter_ambiente_por_nome(dados, ambiente_nome)
+    if amb:
+        poly = amb.get("poligono") or []
+        pts = [(float(p[0]), float(p[1])) for p in poly if isinstance(p, (list, tuple)) and len(p) >= 2]
+        if len(pts) >= 3:
+            xs = [p[0] for p in pts]
+            ys = [p[1] for p in pts]
+            return min(xs), min(ys), max(xs), max(ys), pts
+        b = amb.get("bounds")
+        if isinstance(b, (list, tuple)) and len(b) == 4:
+            x0, y0, x1, y1 = [_safe_float(v, 0.0) for v in b]
+            return x0, y0, x1, y1, [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+    bg = dados.get("bounds_gerais") or [0.0, 0.0, 6.0, 4.0]
+    x0, y0, x1, y1 = [_safe_float(v, d) for v, d in zip(bg, (0.0, 0.0, 6.0, 4.0))]
+    return x0, y0, x1, y1, [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+
+
+def _extrair_arestas_poligono_ambiente(pts_poly: list[tuple[float, float]]) -> list[dict]:
+    """Converte o polígono real de um ambiente (4, 5, 6+ paredes) em lista ordenada de arestas com normal interna."""
+    if not pts_poly or len(pts_poly) < 3:
+        return []
+    pts = list(pts_poly)
+    if math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) > 1e-4:
+        pts.append(pts[0])
+
+    try:
+        poly_sh = Polygon(pts)
+        if not poly_sh.is_valid:
+            poly_sh = poly_sh.buffer(0)
+            if poly_sh.geom_type == "MultiPolygon":
+                poly_sh = max(poly_sh.geoms, key=lambda g: g.area)
+        coords = list(poly_sh.exterior.coords)
+    except Exception:
+        coords = pts
+
+    area2 = 0.0
+    for i in range(len(coords) - 1):
+        area2 += coords[i][0] * coords[i + 1][1] - coords[i + 1][0] * coords[i][1]
+    if area2 < 0:
+        coords = list(reversed(coords))
+
+    arestas = []
+    for i in range(len(coords) - 1):
+        p1, p2 = coords[i], coords[i + 1]
+        dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+        L = math.hypot(dx, dy)
+        if L < 0.08:
+            continue
+        ux, uy = dx / L, dy / L
+        nx, ny = -uy, ux
+        if abs(ny) >= abs(nx):
+            orient = "Norte (+Y)" if ny < 0 else "Sul (-Y)"
+        else:
+            orient = "Leste (+X)" if nx < 0 else "Oeste (-X)"
+        arestas.append({
+            "idx": len(arestas) + 1,
+            "nome": f"Parede {len(arestas) + 1} ({orient})",
+            "p1": [round(float(p1[0]), 4), round(float(p1[1]), 4)],
+            "p2": [round(float(p2[0]), 4), round(float(p2[1]), 4)],
+            "comprimento": round(L, 3),
+            "ux": ux,
+            "uy": uy,
+            "nx": nx,
+            "ny": ny,
+        })
+    return arestas
 
 
 # ==============================================================================
-# NORMALIZAÇÃO E CRIAÇÃO: PONTOS DE ILUMINAÇÃO & FITAS LED LINEARES
+# NORMALIZAÇÃO DE ILUMINAÇÃO E GESSO COMPLEXO (COMPATÍVEL COM PROJETOS ANTIGOS)
 # ==============================================================================
-
-def criar_ponto_iluminacao(
-    modelo: str = "Spot Embutido DICROICA 7W",
-    idx: int = 1,
-    cx: float = 2.0,
-    cy: float = 2.0,
-    ambiente: str = "",
-    altura_z: float = 2.70,
-    comprimento_m: float = 1.50,
-    rotacao_graus: float = 0.0,
-    circuito: str = "C1",
-) -> dict:
-    mod = modelo if modelo in CATALOGO_LUMINARIAS else OPCOES_LUMINARIAS[0]
-    spec = CATALOGO_LUMINARIAS[mod]
-    item = {
-        "id": f"IL{idx:02d}",
-        "ativo": True,
-        "modelo": mod,
-        "ambiente": str(ambiente or "").strip(),
-        "circuito": str(circuito or "C1").strip()[:10],
-        "cx": round(float(cx), 4),
-        "cy": round(float(cy), 4),
-        "altura_z": round(float(altura_z), 3),
-        "rotacao_graus": round(float(rotacao_graus) % 360.0, 1),
-        "linear": bool(spec["linear"]),
-        "comprimento_m": round(float(comprimento_m), 3) if spec["linear"] else 0.0,
-        "potencia_w": float(spec["potencia_w"]),
-        "fluxo_lm": float(spec["fluxo_lm"]),
-        "tensao": str(spec["tensao"]),
-        "temp_cor": str(spec["temp_cor"]),
-        "qtd_no_ponto": 1,
-    }
-    return normalizar_ponto_iluminacao(item, idx=idx)
-
 
 def normalizar_ponto_iluminacao(il: dict, idx: int = 1) -> dict:
-    mod = str(il.get("modelo") or OPCOES_LUMINARIAS[0])
-    spec = CATALOGO_LUMINARIAS.get(mod, CATALOGO_LUMINARIAS[OPCOES_LUMINARIAS[0]])
-    il["id"] = str(il.get("id") or f"IL{idx:02d}")
-    il["ativo"] = bool(il.get("ativo", True))
-    il["modelo"] = mod
+    """Garante todos os campos válidos em um ponto de iluminação (zero NaN/None)."""
+    if not isinstance(il, dict):
+        return {}
+    il["id"] = str(il.get("id") or f"IL{idx:02d}").strip() or f"IL{idx:02d}"
+    il["ativo"] = _safe_bool(il.get("ativo", True), True)
+    il["modelo"] = str(il.get("modelo") or "Spot Embutido DICROICA 7W").strip() or "Spot Embutido DICROICA 7W"
     il["ambiente"] = str(il.get("ambiente") or "").strip()
-    il["circuito"] = str(il.get("circuito") or "C1").strip()[:10]
-    il["cx"] = round(float(il.get("cx", 2.0)), 4)
-    il["cy"] = round(float(il.get("cy", 2.0)), 4)
-    il["altura_z"] = round(float(il.get("altura_z", 2.70)), 3)
-    il["rotacao_graus"] = round(float(il.get("rotacao_graus", 0.0)) % 360.0, 1)
-    eh_lin = bool(il.get("linear", spec["linear"]))
-    il["linear"] = eh_lin
-    il["comprimento_m"] = round(max(0.20, min(30.0, float(il.get("comprimento_m", 1.50)))), 3) if eh_lin else 0.0
-    il["potencia_w"] = round(max(0.5, float(il.get("potencia_w", spec["potencia_w"]))), 2)
-    il["fluxo_lm"] = round(max(10.0, float(il.get("fluxo_lm", spec["fluxo_lm"]))), 1)
-    il["tensao"] = str(il.get("tensao") or spec["tensao"])
-    il["temp_cor"] = str(il.get("temp_cor") or spec["temp_cor"])
-    il["qtd_no_ponto"] = max(1, min(20, int(il.get("qtd_no_ponto", 1))))
+    il["quadro_id"] = str(il.get("quadro_id") or "QDG").strip() or "QDG"
+    il["circuito"] = str(il.get("circuito") or "IL01").strip().upper() or "IL01"
+    il["cx"] = round(_safe_float(il.get("cx"), 2.0), 4)
+    il["cy"] = round(_safe_float(il.get("cy"), 2.0), 4)
+    il["altura_z"] = round(_safe_float(il.get("altura_z"), 2.70, 0.20, 30.0), 2)
+    il["rotacao_graus"] = round(_safe_float(il.get("rotacao_graus"), 0.0) % 360.0, 1)
+    il["linear"] = _safe_bool(il.get("linear", False), False)
+    il["comprimento_m"] = round(_safe_float(il.get("comprimento_m"), 1.50, 0.15, 40.0), 2)
+    il["qtd_no_ponto"] = _safe_int(il.get("qtd_no_ponto"), 1, 1, 30)
+    il["potencia_w"] = round(_safe_float(il.get("potencia_w"), 7.0, 0.0, 5000.0), 1)
+    il["fluxo_lm"] = round(_safe_float(il.get("fluxo_lm"), 560.0, 0.0, 200000.0), 0)
+    il["temp_cor"] = str(il.get("temp_cor") or "3000K (Branco Quente)").strip()
+    il["tensao"] = str(il.get("tensao") or "Bivolt").strip()
+    il["obs"] = str(il.get("obs") or "").strip()
     return il
 
 
-def gerar_grade_spots_ambiente(
-    amb_obj: dict,
-    modelo: str,
-    nx: int,
-    ny: int,
-    prox_idx: int,
-    altura_z: float,
-    circuito: str = "C1",
-) -> list[dict]:
-    """Distribui automaticamente uma malha ortogonal regular (nx x ny) de luminárias dentro do ambiente."""
-    bx0, by0, bx1, by1 = amb_obj["bounds"]
-    nx = max(1, min(10, int(nx)))
-    ny = max(1, min(10, int(ny)))
-    poly_sh = Polygon(amb_obj["poligono"]).buffer(0) if len(amb_obj.get("poligono", [])) >= 4 else sh_box(bx0, by0, bx1, by1)
-    dx, dy = (bx1 - bx0) / float(nx), (by1 - by0) / float(ny)
-    novos = []
-    idx = prox_idx
-    from shapely.geometry import Point
-    for ix in range(nx):
-        for iy in range(ny):
-            px = bx0 + (ix + 0.5) * dx
-            py = by0 + (iy + 0.5) * dy
-            if not poly_sh.buffer(0.05).contains(Point(px, py)):
-                continue
-            novos.append(
-                criar_ponto_iluminacao(
-                    modelo=modelo,
-                    idx=idx,
-                    cx=px,
-                    cy=py,
-                    ambiente=amb_obj["nome"],
-                    altura_z=altura_z,
-                    circuito=circuito,
-                )
-            )
-            idx += 1
-    return novos
-
-
-def segmento_luminaria_linear(il: dict) -> tuple[tuple[float, float], tuple[float, float]]:
-    comp = float(il.get("comprimento_m", 1.50))
-    rad = math.radians(float(il.get("rotacao_graus", 0.0)))
-    dx, dy = 0.5 * comp * math.cos(rad), 0.5 * comp * math.sin(rad)
-    cx, cy = float(il["cx"]), float(il["cy"])
-    return (cx - dx, cy - dy), (cx + dx, cy + dy)
-
-
-# ==============================================================================
-# ADAPTADOR 3D (motor_3d_ifc.py)
-# ==============================================================================
-
-def gerar_malhas_3d_gesso_luz(dados: dict, cfg_global: dict) -> dict:
+def normalizar_gesso_complexo(gs: dict, dados: dict | None = None, cfg_global: dict | None = None, idx: int = 1) -> dict:
     """
-    Gera prismas 3D de:
-      - `gesso_complexo`: testeiras/sancas/rebaixos de gesso
-      - `led_indireto`: fitas e perfis de LED (de sancas + pontos lineares)
-      - `iluminacao`: corpos de spots, plafons, pendentes e arandelas
+    Normaliza e blinda todos os parâmetros de uma peça de Gesso Complexo (sanca, rasgo,
+    cortineiro, tabica ou ilha), garantindo compatibilidade retroativa com projetos salvos.
     """
-    amb_por_nome = {a["nome"]: a for a in dados.get("ambientes", [])}
-    z_piso_base = float(cfg_global.get("nivel_piso_base", 0.0))
-    malhas = {"gesso_complexo": [], "led_indireto": [], "iluminacao": []}
-    pontos_ilum = []
+    if not isinstance(gs, dict):
+        return {}
+    cfg_g = cfg_global or {}
+    z_piso_cfg = _safe_float(cfg_g.get("nivel_piso_base"), 0.0)
+    z_laje_cfg = _safe_float(cfg_g.get("nivel_laje_sup"), 2.90, 1.80, 30.0)
 
-    for idx_g, g_in in enumerate(dados.get("gesso_complexo", []), start=1):
-        g = normalizar_gesso_complexo(dict(g_in), idx=idx_g)
-        if not g["ativo"]:
-            continue
-        amb = amb_por_nome.get(g["ambiente"])
-        if not amb:
-            continue
-        z_p = float(amb.get("nivel_piso", z_piso_base))
-        z_f0 = z_p + g["altura_forro_m"]
-        z_f1 = z_f0 + g["espessura_m"]
-        z_t1 = z_f1 + g["altura_testeira"]
-        bx0, by0, bx1, by1 = amb["bounds"]
-        faixa = max(0.06, g["largura_faixa"])
-        tg = g["tipo_gesso"]
+    gs["id"] = str(gs.get("id") or f"GS{idx:02d}").strip() or f"GS{idx:02d}"
+    gs["ativo"] = _safe_bool(gs.get("ativo", True), True)
+    gs["nome"] = str(gs.get("nome") or f"Gesso {gs['id']}").strip() or gs["id"]
+    gs["ambiente"] = str(gs.get("ambiente") or "").strip()
 
-        if tg in ("Sanca Aberta (Luz Indireta)", "Sanca Fechada", "Sanca Invertida / Tabica Perimetral"):
-            # 4 faixas perimetrais de rebaixo + testeira vertical
-            f_x = min(faixa, (bx1 - bx0) * 0.35)
-            f_y = min(faixa, (by1 - by0) * 0.35)
-            faixas = [
-                (bx0, by0, bx1, by0 + f_y),
-                (bx0, by1 - f_y, bx1, by1),
-                (bx0, by0 + f_y, bx0 + f_x, by1 - f_y),
-                (bx1 - f_x, by0 + f_y, bx1, by1 - f_y),
-            ]
-            for xa, ya, xb, yb in faixas:
-                malhas["gesso_complexo"].append(_prisma_eixo_alinhado(xa, ya, xb, yb, z_f0, z_f1))
-            # Testeira interna da sanca
-            ix0, iy0, ix1, iy1 = bx0 + f_x, by0 + f_y, bx1 - f_x, by1 - f_y
-            if ix1 > ix0 + 0.10 and iy1 > iy0 + 0.10:
-                for p1, p2 in [((ix0, iy0), (ix1, iy0)), ((ix1, iy0), (ix1, iy1)), ((ix1, iy1), (ix0, iy1)), ((ix0, iy1), (ix0, iy0))]:
-                    malhas["gesso_complexo"].append(_prisma_segmento(p1, p2, 0.02, z_f0, z_t1))
-        elif tg == "Ilha / Nuvem de Gesso Flutuante":
-            rec = min(faixa, min(bx1 - bx0, by1 - by0) * 0.35)
-            malhas["gesso_complexo"].append(_prisma_eixo_alinhado(bx0 + rec, by0 + rec, bx1 - rec, by1 - rec, z_f0, z_f1 + 0.04))
-        elif tg == "Cortineiro Iluminado":
-            _, segs_c = calcular_perimetro_led_gesso(g, amb)
-            for p1, p2 in segs_c:
-                malhas["gesso_complexo"].append(_prisma_segmento(p1, p2, 0.025, z_f0, z_t1))
+    amb = _obter_ambiente_por_nome(dados or {}, gs["ambiente"]) if dados else None
+    z_piso_amb = _safe_float(amb.get("nivel_piso") if amb else z_piso_cfg, z_piso_cfg)
+    alt_forro_amb = z_piso_amb + _safe_float(amb.get("altura_gesso") if amb else 2.65, 2.65, 1.80, 15.0)
+    if alt_forro_amb >= z_laje_cfg - 0.04:
+        alt_forro_amb = max(z_piso_amb + 2.00, z_laje_cfg - 0.15)
 
-        _, segs_led = calcular_perimetro_led_gesso(g, amb)
-        for p1, p2 in segs_led:
-            malhas["led_indireto"].append(_prisma_segmento(p1, p2, 0.03, z_f1, z_f1 + 0.025))
-
-    for idx_i, il_in in enumerate(dados.get("iluminacao", []), start=1):
-        il = normalizar_ponto_iluminacao(dict(il_in), idx=idx_i)
-        if not il["ativo"]:
-            continue
-        spec = CATALOGO_LUMINARIAS.get(il["modelo"], CATALOGO_LUMINARIAS[OPCOES_LUMINARIAS[0]])
-        amb = amb_por_nome.get(il["ambiente"], {})
-        z_p = float(amb.get("nivel_piso", z_piso_base))
-        z_top = z_p + il["altura_z"]
-        h_lum = float(spec.get("altura_m", 0.04))
-        diam = float(spec.get("diametro_m", 0.10))
-
-        if il["linear"]:
-            p1, p2 = segmento_luminaria_linear(il)
-            malhas["led_indireto"].append(_prisma_segmento(p1, p2, max(0.03, diam), z_top - h_lum, z_top))
+    tipo_raw = str(gs.get("tipo_gesso") or OPCOES_TIPO_GESSO[0]).strip()
+    if tipo_raw not in OPCOES_TIPO_GESSO:
+        tu = _norm_txt(tipo_raw)
+        if "INVERT" in tu or "RASGO LAT" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[0]
+        elif "ABERT" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[1]
+        elif "FECHAD" in tu or "MOLDUR" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[2]
+        elif "TABIC" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[3]
+        elif "CORTIN" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[4]
+        elif "ILHA" in tu or "FLUTU" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[5]
+        elif "RASGO" in tu or "CANALET" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[6]
         else:
-            r = diam / 2.0
-            malhas["iluminacao"].append(_prisma_eixo_alinhado(il["cx"] - r, il["cy"] - r, il["cx"] + r, il["cy"] + r, z_top - h_lum, z_top))
+            tipo_raw = OPCOES_TIPO_GESSO[0]
+    gs["tipo_gesso"] = tipo_raw
 
-        pot_tot = il["potencia_w"] * (il["comprimento_m"] if il["linear"] else il["qtd_no_ponto"])
-        pontos_ilum.append(
-            {
-                "id": il["id"],
-                "x": il["cx"],
-                "y": il["cy"],
-                "z": round(z_top - h_lum * 0.5, 4),
-                "info": (
-                    f"<b>💡 {il['id']} — {il['modelo']}</b><br>"
-                    f"Ambiente: {il['ambiente'] or '(Geral)'} | Circuito: {il['circuito']}<br>"
-                    f"Potência: {pot_tot:.1f}W | {il['temp_cor']} | H={il['altura_z']:.2f}m"
-                ),
-            }
-        )
-
-    return {"malhas": malhas, "pontos_iluminacao": pontos_ilum}
-
-
-# ==============================================================================
-# ADAPTADOR 2D COM OCLUSÃO (motor_vistas_cortes.py)
-# ==============================================================================
-
-def projetar_gesso_luz_para_vista_2d(
-    dados: dict,
-    cfg_global: dict,
-    proj_fn,
-    L_plano: float,
-    profundidade: float,
-    eh_vista_interna: bool = False,
-    eh_fachada: bool = False,
-    amb_alvo: str | None = None,
-) -> list[dict]:
-    """Projeta sancas/rebaixos de gesso e luminárias para a fila de profundidade de `gerar_vista_ou_corte`."""
-    if eh_fachada:
-        return []
-
-    amb_por_nome = {a["nome"]: a for a in dados.get("ambientes", [])}
-    z_piso_base = float(cfg_global.get("nivel_piso_base", 0.0))
-    itens = []
-
-    for idx_g, g_in in enumerate(dados.get("gesso_complexo", []), start=1):
-        g = normalizar_gesso_complexo(dict(g_in), idx=idx_g)
-        if not g["ativo"]:
-            continue
-        if eh_vista_interna and amb_alvo and g["ambiente"] != amb_alvo:
-            continue
-        amb = amb_por_nome.get(g["ambiente"])
-        if not amb:
-            continue
-        bx0, by0, bx1, by1 = amb["bounds"]
-        uvs = [proj_fn(px, py) for px, py in [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1)]]
-        us, vs = [p[0] for p in uvs], [p[1] for p in uvs]
-        if max(vs) < 0.005 or min(vs) > profundidade:
-            continue
-        ua, ub = max(0.0, min(us)), min(L_plano, max(us))
-        if ub - ua < 0.08:
-            continue
-        z_p = float(amb.get("nivel_piso", z_piso_base))
-        z0 = z_p + g["altura_forro_m"]
-        z1 = z0 + g["altura_testeira"]
-        itens.append(
-            {
-                "kind": "objeto",
-                "v": max(0.01, min(vs)),
-                "poly": sh_box(ua, z0, ub, z1),
-                "camada": "gesso_corte",
-                "chave_oculta": "gesso",
-                "opaco": True,
-                "obj": g,
-            }
-        )
-
-    for idx_i, il_in in enumerate(dados.get("iluminacao", []), start=1):
-        il = normalizar_ponto_iluminacao(dict(il_in), idx=idx_i)
-        if not il["ativo"]:
-            continue
-        if eh_vista_interna and amb_alvo and il["ambiente"] and il["ambiente"] != amb_alvo:
-            continue
-        spec = CATALOGO_LUMINARIAS.get(il["modelo"], CATALOGO_LUMINARIAS[OPCOES_LUMINARIAS[0]])
-        amb = amb_por_nome.get(il["ambiente"], {})
-        z_p = float(amb.get("nivel_piso", z_piso_base))
-        z_top = z_p + il["altura_z"]
-        h_l = float(spec.get("altura_m", 0.04))
-        diam = float(spec.get("diametro_m", 0.10))
-
-        if il["linear"]:
-            p1, p2 = segmento_luminaria_linear(il)
-            u1, v1 = proj_fn(p1[0], p1[1])
-            u2, v2 = proj_fn(p2[0], p2[1])
-            if max(v1, v2) < 0.005 or min(v1, v2) > profundidade:
-                continue
-            ua, ub = max(0.0, min(u1, u2)), min(L_plano, max(u1, u2))
-            if ub - ua < 0.02:
-                continue
-            v_pos = max(0.005, min(v1, v2))
+    modo_raw = str(gs.get("modo_geometria") or "").strip()
+    if modo_raw not in OPCOES_MODO_GEOMETRIA_GESSO:
+        if isinstance(gs.get("pontos_poligono"), list) and len(gs.get("pontos_poligono") or []) >= 2:
+            modo_raw = OPCOES_MODO_GEOMETRIA_GESSO[3]
+        elif gs.get("x_inicio") is not None and gs.get("x_fim") is not None and _safe_bool(gs.get("usar_xy_exato"), False):
+            modo_raw = OPCOES_MODO_GEOMETRIA_GESSO[1]
         else:
-            u, v = proj_fn(il["cx"], il["cy"])
-            if v < 0.005 or v > profundidade or u < 0.0 or u > L_plano:
-                continue
-            ua, ub = max(0.0, u - diam / 2.0), min(L_plano, u + diam / 2.0)
-            v_pos = max(0.005, v)
+            modo_raw = OPCOES_MODO_GEOMETRIA_GESSO[0]
+    gs["modo_geometria"] = modo_raw
 
-        itens.append(
-            {
-                "kind": "objeto",
-                "v": v_pos,
-                "poly": sh_box(ua, z_top - h_l, ub, z_top),
-                "camada": "objetos",
-                "chave_oculta": "objetos",
-                "opaco": False,
-                "obj": il,
-            }
-        )
+    ax0, ay0, ax1, ay1, _ = _bounds_do_ambiente(dados or {}, gs["ambiente"])
+    dx_a = max(0.40, ax1 - ax0)
+    dy_a = max(0.40, ay1 - ay0)
 
-    return itens
+    gs["lado_norte"] = _safe_bool(gs.get("lado_norte", True), True)
+    gs["lado_sul"] = _safe_bool(gs.get("lado_sul", True), True)
+    gs["lado_leste"] = _safe_bool(gs.get("lado_leste", True), True)
+    gs["lado_oeste"] = _safe_bool(gs.get("lado_oeste", True), True)
+
+    off_pad = _safe_float(gs.get("offset_geral"), 0.0, 0.0, 5.0)
+    gs["offset_norte"] = round(_safe_float(gs.get("offset_norte"), off_pad, 0.0, 8.0), 4)
+    gs["offset_sul"] = round(_safe_float(gs.get("offset_sul"), off_pad, 0.0, 8.0), 4)
+    gs["offset_leste"] = round(_safe_float(gs.get("offset_leste"), off_pad, 0.0, 8.0), 4)
+    gs["offset_oeste"] = round(_safe_float(gs.get("offset_oeste"), off_pad, 0.0, 8.0), 4)
+
+    larg_s_def = 0.03 if "Tabica" in tipo_raw else (0.18 if "Cortineiro" in tipo_raw else (0.12 if "Rasgo / Canaleta" in tipo_raw else 0.25))
+    gs["largura_sanca"] = round(_safe_float(gs.get("largura_sanca"), larg_s_def, 0.015, 3.00), 4)
+    gs["usar_larguras_individuais"] = _safe_bool(gs.get("usar_larguras_individuais", False), False)
+    gs["largura_norte"] = round(_safe_float(gs.get("largura_norte"), gs["largura_sanca"], 0.015, 3.00), 4)
+    gs["largura_sul"] = round(_safe_float(gs.get("largura_sul"), gs["largura_sanca"], 0.015, 3.00), 4)
+    gs["largura_leste"] = round(_safe_float(gs.get("largura_leste"), gs["largura_sanca"], 0.015, 3.00), 4)
+    gs["largura_oeste"] = round(_safe_float(gs.get("largura_oeste"), gs["largura_sanca"], 0.015, 3.00), 4)
+
+    cx_old = _safe_float(gs.get("cx"), 0.5 * (ax0 + ax1))
+    cy_old = _safe_float(gs.get("cy"), 0.5 * (ay0 + ay1))
+    lx_old = _safe_float(gs.get("largura"), max(0.50, dx_a - 0.40), 0.15, 30.0)
+    ly_old = _safe_float(gs.get("comprimento", gs.get("profundidade")), max(0.50, dy_a - 0.40), 0.15, 30.0)
+    xi_def = round(cx_old - lx_old * 0.5, 4) if "cx" in gs else round(ax0 + min(0.25, dx_a * 0.15), 4)
+    xf_def = round(cx_old + lx_old * 0.5, 4) if "cx" in gs else round(ax1 - min(0.25, dx_a * 0.15), 4)
+    yi_def = round(cy_old - ly_old * 0.5, 4) if "cy" in gs else round(ay0 + min(0.25, dy_a * 0.15), 4)
+    yf_def = round(cy_old + ly_old * 0.5, 4) if "cy" in gs else round(ay1 - min(0.25, dy_a * 0.15), 4)
+
+    x_ini = round(_safe_float(gs.get("x_inicio"), xi_def), 4)
+    x_fim = round(_safe_float(gs.get("x_fim"), xf_def), 4)
+    y_ini = round(_safe_float(gs.get("y_inicio"), yi_def), 4)
+    y_fim = round(_safe_float(gs.get("y_fim"), yf_def), 4)
+    if x_fim < x_ini + 0.05:
+        x_fim = round(x_ini + 0.50, 4)
+    if y_fim < y_ini + 0.05:
+        y_fim = round(y_ini + 0.50, 4)
+    gs["x_inicio"] = x_ini
+    gs["x_fim"] = x_fim
+    gs["y_inicio"] = y_ini
+    gs["y_fim"] = y_fim
+
+    if not isinstance(gs.get("arestas_config"), list):
+        gs["arestas_config"] = []
+    gs["offset_poligono_m"] = round(_safe_float(gs.get("offset_poligono_m"), 0.0, 0.0, 4.0), 4)
+    pts_pol_ok = []
+    for p in (gs.get("pontos_poligono") or []):
+        if isinstance(p, (list, tuple)) and len(p) >= 2:
+            px = _safe_float(p[0], 0.0)
+            py = _safe_float(p[1], 0.0)
+            if not pts_pol_ok or math.hypot(px - pts_pol_ok[-1][0], py - pts_pol_ok[-1][1]) > 1e-4:
+                pts_pol_ok.append([round(px, 4), round(py, 4)])
+    gs["pontos_poligono"] = pts_pol_ok
+    gs["fechado_poligono"] = _safe_bool(gs.get("fechado_poligono", False), False)
+
+    gs["altura_laje"] = round(_safe_float(gs.get("altura_laje"), z_laje_cfg, z_piso_amb + 1.80, 30.0), 3)
+    gs["altura_forro_principal"] = round(_safe_float(gs.get("altura_forro_principal"), alt_forro_amb, z_piso_amb + 1.50, gs["altura_laje"] - 0.02), 3)
+    gs["espessura_placa"] = round(_safe_float(gs.get("espessura_placa"), 0.015, 0.008, 0.080), 4)
+
+    if "altura_z" in gs and gs.get("altura_z") is not None:
+        az = _safe_float(gs.get("altura_z"), gs["altura_forro_principal"] - 0.12, z_piso_amb + 1.20, gs["altura_laje"] - 0.02)
+    else:
+        reb_ini = _safe_float(gs.get("rebaixo_m"), 0.12, 0.0, 1.50)
+        az = max(z_piso_amb + 1.20, gs["altura_forro_principal"] - reb_ini)
+    gs["altura_z"] = round(az, 3)
+    gs["rebaixo_m"] = round(max(0.0, gs["altura_forro_principal"] - gs["altura_z"]), 3)
+
+    gs["altura_abertura_luz"] = round(_safe_float(gs.get("altura_abertura_luz"), 0.08, 0.01, 0.60), 3)
+    gs["altura_testeira"] = round(_safe_float(gs.get("altura_testeira"), 0.05, 0.01, 0.50), 3)
+    gs["largura_rasgo_luz"] = round(_safe_float(gs.get("largura_rasgo_luz"), 0.12 if "Tabica" not in tipo_raw else 0.03, 0.015, 1.50), 4)
+    gs["largura_aba_led"] = round(_safe_float(gs.get("largura_aba_led"), 0.07, 0.015, 0.50), 4)
+
+    led_def = any(k in tipo_raw for k in ("Luz Indireta", "Iluminado", "LED", "Canaleta"))
+    gs["tem_led_indireto"] = _safe_bool(gs.get("tem_led_indireto", led_def), led_def)
+    gs["potencia_led_w_m"] = round(_safe_float(gs.get("potencia_led_w_m"), 12.0, 1.0, 60.0), 1)
+    gs["temp_cor_led"] = str(gs.get("temp_cor_led") or "3000K (Branco Quente)").strip()
+    gs["quadro_id"] = str(gs.get("quadro_id") or "QDG").strip() or "QDG"
+    gs["circuito"] = str(gs.get("circuito") or "IL01").strip().upper() or "IL01"
+    gs["obs"] = str(gs.get("obs") or "").strip()
+
+    geom2d = obter_geometria_2d_gesso(gs, dados or {})
+    b2 = geom2d["bounds"]
+    gs["cx"] = round(0.5 * (b2[0] + b2[2]), 4)
+    gs["cy"] = round(0.5 * (b2[1] + b2[3]), 4)
+    gs["largura"] = round(max(0.05, b2[2] - b2[0]), 4)
+    gs["comprimento"] = round(max(0.05, b2[3] - b2[1]), 4)
+    gs["profundidade"] = gs["comprimento"]
+    gs["comprimento_m"] = round(max(0.10, geom2d["comprimento_led_m"]), 2)
+    return gs
 
 
 # ==============================================================================
-# EXPORTADOR DXF 1:1: PLANTA DE FORRO & LUMINOTÉCNICO
+# MOTOR GEOMÉTRICO 2D DO GESSO COMPLEXO (L, U, 4 PAREDES, 4+ PAREDES, EIXOS X/Y)
 # ==============================================================================
 
-def exportar_planta_forro_luminotecnico_dxf(dados: dict, cfg_global: dict) -> bytes:
-    """Exporta Planta de Forro (gesso, sancas, cortineiros) + Pontos de Iluminação + Quadro de Luminárias em DXF 1:1."""
-    import ezdxf
+def _faixa_retangular_valida(x0: float, y0: float, x1: float, y1: float):
+    xa, xb = min(x0, x1), max(x0, x1)
+    ya, yb = min(y0, y1), max(y0, y1)
+    if (xb - xa) < 0.01 or (yb - ya) < 0.01:
+        return None
+    return box(xa, ya, xb, yb)
 
-    doc = ezdxf.new("R2010")
-    msp = doc.modelspace()
-    if "DASHED" not in doc.linetypes:
-        try:
-            doc.linetypes.add("DASHED", pattern=[0.20, 0.12, -0.08], description="Tracejado _ _ _")
-        except Exception:
-            pass
-    lt_dash = "DASHED" if "DASHED" in doc.linetypes else "CONTINUOUS"
 
-    for nome, cor, lw, lt in [
-        ("ARQ_PAREDES_BASE", 8, 18, "CONTINUOUS"),
-        ("ARQ_GESSO_CONTORNO", 6, 25, "CONTINUOUS"),
-        ("ARQ_GESSO_SANCA", 141, 18, lt_dash),
-        ("LUM_LED_INDIRETO", 40, 20, lt_dash),
-        ("LUM_PONTOS", 2, 20, "CONTINUOUS"),
-        ("LUM_TEXTOS", 7, 15, "CONTINUOUS"),
-    ]:
-        if nome not in doc.layers:
-            doc.layers.add(nome, color=cor, lineweight=lw, linetype=lt)
+def _faixa_ao_longo_aresta(p1: tuple[float, float], p2: tuple[float, float], nx: float, ny: float, off: float, larg: float):
+    x1a, y1a = p1[0] + nx * off, p1[1] + ny * off
+    x2a, y2a = p2[0] + nx * off, p2[1] + ny * off
+    x2b, y2b = p2[0] + nx * (off + larg), p2[1] + ny * (off + larg)
+    x1b, y1b = p1[0] + nx * (off + larg), p1[1] + ny * (off + larg)
+    try:
+        poly = Polygon([(x1a, y1a), (x2a, y2a), (x2b, y2b), (x1b, y1b)])
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+        return poly if (not poly.is_empty and poly.area > 1e-4) else None
+    except Exception:
+        return None
 
-    for w in dados.get("paredes", []):
-        msp.add_line((w["x1"], w["y1"]), (w["x2"], w["y2"]), dxfattribs={"layer": "ARQ_PAREDES_BASE"})
 
-    amb_por_nome = {a["nome"]: a for a in dados.get("ambientes", [])}
-    for amb in dados.get("ambientes", []):
-        if len(amb.get("poligono", [])) >= 4 and amb.get("tem_gesso", True):
-            msp.add_lwpolyline(amb["poligono"], close=True, dxfattribs={"layer": "ARQ_GESSO_CONTORNO"})
-            msp.add_text(
-                f"{amb['nome']} | FORRO H={float(amb.get('altura_gesso', 2.70)):.2f}m",
-                dxfattribs={"layer": "LUM_TEXTOS", "height": 0.11},
-            ).set_placement((float(amb["cx"]) - 0.55, float(amb["cy"])))
+def obter_geometria_2d_gesso(gs: dict, dados: dict | None = None) -> dict:
+    """Calcula a geometria 2D exata da peça de gesso complexo, rasgos e segmentos LED."""
+    dados_r = dados or {}
+    tipo = str(gs.get("tipo_gesso") or OPCOES_TIPO_GESSO[0])
+    modo = str(gs.get("modo_geometria") or OPCOES_MODO_GEOMETRIA_GESSO[0])
+    eh_ilha = ("Ilha" in tipo) or ("Flutuante" in tipo)
+    eh_rasgo_puro = ("Invertida" in tipo) or ("Cortineiro" in tipo) or ("Tabica" in tipo) or ("Canaleta" in tipo)
 
-    for g_in in dados.get("gesso_complexo", []):
-        g = normalizar_gesso_complexo(dict(g_in))
-        if not g["ativo"]:
-            continue
-        amb = amb_por_nome.get(g["ambiente"])
-        if not amb:
-            continue
-        _, segs_led = calcular_perimetro_led_gesso(g, amb)
-        for p1, p2 in segs_led:
-            msp.add_line(p1, p2, dxfattribs={"layer": "LUM_LED_INDIRETO"})
-        bx0, by0, bx1, by1 = amb["bounds"]
-        rec = min(max(0.06, g["largura_faixa"]), min(bx1 - bx0, by1 - by0) * 0.35)
-        if g["tipo_gesso"] != "Cortineiro Iluminado" and (bx1 - bx0) > 2 * rec + 0.1 and (by1 - by0) > 2 * rec + 0.1:
-            msp.add_lwpolyline(
-                [(bx0 + rec, by0 + rec), (bx1 - rec, by0 + rec), (bx1 - rec, by1 - rec), (bx0 + rec, by1 - rec)],
-                close=True,
-                dxfattribs={"layer": "ARQ_GESSO_SANCA"},
-            )
-        msp.add_text(
-            f"{g['id']} {g['tipo_gesso']} H={g['altura_forro_m']:.2f}m",
-            dxfattribs={"layer": "LUM_TEXTOS", "height": 0.085},
-        ).set_placement((bx0 + 0.12, by1 - 0.18))
+    ax0, ay0, ax1, ay1, pts_amb = _bounds_do_ambiente(dados_r, gs.get("ambiente", ""))
+    poly_amb = None
+    try:
+        if len(pts_amb) >= 3:
+            poly_amb = Polygon(pts_amb)
+            if not poly_amb.is_valid:
+                poly_amb = poly_amb.buffer(0)
+    except Exception:
+        poly_amb = None
 
-    for il_in in dados.get("iluminacao", []):
-        il = normalizar_ponto_iluminacao(dict(il_in))
-        if not il["ativo"]:
-            continue
-        spec = CATALOGO_LUMINARIAS.get(il["modelo"], CATALOGO_LUMINARIAS[OPCOES_LUMINARIAS[0]])
-        cx, cy = il["cx"], il["cy"]
-        if il["linear"]:
-            p1, p2 = segmento_luminaria_linear(il)
-            msp.add_line(p1, p2, dxfattribs={"layer": "LUM_LED_INDIRETO"})
+    larg_g = _safe_float(gs.get("largura_sanca"), 0.25, 0.015, 3.0)
+    larg_rasgo = _safe_float(gs.get("largura_rasgo_luz"), 0.12, 0.015, 1.5)
+    usar_li = _safe_bool(gs.get("usar_larguras_individuais"), False)
+    w_n = _safe_float(gs.get("largura_norte"), larg_g, 0.015, 3.0) if usar_li else larg_g
+    w_s = _safe_float(gs.get("largura_sul"), larg_g, 0.015, 3.0) if usar_li else larg_g
+    w_l = _safe_float(gs.get("largura_leste"), larg_g, 0.015, 3.0) if usar_li else larg_g
+    w_o = _safe_float(gs.get("largura_oeste"), larg_g, 0.015, 3.0) if usar_li else larg_g
+
+    sh_gesso = []
+    sh_rasgo = []
+    led_segs: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    quadro_ref = [ax0, ay0, ax1, ay1]
+
+    if modo in (OPCOES_MODO_GEOMETRIA_GESSO[0], OPCOES_MODO_GEOMETRIA_GESSO[1]):
+        if modo == OPCOES_MODO_GEOMETRIA_GESSO[1]:
+            rx0 = _safe_float(gs.get("x_inicio"), ax0 + 0.20)
+            rx1 = _safe_float(gs.get("x_fim"), ax1 - 0.20)
+            ry0 = _safe_float(gs.get("y_inicio"), ay0 + 0.20)
+            ry1 = _safe_float(gs.get("y_fim"), ay1 - 0.20)
+            if rx1 < rx0 + 0.05:
+                rx1 = rx0 + 0.40
+            if ry1 < ry0 + 0.05:
+                ry1 = ry0 + 0.40
         else:
-            r = max(0.06, float(spec.get("diametro_m", 0.10)) / 2.0)
-            if spec.get("forma") in ("quadrado", "retangular"):
-                msp.add_lwpolyline([(cx - r, cy - r), (cx + r, cy - r), (cx + r, cy + r), (cx - r, cy + r)], close=True, dxfattribs={"layer": "LUM_PONTOS"})
-            else:
-                msp.add_circle((cx, cy), radius=r, dxfattribs={"layer": "LUM_PONTOS"})
-                msp.add_line((cx - r, cy), (cx + r, cy), dxfattribs={"layer": "LUM_PONTOS"})
-                msp.add_line((cx, cy - r), (cx, cy + r), dxfattribs={"layer": "LUM_PONTOS"})
-        msp.add_text(
-            f"{il['id']} ({il['circuito']})",
-            dxfattribs={"layer": "LUM_TEXTOS", "height": 0.07},
-        ).set_placement((cx + 0.08, cy + 0.06))
+            off_n = _safe_float(gs.get("offset_norte"), 0.0, 0.0, 8.0)
+            off_s = _safe_float(gs.get("offset_sul"), 0.0, 0.0, 8.0)
+            off_l = _safe_float(gs.get("offset_leste"), 0.0, 0.0, 8.0)
+            off_o = _safe_float(gs.get("offset_oeste"), 0.0, 0.0, 8.0)
+            rx0 = ax0 + off_o
+            rx1 = ax1 - off_l
+            ry0 = ay0 + off_s
+            ry1 = ay1 - off_n
+            if rx1 <= rx0 + 0.06:
+                xm = 0.5 * (ax0 + ax1)
+                rx0, rx1 = xm - 0.15, xm + 0.15
+            if ry1 <= ry0 + 0.06:
+                ym = 0.5 * (ay0 + ay1)
+                ry0, ry1 = ym - 0.15, ym + 0.15
 
-    stream = io.StringIO()
-    doc.write(stream)
-    return stream.getvalue().encode("utf-8")
+        quadro_ref = [round(rx0, 4), round(ry0, 4), round(rx1, 4), round(ry1, 4)]
 
+        if eh_ilha:
+            b_ilha = _faixa_retangular_valida(rx0, ry0, rx1, ry1)
+            if b_ilha is not None:
+                sh_gesso.append(b_ilha)
+                ins = min(0.04, 0.15 * min(rx1 - rx0, ry1 - ry0))
+                led_segs.extend([
+                    ((rx0 + ins, ry0 + ins), (rx1 - ins, ry0 + ins)),
+                    ((rx1 - ins, ry0 + ins), (rx1 - ins, ry1 - ins)),
+                    ((rx1 - ins, ry1 - ins), (rx0 + ins, ry1 - ins)),
+                    ((rx0 + ins, ry1 - ins), (rx0 + ins, ry0 + ins)),
+                ])
+        else:
+            ln = _safe_bool(gs.get("lado_norte", True), True)
+            ls = _safe_bool(gs.get("lado_sul", True), True)
+            ll = _safe_bool(gs.get("lado_leste", True), True)
+            lo = _safe_bool(gs.get("lado_oeste", True), True)
+            if not any((ln, ls, ll, lo)):
+                ln = True
 
-# ==============================================================================
-# QUADRO EXECUTIVO DE GESSO + CORTES CONSTRUTIVOS SVG + PRANCHA DXF (GESSEIRO)
-# ==============================================================================
+            w_eff_n = min(w_n, max(0.02, (ry1 - ry0) * 0.48))
+            w_eff_s = min(w_s, max(0.02, (ry1 - ry0) * 0.48))
+            w_eff_l = min(w_l, max(0.02, (rx1 - rx0) * 0.48))
+            w_eff_o = min(w_o, max(0.02, (rx1 - rx0) * 0.48))
 
-def _coletar_itens_gesso_executivo(dados: dict, cfg_global: dict, incluir_forros_simples: bool = True) -> list[dict]:
-    """
-    Monta lista unificada de todos os tipos/detalhes de gesso no projeto para o gesseiro:
-    - Todos os itens ativos de `gesso_complexo` (sancas, tabicas, cortineiros, rasgos, nuvens)
-    - Opcionalmente, os forros de gesso lisos (`1,5 cm`) dos ambientes que possuem `tem_gesso=True`
-      e ainda não possuem um registro em `gesso_complexo`.
-    """
-    z_laje = float(cfg_global.get("nivel_laje_sup", 2.90))
-    z_piso_base = float(cfg_global.get("nivel_piso_base", 0.0))
-    amb_por_nome = {a["nome"]: a for a in dados.get("ambientes", [])}
-    ambs_com_complexo = set()
-    itens = []
+            rn_eff = min(larg_rasgo, w_eff_n)
+            rs_eff = min(larg_rasgo, w_eff_s)
+            rl_eff = min(larg_rasgo, w_eff_l)
+            ro_eff = min(larg_rasgo, w_eff_o)
 
-    for idx, g_in in enumerate(dados.get("gesso_complexo", []), start=1):
-        g = normalizar_gesso_complexo(dict(g_in), idx=idx)
-        if not g.get("ativo", True):
-            continue
-        amb = amb_por_nome.get(g["ambiente"], {})
-        ambs_com_complexo.add(g["ambiente"])
-        z_p = float(amb.get("nivel_piso", z_piso_base))
-        alt_forro = float(g.get("altura_forro_m", amb.get("altura_gesso", 2.70)))
-        esp_g = float(amb.get("espessura_gesso", 0.015))
-        comp_led, _ = calcular_perimetro_led_gesso(g, amb if amb else None)
-        rebaixo_total = max(0.05, z_laje - (z_p + alt_forro))
-        tipo_g = str(g["tipo_gesso"])
-        larg_f = float(g.get("largura_faixa", 0.35))
-        alt_t = float(g.get("altura_testeira", 0.15))
-        reb_det = alt_t if any(k in tipo_g for k in ("Sanca", "Ilha", "Nuvem", "Rasgo")) else 0.0
-        tem_led = bool(g.get("tem_led_indireto", False))
-        pot_wm = float(g.get("potencia_led_wm", 14.0))
-        tens_l = str(g.get("tensao_led", "24V"))
-        temp_l = str(g.get("temp_cor_led", "3000K (Branco Quente)"))
+            if ln:
+                f = _faixa_retangular_valida(rx0, ry1 - w_eff_n, rx1, ry1)
+                if f:
+                    sh_gesso.append(f)
+                if eh_rasgo_puro:
+                    fr = _faixa_retangular_valida(rx0, ry1 - rn_eff, rx1, ry1)
+                    if fr:
+                        sh_rasgo.append(fr)
+                    y_led = ry1 - rn_eff * 0.5
+                    x_a = rx0 + (ro_eff * 0.5 if lo else 0.0)
+                    x_b = rx1 - (rl_eff * 0.5 if ll else 0.0)
+                    led_segs.append(((x_a, y_led), (x_b, y_led)))
+                else:
+                    y_led = ry1 - w_eff_n + 0.03
+                    x_a = rx0 + (w_eff_o - 0.03 if lo else 0.0)
+                    x_b = rx1 - (w_eff_l - 0.03 if ll else 0.0)
+                    led_segs.append(((x_a, y_led), (x_b, y_led)))
 
-        itens.append(
-            {
-                "id": g["id"],
-                "ambiente": g["ambiente"] or "-",
-                "tipo": tipo_g,
-                "area_m2": round(float(amb.get("area", 0.0)), 2),
-                "pd_forro_m": round(alt_forro, 2),
-                "rebaixo_laje_m": round(rebaixo_total, 2),
-                "rebaixo_detalhe_m": round(reb_det, 3),
-                "largura_faixa_m": round(larg_f, 3),
-                "altura_testeira_m": round(alt_t, 3),
-                "espessura_placa_mm": int(round(esp_g * 1000)),
-                "lado_cortineiro": str(g.get("lado_cortineiro", "Norte (+Y)")),
-                "tem_led": tem_led,
-                "comp_led_m": round(comp_led, 2) if tem_led else 0.0,
-                "led_spec": f"{pot_wm:.0f}W/m {tens_l} • {temp_l}" if tem_led else "Sem LED",
-                "acabamento": g.get("acabamento") or "Chapa ST 12,5/15mm + Perfil F530 + Pintura PVA Branco Neve",
-                "obs": g.get("obs") or "",
-                "eh_simples": False,
-            }
-        )
+            if ls:
+                f = _faixa_retangular_valida(rx0, ry0, rx1, ry0 + w_eff_s)
+                if f:
+                    sh_gesso.append(f)
+                if eh_rasgo_puro:
+                    fr = _faixa_retangular_valida(rx0, ry0, rx1, ry0 + rs_eff)
+                    if fr:
+                        sh_rasgo.append(fr)
+                    y_led = ry0 + rs_eff * 0.5
+                    x_a = rx0 + (ro_eff * 0.5 if lo else 0.0)
+                    x_b = rx1 - (rl_eff * 0.5 if ll else 0.0)
+                    led_segs.append(((x_a, y_led), (x_b, y_led)))
+                else:
+                    y_led = ry0 + w_eff_s - 0.03
+                    x_a = rx0 + (w_eff_o - 0.03 if lo else 0.0)
+                    x_b = rx1 - (w_eff_l - 0.03 if ll else 0.0)
+                    led_segs.append(((x_a, y_led), (x_b, y_led)))
 
-    if incluir_forros_simples:
-        cnt_s = 1
-        for amb in dados.get("ambientes", []):
-            if not amb.get("tem_gesso", True):
-                continue
-            if amb["nome"] in ambs_com_complexo:
-                continue
-            z_p = float(amb.get("nivel_piso", z_piso_base))
-            alt_forro = float(amb.get("altura_gesso", 2.70))
-            esp_g = float(amb.get("espessura_gesso", 0.015))
-            rebaixo_total = max(0.05, z_laje - (z_p + alt_forro))
-            itens.append(
-                {
-                    "id": f"GF{cnt_s:02d}",
-                    "ambiente": amb["nome"],
-                    "tipo": "Forro Liso Tabicado (1,5 cm)",
-                    "area_m2": round(float(amb.get("area", 0.0)), 2),
-                    "pd_forro_m": round(alt_forro, 2),
-                    "rebaixo_laje_m": round(rebaixo_total, 2),
-                    "rebaixo_detalhe_m": 0.00,
-                    "largura_faixa_m": 0.03,
-                    "altura_testeira_m": 0.04,
-                    "espessura_placa_mm": int(round(esp_g * 1000)),
-                    "lado_cortineiro": "Todos",
-                    "tem_led": False,
-                    "comp_led_m": 0.0,
-                    "led_spec": "Sem LED",
-                    "acabamento": "Forro acartonado ST/RU + Tabica metálica 3cm + Pintura PVA Branco Fosco",
-                    "obs": "Usar chapa RU (Verde) se área molhada",
-                    "eh_simples": True,
-                }
-            )
-            cnt_s += 1
+            if ll:
+                f = _faixa_retangular_valida(rx1 - w_eff_l, ry0, rx1, ry1)
+                if f:
+                    sh_gesso.append(f)
+                if eh_rasgo_puro:
+                    fr = _faixa_retangular_valida(rx1 - rl_eff, ry0, rx1, ry1)
+                    if fr:
+                        sh_rasgo.append(fr)
+                    x_led = rx1 - rl_eff * 0.5
+                    y_a = ry0 + (rs_eff * 0.5 if ls else 0.0)
+                    y_b = ry1 - (rn_eff * 0.5 if ln else 0.0)
+                    led_segs.append(((x_led, y_a), (x_led, y_b)))
+                else:
+                    x_led = rx1 - w_eff_l + 0.03
+                    y_a = ry0 + (w_eff_s - 0.03 if ls else 0.0)
+                    y_b = ry1 - (w_eff_n - 0.03 if ln else 0.0)
+                    led_segs.append(((x_led, y_a), (x_led, y_b)))
 
-    return itens
+            if lo:
+                f = _faixa_retangular_valida(rx0, ry0, rx0 + w_eff_o, ry1)
+                if f:
+                    sh_gesso.append(f)
+                if eh_rasgo_puro:
+                    fr = _faixa_retangular_valida(rx0, ry0, rx0 + ro_eff, ry1)
+                    if fr:
+                        sh_rasgo.append(fr)
+                    x_led = rx0 + ro_eff * 0.5
+                    y_a = ry0 + (rs_eff * 0.5 if ls else 0.0)
+                    y_b = ry1 - (rn_eff * 0.5 if ln else 0.0)
+                    led_segs.append(((x_led, y_a), (x_led, y_b)))
+                else:
+                    x_led = rx0 + w_eff_o - 0.03
+                    y_a = ry0 + (w_eff_s - 0.03 if ls else 0.0)
+                    y_b = ry1 - (w_eff_n - 0.03 if ln else 0.0)
+                    led_segs.append(((x_led, y_a), (x_led, y_b)))
 
+    elif modo == OPCOES_MODO_GEOMETRIA_GESSO[2]:
+        arestas_amb = _extrair_arestas_poligono_ambiente(pts_amb)
+        cfg_arestas = gs.get("arestas_config") or []
+        off_poly = _safe_float(gs.get("offset_poligono_m"), 0.0, 0.0, 4.0)
 
-def montar_dados_quadro_gesso(
-    dados: dict,
-    cfg_global: dict,
-    incluir_forros_simples: bool = True,
-) -> tuple[list[str], list[list[str]], list[dict]]:
-    """Retorna `(colunas, linhas, itens_estruturados)` do Quadro Executivo de Forros e Detalhes em Gesso."""
-    itens = _coletar_itens_gesso_executivo(dados, cfg_global, incluir_forros_simples=incluir_forros_simples)
-    colunas = [
-        "CÓD.",
-        "AMBIENTE",
-        "TIPO DE GESSO / DETALHE",
-        "ÁREA (m²)",
-        "PD FORRO (m)",
-        "REBAIXO LAJE (m)",
-        "LARG. FAIXA (m)",
-        "TESTEIRA (m)",
-        "LED INDIRETO",
-        "ACABAMENTO & OBS. P/ GESSEIRO",
-    ]
-    linhas = []
-    for it in itens:
-        led_txt = f"{it['comp_led_m']:.1f}m ({it['led_spec']})" if it["tem_led"] else "Sem LED"
-        obs_txt = it["acabamento"] + (f" | Lado: {it['lado_cortineiro']}" if "Cortineiro" in it["tipo"] else "") + (f" | {it['obs']}" if it["obs"] else "")
-        linhas.append(
-            [
-                it["id"],
-                it["ambiente"],
-                it["tipo"],
-                f"{it['area_m2']:.2f}",
-                f"{it['pd_forro_m']:.2f}",
-                f"{it['rebaixo_laje_m']:.2f}",
-                f"{it['largura_faixa_m']:.2f}",
-                f"{it['altura_testeira_m']:.2f}",
-                led_txt,
-                obs_txt,
-            ]
-        )
-    return colunas, linhas, itens
-
-
-def gerar_svg_detalhe_gesso(
-    item: dict,
-    largura_px: int = 470,
-    altura_px: int = 290,
-    tema_escuro: bool = True,
-) -> str:
-    """
-    Gera Corte Construtivo Esquemático em SVG de um detalhe de gesso para o gesseiro:
-    mostra laje de concreto, alvenaria lateral, tirantes F530, placas de gesso (1,5 cm),
-    rebaixos, testeiras, fita LED (com feixe indireto), vão de cortineiro ou tabica e todas as cotas.
-    """
-    import html as _html
-
-    bg = "#0f172a" if tema_escuro else "#ffffff"
-    borda = "#334155" if tema_escuro else "#cbd5e1"
-    txt_pri = "#f8fafc" if tema_escuro else "#0f172a"
-    txt_sec = "#94a3b8" if tema_escuro else "#475569"
-    cor_conc = "#64748b" if tema_escuro else "#94a3b8"
-    cor_gesso = "#e0f2fe" if tema_escuro else "#0369a1"
-    cor_gesso_fill = "rgba(186, 230, 253, 0.25)" if tema_escuro else "rgba(56, 189, 248, 0.22)"
-    cor_cota = "#f87171" if tema_escuro else "#dc2626"
-    cor_led = "#facc15"
-
-    tipo = str(item.get("tipo", ""))
-    reb_laje = max(0.08, float(item.get("rebaixo_laje_m", 0.20)))
-    reb_det = float(item.get("rebaixo_detalhe_m", 0.15))
-    larg_f = max(0.03, float(item.get("largura_faixa_m", 0.35)))
-    tem_led = bool(item.get("tem_led", False))
-
-    x_par0, x_par1 = 22, 62
-    y_laje0, y_laje1 = 56, 84
-    y_forro_sup = 148
-    y_forro_reb = min(218, y_forro_sup + max(32, int(reb_det * 240))) if reb_det > 0.01 else y_forro_sup
-    x_fim = largura_px - 36
-
-    elems = [
-        f'<rect x="1" y="1" width="{largura_px - 2}" height="{altura_px - 2}" rx="8" fill="{bg}" stroke="{borda}" stroke-width="1.2"/>',
-        f'<text x="14" y="20" font-family="sans-serif" font-size="11.5" font-weight="bold" fill="{txt_pri}">🏛️ {_html.escape(item["id"])} — {_html.escape(item["ambiente"])} ({_html.escape(tipo)})</text>',
-        f'<text x="14" y="34" font-family="sans-serif" font-size="8.8" fill="{txt_sec}">PD Forro: {item["pd_forro_m"]:.2f}m | Rebaixo Laje: {reb_laje:.2f}m | Chapa: {item["espessura_placa_mm"]}mm | {_html.escape(item["led_spec"])}</text>',
-        f'<text x="14" y="46" font-family="sans-serif" font-size="8.2" fill="#38bdf8">{_html.escape(item["acabamento"][:84])}</text>',
-        f'<rect x="{x_par0}" y="{y_laje0}" width="{x_fim - x_par0}" height="{y_laje1 - y_laje0}" fill="rgba(100,116,139,0.35)" stroke="{cor_conc}" stroke-width="1.4"/>',
-        f'<text x="{x_par1 + 10}" y="{y_laje0 + 18}" font-family="sans-serif" font-size="9" font-weight="bold" fill="{txt_sec}">LAJE SUPERIOR (CONCRETO)</text>',
-        f'<rect x="{x_par0}" y="{y_laje1}" width="{x_par1 - x_par0}" height="{altura_px - y_laje1 - 22}" fill="rgba(148,163,184,0.22)" stroke="{cor_conc}" stroke-width="1.3"/>',
-        f'<text x="{x_par0 + 20}" y="{y_laje1 + 78}" text-anchor="middle" font-family="sans-serif" font-size="8.5" fill="{txt_sec}" transform="rotate(-90 {x_par0 + 20} {y_laje1 + 78})">PAREDE</text>',
-    ]
-
-    for xt in (x_par1 + 95, x_par1 + 220, x_fim - 55):
-        if xt < x_fim - 15:
-            elems.append(f'<line x1="{xt}" y1="{y_laje1}" x2="{xt}" y2="{y_forro_sup}" stroke="#94a3b8" stroke-width="1.0" stroke-dasharray="3,2"/>')
-            elems.append(f'<rect x="{xt - 7}" y="{y_forro_sup - 8}" width="14" height="8" fill="none" stroke="#94a3b8" stroke-width="1.0"/>')
-
-    def _cota_v_svg(x_c, ya, yb, lbl):
-        elems.append(f'<line x1="{x_c}" y1="{ya}" x2="{x_c}" y2="{yb}" stroke="{cor_cota}" stroke-width="1.0"/>')
-        elems.append(f'<line x1="{x_c - 4}" y1="{ya}" x2="{x_c + 4}" y2="{ya}" stroke="{cor_cota}" stroke-width="1.0"/>')
-        elems.append(f'<line x1="{x_c - 4}" y1="{yb}" x2="{x_c + 4}" y2="{yb}" stroke="{cor_cota}" stroke-width="1.0"/>')
-        elems.append(f'<text x="{x_c + 6}" y="{0.5 * (ya + yb) + 3:.1f}" font-family="sans-serif" font-size="8.5" font-weight="bold" fill="{cor_cota}">{_html.escape(lbl)}</text>')
-
-    def _cota_h_svg(xa, xb, y_c, lbl):
-        elems.append(f'<line x1="{xa}" y1="{y_c}" x2="{xb}" y2="{y_c}" stroke="{cor_cota}" stroke-width="1.0"/>')
-        elems.append(f'<line x1="{xa}" y1="{y_c - 4}" x2="{xa}" y2="{y_c + 4}" stroke="{cor_cota}" stroke-width="1.0"/>')
-        elems.append(f'<line x1="{xb}" y1="{y_c - 4}" x2="{xb}" y2="{y_c + 4}" stroke="{cor_cota}" stroke-width="1.0"/>')
-        elems.append(f'<text x="{0.5 * (xa + xb):.1f}" y="{y_c + 12}" text-anchor="middle" font-family="sans-serif" font-size="8.5" font-weight="bold" fill="{cor_cota}">{_html.escape(lbl)}</text>')
-
-    if "Sanca Aberta" in tipo:
-        x_sanca = x_par1 + 150
-        elems.append(f'<rect x="{x_par1}" y="{y_forro_sup}" width="{x_fim - x_par1}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.4"/>')
-        elems.append(f'<rect x="{x_par1}" y="{y_forro_reb}" width="{x_sanca - x_par1}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
-        elems.append(f'<rect x="{x_sanca - 10}" y="{y_forro_reb - 24}" width="10" height="24" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
-        if tem_led:
-            elems.append(f'<rect x="{x_sanca - 18}" y="{y_forro_reb - 7}" width="7" height="7" fill="{cor_led}" stroke="#ca8a04" stroke-width="1"/>')
-            elems.append(f'<line x1="{x_sanca - 14}" y1="{y_forro_reb - 10}" x2="{x_sanca + 28}" y2="{y_forro_sup + 14}" stroke="{cor_led}" stroke-width="1.2" stroke-dasharray="3,2"/>')
-            elems.append(f'<text x="{x_sanca + 32}" y="{y_forro_sup + 26}" font-family="sans-serif" font-size="8.5" fill="{cor_led}">FITA LED INDIRETA</text>')
-        _cota_h_svg(x_par1, x_sanca, y_forro_reb + 24, f"Faixa Sanca {larg_f:.2f}m")
-        _cota_v_svg(x_sanca + 12, y_forro_sup + 10, y_forro_reb + 10, f"Test. {item['altura_testeira_m']:.2f}m")
-        _cota_v_svg(x_fim - 55, y_laje1, y_forro_sup, f"{reb_laje:.2f}m")
-
-    elif "Sanca Fechada" in tipo:
-        x_sanca = x_par1 + 150
-        elems.append(f'<rect x="{x_sanca}" y="{y_forro_sup}" width="{x_fim - x_sanca}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.4"/>')
-        elems.append(f'<rect x="{x_par1}" y="{y_forro_reb}" width="{x_sanca - x_par1 + 10}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
-        elems.append(f'<rect x="{x_sanca}" y="{y_forro_sup}" width="10" height="{y_forro_reb - y_forro_sup + 10}" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
-        _cota_h_svg(x_par1, x_sanca + 10, y_forro_reb + 24, f"Faixa Rebaixada {larg_f:.2f}m")
-        _cota_v_svg(x_sanca + 18, y_forro_sup + 10, y_forro_reb + 10, f"Test. {item['altura_testeira_m']:.2f}m")
-        _cota_v_svg(x_fim - 55, y_laje1, y_forro_sup, f"{reb_laje:.2f}m")
-
-    elif "Invertida" in tipo or "Tabica" in tipo:
-        x_rec = x_par1 + 78
-        elems.append(f'<rect x="{x_rec}" y="{y_forro_reb}" width="{x_fim - x_rec}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
-        elems.append(f'<rect x="{x_rec}" y="{y_forro_reb - 24}" width="10" height="24" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
-        if tem_led:
-            elems.append(f'<rect x="{x_rec + 11}" y="{y_forro_reb - 7}" width="7" height="7" fill="{cor_led}" stroke="#ca8a04" stroke-width="1"/>')
-            elems.append(f'<line x1="{x_rec + 8}" y1="{y_forro_reb - 10}" x2="{x_par1 + 8}" y2="{y_forro_reb + 32}" stroke="{cor_led}" stroke-width="1.2" stroke-dasharray="3,2"/>')
-            elems.append(f'<text x="{x_par1 + 8}" y="{y_forro_reb - 32}" font-family="sans-serif" font-size="8.2" fill="{cor_led}">LED P/ PAREDE</text>')
-        _cota_h_svg(x_par1, x_rec, y_forro_reb + 24, f"Recuo {larg_f:.2f}m")
-        _cota_v_svg(x_fim - 55, y_laje1, y_forro_reb, f"{reb_laje:.2f}m")
-
-    elif "Cortineiro" in tipo:
-        x_cort = x_par1 + 108
-        elems.append(f'<rect x="{x_cort}" y="{y_forro_reb}" width="{x_fim - x_cort}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
-        elems.append(f'<rect x="{x_cort}" y="{y_laje1}" width="10" height="{y_forro_reb - y_laje1 + 10}" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
-        elems.append(f'<rect x="{x_par1 + 24}" y="{y_laje1}" width="18" height="6" fill="#cbd5e1"/>')
-        elems.append(f'<path d="M {x_par1 + 33} {y_laje1 + 6} Q {x_par1 + 26} {y_forro_reb} {x_par1 + 34} {altura_px - 24}" fill="none" stroke="#94a3b8" stroke-width="1.6" stroke-dasharray="4,2"/>')
-        elems.append(f'<text x="{x_par1 + 48}" y="{y_laje1 + 40}" font-family="sans-serif" font-size="8" fill="{txt_sec}">CORTINA</text>')
-        if tem_led:
-            elems.append(f'<rect x="{x_cort - 8}" y="{y_forro_reb - 2}" width="7" height="7" fill="{cor_led}" stroke="#ca8a04" stroke-width="1"/>')
-            elems.append(f'<line x1="{x_cort - 5}" y1="{y_forro_reb + 8}" x2="{x_par1 + 34}" y2="{y_forro_reb + 42}" stroke="{cor_led}" stroke-width="1.2" stroke-dasharray="3,2"/>')
-        _cota_h_svg(x_par1, x_cort, y_forro_reb + 26, f"Vão Cortineiro {larg_f:.2f}m")
-        _cota_v_svg(x_cort + 18, y_laje1, y_forro_reb + 10, f"Alt. {reb_laje:.2f}m")
-
-    elif "Rasgo" in tipo:
-        x_r0, x_r1 = x_par1 + 125, x_par1 + 175
-        elems.append(f'<rect x="{x_par1}" y="{y_forro_sup}" width="{x_r0 - x_par1}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
-        elems.append(f'<rect x="{x_r1}" y="{y_forro_sup}" width="{x_fim - x_r1}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
-        elems.append(f'<polyline points="{x_r0},{y_forro_sup} {x_r0},{y_forro_sup - 26} {x_r1},{y_forro_sup - 26} {x_r1},{y_forro_sup}" fill="none" stroke="{cor_gesso}" stroke-width="1.5"/>')
-        if tem_led:
-            elems.append(f'<rect x="{x_r0 + 8}" y="{y_forro_sup - 24}" width="{x_r1 - x_r0 - 16}" height="6" fill="{cor_led}" stroke="#ca8a04" stroke-width="1"/>')
-            elems.append(f'<text x="{x_r1 + 10}" y="{y_forro_sup - 12}" font-family="sans-serif" font-size="8.2" fill="{cor_led}">PERFIL / FITA LED</text>')
-        _cota_h_svg(x_r0, x_r1, y_forro_sup + 28, f"Rasgo {larg_f:.2f}m")
-        _cota_v_svg(x_fim - 55, y_laje1, y_forro_sup, f"{reb_laje:.2f}m")
-
-    elif "Ilha" in tipo or "Nuvem" in tipo:
-        x_i0, x_i1 = x_par1 + 70, x_fim - 70
-        elems.append(f'<rect x="{x_par1}" y="{y_forro_sup}" width="{x_fim - x_par1}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.2"/>')
-        elems.append(f'<rect x="{x_i0}" y="{y_forro_reb}" width="{x_i1 - x_i0}" height="14" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.6"/>')
-        if tem_led:
-            elems.append(f'<rect x="{x_i0 + 4}" y="{y_forro_reb - 6}" width="8" height="6" fill="{cor_led}"/>')
-            elems.append(f'<rect x="{x_i1 - 12}" y="{y_forro_reb - 6}" width="8" height="6" fill="{cor_led}"/>')
-            elems.append(f'<text x="{0.5 * (x_i0 + x_i1):.1f}" y="{y_forro_reb - 10}" text-anchor="middle" font-family="sans-serif" font-size="8.5" fill="{cor_led}">ILHA FLUTUANTE C/ LED PERIMETRAL</text>')
-        _cota_v_svg(x_i1 + 12, y_forro_sup + 10, y_forro_reb + 14, f"Test. {item['altura_testeira_m']:.2f}m")
-        _cota_v_svg(x_fim - 38, y_laje1, y_forro_sup, f"{reb_laje:.2f}m")
+        if eh_ilha and poly_amb is not None:
+            ins_g = max(0.05, off_poly if off_poly > 0.02 else 0.30)
+            try:
+                p_in = poly_amb.buffer(-ins_g, join_style=2)
+                for pg in _iterar_poligonos_sh(p_in):
+                    sh_gesso.append(pg)
+                    cs = list(pg.exterior.coords)
+                    for k in range(len(cs) - 1):
+                        led_segs.append(((cs[k][0], cs[k][1]), (cs[k + 1][0], cs[k + 1][1])))
+            except Exception:
+                pass
+        elif arestas_amb:
+            for idx_a, ar in enumerate(arestas_amb):
+                cf = cfg_arestas[idx_a] if (idx_a < len(cfg_arestas) and isinstance(cfg_arestas[idx_a], dict)) else {}
+                ativo_a = _safe_bool(cf.get("ativo", True), True)
+                if not ativo_a:
+                    continue
+                off_a = _safe_float(cf.get("offset_m"), off_poly, 0.0, 5.0)
+                larg_a = _safe_float(cf.get("largura_m"), larg_g, 0.015, 3.0)
+                faixa = _faixa_ao_longo_aresta(ar["p1"], ar["p2"], ar["nx"], ar["ny"], off_a, larg_a)
+                if faixa is not None:
+                    if poly_amb is not None:
+                        try:
+                            faixa = faixa.intersection(poly_amb.buffer(0.005))
+                        except Exception:
+                            pass
+                    for pg in _iterar_poligonos_sh(faixa):
+                        sh_gesso.append(pg)
+                if eh_rasgo_puro:
+                    fr = _faixa_ao_longo_aresta(ar["p1"], ar["p2"], ar["nx"], ar["ny"], off_a, min(larg_rasgo, larg_a))
+                    if fr is not None:
+                        for pg in _iterar_poligonos_sh(fr):
+                            sh_rasgo.append(pg)
+                    d_led = off_a + min(larg_rasgo, larg_a) * 0.5
+                else:
+                    d_led = off_a + max(0.02, larg_a - 0.03)
+                lp1 = (ar["p1"][0] + ar["nx"] * d_led, ar["p1"][1] + ar["ny"] * d_led)
+                lp2 = (ar["p2"][0] + ar["nx"] * d_led, ar["p2"][1] + ar["ny"] * d_led)
+                led_segs.append((lp1, lp2))
 
     else:
-        x_tab = x_par1 + 18
-        elems.append(f'<rect x="{x_tab}" y="{y_forro_sup}" width="{x_fim - x_tab}" height="10" fill="{cor_gesso_fill}" stroke="{cor_gesso}" stroke-width="1.5"/>')
-        elems.append(f'<polyline points="{x_par1},{y_forro_sup - 12} {x_tab},{y_forro_sup - 12} {x_tab},{y_forro_sup}" fill="none" stroke="#38bdf8" stroke-width="1.6"/>')
-        elems.append(f'<text x="{x_tab + 12}" y="{y_forro_sup + 28}" font-family="sans-serif" font-size="8.5" fill="#38bdf8">TABICA METÁLICA PERIMETRAL (3cm)</text>')
-        _cota_v_svg(x_fim - 55, y_laje1, y_forro_sup, f"Reb. {reb_laje:.2f}m")
+        pts_l = gs.get("pontos_poligono") or []
+        fech_l = _safe_bool(gs.get("fechado_poligono"), False)
+        if len(pts_l) < 2:
+            pts_l = [
+                [round(ax0 + 0.15, 4), round(ay1 - 0.15, 4)],
+                [round(ax1 - 0.15, 4), round(ay1 - 0.15, 4)],
+                [round(ax1 - 0.15, 4), round(ay0 + 0.15, 4)],
+            ]
+        if eh_ilha and len(pts_l) >= 3:
+            try:
+                pg = Polygon(pts_l)
+                if not pg.is_valid:
+                    pg = pg.buffer(0)
+                for p_ok in _iterar_poligonos_sh(pg):
+                    sh_gesso.append(p_ok)
+                for k in range(len(pts_l)):
+                    a, b = pts_l[k], pts_l[(k + 1) % len(pts_l)]
+                    led_segs.append(((float(a[0]), float(a[1])), (float(b[0]), float(b[1]))))
+            except Exception:
+                pass
+        else:
+            seq_pts = [(float(p[0]), float(p[1])) for p in pts_l]
+            if fech_l and len(seq_pts) >= 3:
+                seq_pts.append(seq_pts[0])
+            for k in range(len(seq_pts) - 1):
+                if math.hypot(seq_pts[k + 1][0] - seq_pts[k][0], seq_pts[k + 1][1] - seq_pts[k][1]) > 1e-3:
+                    led_segs.append((seq_pts[k], seq_pts[k + 1]))
+            try:
+                ls_geom = LineString(seq_pts)
+                buf_g = ls_geom.buffer(larg_g * 0.5, cap_style=2, join_style=2)
+                for pg in _iterar_poligonos_sh(buf_g):
+                    sh_gesso.append(pg)
+                if eh_rasgo_puro:
+                    buf_r = ls_geom.buffer(min(larg_rasgo, larg_g) * 0.5, cap_style=2, join_style=2)
+                    for pg in _iterar_poligonos_sh(buf_r):
+                        sh_rasgo.append(pg)
+            except Exception:
+                pass
 
-    return (
-        f'<svg xmlns="http://www.w3.org/2000/svg" width="{largura_px}" height="{altura_px}" '
-        f'viewBox="0 0 {largura_px} {altura_px}">' + "".join(elems) + "</svg>"
+    poligonos_gesso = []
+    poligonos_rasgo = []
+    area_tot = 0.0
+    if sh_gesso:
+        try:
+            uniao = unary_union(sh_gesso)
+            for pg in _iterar_poligonos_sh(uniao):
+                poligonos_gesso.append([(round(float(x), 4), round(float(y), 4)) for x, y in pg.exterior.coords])
+                area_tot += float(pg.area)
+        except Exception:
+            for pg in sh_gesso:
+                poligonos_gesso.append([(round(float(x), 4), round(float(y), 4)) for x, y in pg.exterior.coords])
+                area_tot += float(pg.area)
+
+    if sh_rasgo:
+        try:
+            uniao_r = unary_union(sh_rasgo)
+            for pg in _iterar_poligonos_sh(uniao_r):
+                poligonos_rasgo.append([(round(float(x), 4), round(float(y), 4)) for x, y in pg.exterior.coords])
+        except Exception:
+            for pg in sh_rasgo:
+                poligonos_rasgo.append([(round(float(x), 4), round(float(y), 4)) for x, y in pg.exterior.coords])
+
+    led_clean = []
+    comp_led = 0.0
+    for p1, p2 in led_segs:
+        L = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+        if L > 0.02:
+            led_clean.append(((round(float(p1[0]), 4), round(float(p1[1]), 4)), (round(float(p2[0]), 4), round(float(p2[1]), 4))))
+            comp_led += L
+
+    all_x, all_y = [], []
+    for pl in poligonos_gesso:
+        for px, py in pl:
+            all_x.append(px)
+            all_y.append(py)
+    if all_x and all_y:
+        bounds_out = [round(min(all_x), 4), round(min(all_y), 4), round(max(all_x), 4), round(max(all_y), 4)]
+    else:
+        bounds_out = [round(ax0, 4), round(ay0, 4), round(ax1, 4), round(ay1, 4)]
+
+    return {
+        "poligonos_gesso": poligonos_gesso,
+        "poligonos_rasgo": poligonos_rasgo,
+        "led_segmentos": led_clean,
+        "comprimento_led_m": round(comp_led, 3),
+        "area_gesso_m2": round(area_tot, 3),
+        "bounds": bounds_out,
+        "quadro_ref": quadro_ref,
+        "amb_bounds": [round(ax0, 4), round(ay0, 4), round(ax1, 4), round(ay1, 4)],
+        "amb_poly": pts_amb,
+    }
+
+
+# ==============================================================================
+# GERADOR DE MALHAS 3D (GESSO COMPLEXO + LED INDIRETO + LUMINÁRIAS)
+# ==============================================================================
+
+def _prisma_quad_3d(p1, p2, p3, p4, z0: float, z1: float):
+    if z1 <= z0 + 1e-4:
+        return [], []
+    verts = [
+        (float(p1[0]), float(p1[1]), float(z0)),
+        (float(p2[0]), float(p2[1]), float(z0)),
+        (float(p3[0]), float(p3[1]), float(z0)),
+        (float(p4[0]), float(p4[1]), float(z0)),
+        (float(p1[0]), float(p1[1]), float(z1)),
+        (float(p2[0]), float(p2[1]), float(z1)),
+        (float(p3[0]), float(p3[1]), float(z1)),
+        (float(p4[0]), float(p4[1]), float(z1)),
+    ]
+    quads = [
+        (0, 3, 2, 1),
+        (4, 5, 6, 7),
+        (0, 1, 5, 4),
+        (2, 3, 7, 6),
+        (1, 2, 6, 5),
+        (3, 0, 4, 7),
+    ]
+    return verts, quads
+
+
+def _prisma_rot_z(cx: float, cy: float, lx: float, ly: float, z0: float, z1: float, rot_deg: float = 0.0):
+    if lx < 1e-3 or ly < 1e-3 or z1 <= z0 + 1e-4:
+        return [], []
+    rad = math.radians(rot_deg)
+    c, s = math.cos(rad), math.sin(rad)
+    hx, hy = lx * 0.5, ly * 0.5
+    pts = [
+        (cx + ux * c - uy * s, cy + ux * s + uy * c)
+        for ux, uy in ((-hx, -hy), (hx, -hy), (hx, hy), (-hx, hy))
+    ]
+    return _prisma_quad_3d(pts[0], pts[1], pts[2], pts[3], z0, z1)
+
+
+def _extrudar_poligono_3d(pts_ring: list[tuple[float, float]], z0: float, z1: float):
+    if z1 <= z0 + 1e-4 or len(pts_ring) < 3:
+        return [], []
+    pts = list(pts_ring)
+    if len(pts) >= 4 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) < 1e-5:
+        pts = pts[:-1]
+    n = len(pts)
+    if n < 3:
+        return [], []
+    try:
+        pg = Polygon(pts)
+        if not pg.is_valid:
+            pg = pg.buffer(0)
+        if pg.geom_type == "Polygon" and pg.area > 1e-5:
+            rp = pg.representative_point()
+            cx, cy = float(rp.x), float(rp.y)
+        else:
+            cx = sum(p[0] for p in pts) / n
+            cy = sum(p[1] for p in pts) / n
+    except Exception:
+        cx = sum(p[0] for p in pts) / n
+        cy = sum(p[1] for p in pts) / n
+
+    verts = [(float(p[0]), float(p[1]), float(z0)) for p in pts]
+    verts += [(float(p[0]), float(p[1]), float(z1)) for p in pts]
+    icb, ict = 2 * n, 2 * n + 1
+    verts.append((cx, cy, float(z0)))
+    verts.append((cx, cy, float(z1)))
+    quads = []
+    for i in range(n):
+        j = (i + 1) % n
+        quads.append((i, j, n + j, n + i))
+        quads.append((ict, n + i, n + j, n + j))
+        quads.append((icb, j, i, i))
+    return verts, quads
+
+
+def gerar_malhas_3d_gesso_luz(dados: dict, cfg_global: dict) -> dict:
+    """Gera malhas 3D de Gesso Complexo, Fitas LED Indiretas e Luminárias com isolamento de erros."""
+    malhas_gesso = []
+    malhas_led = []
+    malhas_ilum = []
+    pontos_ilum = []
+
+    for idx_g, gs_raw in enumerate(dados.get("gesso_complexo", []) or [], start=1):
+        try:
+            if not isinstance(gs_raw, dict) or not _safe_bool(gs_raw.get("ativo", True), True):
+                continue
+            gs = normalizar_gesso_complexo(gs_raw, dados=dados, cfg_global=cfg_global, idx=idx_g)
+            g2 = obter_geometria_2d_gesso(gs, dados)
+            z_inf = gs["altura_z"]
+            z_forro = gs["altura_forro_principal"]
+            esp = gs["espessura_placa"]
+            h_test = gs["altura_testeira"]
+            h_abert = gs["altura_abertura_luz"]
+            tipo = gs["tipo_gesso"]
+
+            if "Fechada" in tipo or "Moldura" in tipo:
+                z_top_g = max(z_inf + esp, z_forro)
+            elif "Ilha" in tipo or "Flutuante" in tipo:
+                z_top_g = z_inf + max(esp, 0.04)
+            else:
+                z_top_g = max(z_inf + esp, min(z_forro, z_inf + h_test))
+
+            for ring in g2["poligonos_gesso"]:
+                v, q = _extrudar_poligono_3d(ring, z_inf, z_top_g)
+                if v and q:
+                    malhas_gesso.append((v, q))
+
+            if gs["tem_led_indireto"]:
+                z_led = z_inf + min(0.03, h_test * 0.5) if ("Aberta" in tipo or "Ilha" in tipo) else (z_forro + min(0.04, h_abert * 0.5))
+                for p1, p2 in g2["led_segmentos"]:
+                    L = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+                    if L < 0.03:
+                        continue
+                    ang = math.degrees(math.atan2(p2[1] - p1[1], p2[0] - p1[0]))
+                    vl, ql = _prisma_rot_z(0.5 * (p1[0] + p2[0]), 0.5 * (p1[1] + p2[1]), L, 0.025, z_led - 0.01, z_led + 0.01, ang)
+                    if vl:
+                        malhas_led.append((vl, ql))
+        except Exception:
+            continue
+
+    for idx_i, il_raw in enumerate(dados.get("iluminacao", []) or [], start=1):
+        try:
+            if not isinstance(il_raw, dict) or not _safe_bool(il_raw.get("ativo", True), True):
+                continue
+            il = normalizar_ponto_iluminacao(il_raw, idx=idx_i)
+            cx, cy, z = il["cx"], il["cy"], il["altura_z"]
+            rot = il["rotacao_graus"]
+            mod_u = _norm_txt(il["modelo"])
+
+            if il["linear"]:
+                comp = max(0.20, il["comprimento_m"])
+                v, q = _prisma_rot_z(cx, cy, comp, 0.045, z - 0.025, z + 0.010, rot)
+            elif "PLAFON" in mod_u or "PAINEL" in mod_u:
+                v, q = _prisma_rot_z(cx, cy, 0.32, 0.32, z - 0.035, z + 0.005, rot)
+            elif "PENDENT" in mod_u or "LUSTRE" in mod_u:
+                v, q = _prisma_rot_z(cx, cy, 0.24, 0.24, z - 0.35, z - 0.12, rot)
+            elif "ARAND" in mod_u:
+                v, q = _prisma_rot_z(cx, cy, 0.14, 0.09, z - 0.10, z + 0.10, rot)
+            else:
+                v, q = _prisma_rot_z(cx, cy, 0.11, 0.11, z - 0.025, z + 0.010, rot)
+
+            if v and q:
+                malhas_ilum.append((v, q))
+
+            pot_tot = il["potencia_w"] * (il["comprimento_m"] if il["linear"] else il["qtd_no_ponto"])
+            pontos_ilum.append({
+                "id": il["id"],
+                "x": cx,
+                "y": cy,
+                "z": round(z, 3),
+                "info": (
+                    f"<b>💡 {il['id']} — {il['modelo']}</b><br>"
+                    f"Quadro/Circ.: {il['quadro_id']}/{il['circuito']} | Pot.: {pot_tot:.1f}W ({il['temp_cor']})<br>"
+                    f"Ambiente: {il['ambiente'] or 'Geral'} | Alt. Z: {z:.2f}m"
+                ),
+            })
+        except Exception:
+            continue
+
+    return {
+        "malhas": {
+            "gesso_complexo": malhas_gesso,
+            "led_indireto": malhas_led,
+            "iluminacao": malhas_ilum,
+        },
+        "pontos_iluminacao": pontos_ilum,
+    }
+
+
+# ==============================================================================
+# PLANTA 2D DO FORRO DO AMBIENTE + LINHA DE CORTE A-A' (PLOTLY)
+# ==============================================================================
+
+def criar_figura_planta_gesso_ambiente(
+    dados: dict,
+    cfg_global: dict,
+    ambiente_nome: str,
+    gs_destaque_id: str = "",
+    eixo_corte: str = "Horizontal (Eixo X)",
+    pos_corte: float | None = None,
+    fundo_escuro: bool = True,
+) -> go.Figure:
+    ax0, ay0, ax1, ay1, pts_amb = _bounds_do_ambiente(dados, ambiente_nome)
+    bg = "#0b1220" if fundo_escuro else "#ffffff"
+    cor_par = "#e2e8f0" if fundo_escuro else "#1e293b"
+    cor_txt = "#f8fafc" if fundo_escuro else "#0f172a"
+    cor_grid = "#1e293b" if fundo_escuro else "#e2e8f0"
+
+    fig = go.Figure()
+
+    if pts_amb:
+        p_ring = list(pts_amb)
+        if p_ring[0] != p_ring[-1]:
+            p_ring.append(p_ring[0])
+        fig.add_trace(go.Scatter(
+            x=[p[0] for p in p_ring],
+            y=[p[1] for p in p_ring],
+            mode="lines",
+            fill="toself",
+            fillcolor="rgba(30,41,59,0.35)" if fundo_escuro else "rgba(226,232,240,0.45)",
+            line=dict(color=cor_par, width=3.0),
+            name=f"Paredes: {ambiente_nome}",
+            hoverinfo="skip",
+        ))
+
+    gessos_amb = [
+        g for g in (dados.get("gesso_complexo") or [])
+        if isinstance(g, dict) and _safe_bool(g.get("ativo", True), True)
+        and (not ambiente_nome or str(g.get("ambiente") or "").strip() == ambiente_nome)
+    ]
+    for gs_raw in gessos_amb:
+        gs = normalizar_gesso_complexo(gs_raw, dados=dados, cfg_global=cfg_global)
+        g2 = obter_geometria_2d_gesso(gs, dados)
+        dest = (gs["id"] == gs_destaque_id)
+        fill_c = "rgba(56,189,248,0.32)" if dest else "rgba(148,163,184,0.22)"
+        line_c = "#38bdf8" if dest else "#64748b"
+
+        for idx_p, ring in enumerate(g2["poligonos_gesso"]):
+            fig.add_trace(go.Scatter(
+                x=[p[0] for p in ring],
+                y=[p[1] for p in ring],
+                mode="lines",
+                fill="toself",
+                fillcolor=fill_c,
+                line=dict(color=line_c, width=2.4 if dest else 1.5),
+                name=f"{gs['id']} — {gs['tipo_gesso'][:24]}",
+                showlegend=(idx_p == 0),
+            ))
+
+        for idx_r, ring_r in enumerate(g2["poligonos_rasgo"]):
+            fig.add_trace(go.Scatter(
+                x=[p[0] for p in ring_r],
+                y=[p[1] for p in ring_r],
+                mode="lines",
+                fill="toself",
+                fillcolor="rgba(239,68,68,0.24)",
+                line=dict(color="#ef4444", width=1.6),
+                name=f"Rasgo {gs['id']}",
+                showlegend=(idx_r == 0 and dest),
+            ))
+
+        if gs["tem_led_indireto"] and g2["led_segmentos"]:
+            lx, ly = [], []
+            for p1, p2 in g2["led_segmentos"]:
+                lx.extend([p1[0], p2[0], None])
+                ly.extend([p1[1], p2[1], None])
+            fig.add_trace(go.Scatter(
+                x=lx, y=ly, mode="lines",
+                line=dict(color="#facc15", width=2.6, dash="dash"),
+                name=f"Fita LED {gs['id']} ({g2['comprimento_led_m']:.2f}m)",
+            ))
+
+        if dest and gs["modo_geometria"] == OPCOES_MODO_GEOMETRIA_GESSO[0]:
+            qr = g2["quadro_ref"]
+            xm, ym = 0.5 * (ax0 + ax1), 0.5 * (ay0 + ay1)
+            for lbl_o, x_a, y_a, x_b, y_b, val_o in (
+                (f"Off N={gs['offset_norte']*100:.0f}cm", xm, ay1, xm, qr[3], gs["offset_norte"]),
+                (f"Off S={gs['offset_sul']*100:.0f}cm", xm, ay0, xm, qr[1], gs["offset_sul"]),
+                (f"Off L={gs['offset_leste']*100:.0f}cm", ax1, ym, qr[2], ym, gs["offset_leste"]),
+                (f"Off O={gs['offset_oeste']*100:.0f}cm", ax0, ym, qr[0], ym, gs["offset_oeste"]),
+            ):
+                if val_o >= 0.01:
+                    fig.add_trace(go.Scatter(
+                        x=[x_a, x_b], y=[y_a, y_b], mode="lines+text",
+                        line=dict(color="#34d399", width=1.6, dash="dot"),
+                        text=["", lbl_o], textposition="middle center",
+                        textfont=dict(color="#34d399", size=10),
+                        showlegend=False, hoverinfo="skip",
+                    ))
+
+    marg = max(0.22, 0.09 * max(ax1 - ax0, ay1 - ay0))
+    eh_horiz = "Horizontal" in str(eixo_corte)
+    if eh_horiz:
+        yc = _safe_float(pos_corte, 0.5 * (ay0 + ay1), ay0, ay1)
+        fig.add_trace(go.Scatter(
+            x=[ax0 - marg, ax1 + marg], y=[yc, yc], mode="lines+markers+text",
+            line=dict(color="#f43f5e", width=2.5, dash="dashdot"),
+            marker=dict(size=8, color="#f43f5e", symbol="triangle-up"),
+            text=["A", "A'"], textposition="top center",
+            textfont=dict(color="#f43f5e", size=12),
+            name=f"Corte A-A' (Y={yc:.2f}m)",
+        ))
+    else:
+        xc = _safe_float(pos_corte, 0.5 * (ax0 + ax1), ax0, ax1)
+        fig.add_trace(go.Scatter(
+            x=[xc, xc], y=[ay0 - marg, ay1 + marg], mode="lines+markers+text",
+            line=dict(color="#f43f5e", width=2.5, dash="dashdot"),
+            marker=dict(size=8, color="#f43f5e", symbol="triangle-right"),
+            text=["A", "A'"], textposition="middle right",
+            textfont=dict(color="#f43f5e", size=12),
+            name=f"Corte A-A' (X={xc:.2f}m)",
+        ))
+
+    fig.update_layout(
+        title=dict(text=f"Planta do Forro — {ambiente_nome or 'Geral'} (X: [{ax0:.2f}, {ax1:.2f}] • Y: [{ay0:.2f}, {ay1:.2f}])", font=dict(size=13, color=cor_txt)),
+        paper_bgcolor=bg,
+        plot_bgcolor=bg,
+        font=dict(color=cor_txt),
+        xaxis=dict(title="Eixo X (m)", gridcolor=cor_grid, zeroline=False, scaleanchor="y", scaleratio=1),
+        yaxis=dict(title="Eixo Y (m)", gridcolor=cor_grid, zeroline=False),
+        legend=dict(orientation="h", yanchor="bottom", y=-0.22, x=0.0, font=dict(size=10)),
+        margin=dict(l=42, r=18, t=42, b=52),
+        height=430,
+    )
+    return fig
+
+
+# ==============================================================================
+# CORTE / DETALHAMENTO TÉCNICO DO GESSO (COMPLETO OU AMPLIAÇÃO 1:5)
+# ==============================================================================
+
+def _coletar_intervalos_corte_1d(poligonos_2d: list, eixo_horiz: bool, pos_corte: float, u_min: float, u_max: float) -> list[tuple[float, float]]:
+    if not poligonos_2d:
+        return []
+    linha = LineString([(u_min - 5.0, pos_corte), (u_max + 5.0, pos_corte)]) if eixo_horiz else LineString([(pos_corte, u_min - 5.0), (pos_corte, u_max + 5.0)])
+    segs_raw = []
+    for ring in poligonos_2d:
+        try:
+            pg = Polygon(ring)
+            if not pg.is_valid:
+                pg = pg.buffer(0)
+            inter = pg.intersection(linha)
+            if inter.is_empty:
+                continue
+            geoms = [inter] if inter.geom_type == "LineString" else (list(inter.geoms) if hasattr(inter, "geoms") else [])
+            for g in geoms:
+                if g.geom_type == "LineString" and g.length > 0.005:
+                    coords = list(g.coords)
+                    us = [c[0] if eixo_horiz else c[1] for c in coords]
+                    a, b = max(u_min, min(us)), min(u_max, max(us))
+                    if b - a > 0.005:
+                        segs_raw.append((a, b))
+        except Exception:
+            continue
+    if not segs_raw:
+        return []
+    segs_raw.sort()
+    merged = [segs_raw[0]]
+    for a, b in segs_raw[1:]:
+        if a <= merged[-1][1] + 0.005:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def _retangulo_plotly(fig: go.Figure, x0: float, y0: float, x1: float, y1: float, fill: str, line_c: str, lw: float = 1.6, nome: str = "", show_leg: bool = False):
+    fig.add_trace(go.Scatter(
+        x=[x0, x1, x1, x0, x0],
+        y=[y0, y0, y1, y1, y0],
+        mode="lines",
+        fill="toself",
+        fillcolor=fill,
+        line=dict(color=line_c, width=lw),
+        name=nome,
+        showlegend=show_leg,
+        hoverinfo="name" if nome else "skip",
+    ))
+
+
+def _cota_vertical_plotly(fig: go.Figure, x_cota: float, z0: float, z1: float, texto: str, cor: str = "#38bdf8", x_text_off: float = 0.05):
+    if abs(z1 - z0) < 0.003:
+        return
+    za, zb = min(z0, z1), max(z0, z1)
+    fig.add_trace(go.Scatter(
+        x=[x_cota, x_cota, None, x_cota - 0.025, x_cota + 0.025, None, x_cota - 0.025, x_cota + 0.025],
+        y=[za, zb, None, za, za, None, zb, zb],
+        mode="lines",
+        line=dict(color=cor, width=1.4),
+        showlegend=False,
+        hoverinfo="skip",
+    ))
+    fig.add_annotation(
+        x=x_cota + x_text_off,
+        y=0.5 * (za + zb),
+        text=f"<b>{texto}</b>",
+        showarrow=False,
+        xanchor="left" if x_text_off >= 0 else "right",
+        font=dict(color=cor, size=10.5),
     )
 
 
-def exportar_detalhes_gesso_dxf(
+def _cota_horizontal_plotly(fig: go.Figure, u0: float, u1: float, z_cota: float, texto: str, cor: str = "#34d399", y_text_off: float = 0.03):
+    if abs(u1 - u0) < 0.005:
+        return
+    ua, ub = min(u0, u1), max(u0, u1)
+    fig.add_trace(go.Scatter(
+        x=[ua, ub, None, ua, ua, None, ub, ub],
+        y=[z_cota, z_cota, None, z_cota - 0.015, z_cota + 0.015, None, z_cota - 0.015, z_cota + 0.015],
+        mode="lines",
+        line=dict(color=cor, width=1.4),
+        showlegend=False,
+        hoverinfo="skip",
+    ))
+    fig.add_annotation(
+        x=0.5 * (ua + ub),
+        y=z_cota + y_text_off,
+        text=f"<b>{texto}</b>",
+        showarrow=False,
+        font=dict(color=cor, size=10.5),
+    )
+
+
+def criar_figura_corte_detalhamento_gesso(
     dados: dict,
     cfg_global: dict,
-    incluir_forros_simples: bool = True,
-    incluir_quadro: bool = True,
-    colunas: int = 2,
-    escala: float = 1.0,
-) -> bytes:
-    """
-    Exporta Prancha Executiva de Detalhamento de Gesso 1:1 em DXF para o gesseiro:
-    - Quadro Executivo completo (CÓD., Ambiente, Tipo, Área, PD, Rebaixos, Largura Faixa, Testeira, LED, Acabamento)
-    - Cortes Construtivos Cotados em 1:1 (Laje, Parede, Tirantes F530, Chapas de Gesso 1,5cm, Testeira, Fita LED).
-    """
-    import io
-    import ezdxf
+    ambiente_nome: str,
+    gs_alvo: dict | None = None,
+    eixo_corte: str = "Horizontal (Eixo X)",
+    pos_corte: float | None = None,
+    modo_zoom: str = "Ampliação 1:5 (Detalhe da Sanca)",
+    fundo_escuro: bool = True,
+) -> go.Figure:
+    amb = _obter_ambiente_por_nome(dados, ambiente_nome)
+    ax0, ay0, ax1, ay1, _ = _bounds_do_ambiente(dados, ambiente_nome)
+    z_piso = _safe_float(amb.get("nivel_piso") if amb else cfg_global.get("nivel_piso_base"), 0.0)
+    z_laje = _safe_float(gs_alvo.get("altura_laje") if gs_alvo else cfg_global.get("nivel_laje_sup"), 2.90)
+    esp_laje = _safe_float(cfg_global.get("espessura_laje_sup"), 0.12, 0.06, 0.40)
 
+    if gs_alvo is not None:
+        gs = normalizar_gesso_complexo(dict(gs_alvo), dados=dados, cfg_global=cfg_global)
+    else:
+        gs = normalizar_gesso_complexo({"ambiente": ambiente_nome}, dados=dados, cfg_global=cfg_global)
+
+    z_forro = gs["altura_forro_principal"]
+    z_inf = gs["altura_z"]
+    esp = gs["espessura_placa"]
+    h_abert = gs["altura_abertura_luz"]
+    h_test = gs["altura_testeira"]
+    larg_s = gs["largura_sanca"]
+    larg_r = gs["largura_rasgo_luz"]
+    aba_led = gs["largura_aba_led"]
+    tipo = gs["tipo_gesso"]
+    tem_led = gs["tem_led_indireto"]
+
+    bg = "#0b1220" if fundo_escuro else "#ffffff"
+    cor_txt = "#f8fafc" if fundo_escuro else "#0f172a"
+    cor_grid = "#1e293b" if fundo_escuro else "#e2e8f0"
+    fill_par = "rgba(100,116,139,0.55)" if fundo_escuro else "rgba(148,163,184,0.45)"
+    fill_laje = "rgba(71,85,105,0.70)" if fundo_escuro else "rgba(100,116,139,0.40)"
+    fill_gesso = "rgba(224,242,254,0.88)" if fundo_escuro else "rgba(186,230,253,0.92)"
+    line_gesso = "#38bdf8" if fundo_escuro else "#0284c7"
+
+    fig = go.Figure()
+
+    if "Ampliação" in str(modo_zoom) or "1:5" in str(modo_zoom):
+        off_ex = gs["offset_norte"] if gs["lado_norte"] else (gs["offset_leste"] if gs["lado_leste"] else (gs["offset_sul"] if gs["lado_sul"] else gs["offset_oeste"]))
+        if gs["modo_geometria"] == OPCOES_MODO_GEOMETRIA_GESSO[2]:
+            off_ex = gs["offset_poligono_m"]
+        x_par_esq = -0.15
+        x_par_face = 0.0
+        x_fim_det = max(0.85, off_ex + max(larg_s, larg_r) + 0.45)
+        z_bot_view = min(z_inf, z_forro) - 0.25
+        z_top_view = z_laje + esp_laje + 0.08
+
+        _retangulo_plotly(fig, x_par_esq, z_bot_view, x_par_face, z_laje + esp_laje, fill_par, "#94a3b8", 2.0, "Alvenaria / Parede", True)
+        _retangulo_plotly(fig, x_par_esq, z_laje, x_fim_det, z_laje + esp_laje, fill_laje, "#cbd5e1", 2.0, "Laje Superior", True)
+
+        x_tir = min(x_fim_det - 0.12, off_ex + larg_s + 0.22)
+        fig.add_trace(go.Scatter(
+            x=[x_tir, x_tir], y=[z_forro + esp, z_laje], mode="lines",
+            line=dict(color="#64748b", width=1.4, dash="dot"), name="Tirante / Perfil F530",
+        ))
+
+        if "Invertida" in tipo or "Cortineiro" in tipo or "Tabica" in tipo:
+            if off_ex > 0.008:
+                _retangulo_plotly(fig, 0.0, z_forro, off_ex, z_forro + esp, fill_gesso, line_gesso, 2.0, "Forro Principal (Colado Parede)", True)
+                z_sub = min(z_laje, z_forro + h_abert + h_test)
+                _retangulo_plotly(fig, off_ex - esp, z_forro, off_ex, z_sub, fill_gesso, line_gesso, 1.8)
+
+            x_rasgo_0 = off_ex
+            x_rasgo_1 = off_ex + larg_r
+            z_topo_rasgo = min(z_laje, max(z_inf, z_forro) + h_abert)
+            _retangulo_plotly(fig, x_rasgo_1, z_inf, x_fim_det, z_inf + esp, fill_gesso, line_gesso, 2.2, "Forro / Rebaixo de Gesso", True)
+            _retangulo_plotly(fig, x_rasgo_1, z_inf + esp, x_rasgo_1 + esp, min(z_laje, z_inf + esp + h_test), fill_gesso, line_gesso, 2.0)
+            if abs(z_forro - z_inf) > 0.008 and larg_s > larg_r + 0.02:
+                x_deg = off_ex + larg_s
+                _retangulo_plotly(fig, x_deg, z_inf + esp, x_deg + esp, z_forro + esp, fill_gesso, line_gesso, 1.8)
+                _retangulo_plotly(fig, x_deg, z_forro, x_fim_det, z_forro + esp, fill_gesso, line_gesso, 2.0)
+
+            if tem_led:
+                x_led = x_rasgo_1 - min(0.025, larg_r * 0.25)
+                z_led = z_inf + esp + min(0.025, h_test * 0.5)
+                fig.add_trace(go.Scatter(
+                    x=[x_rasgo_0 + 0.01, x_led, x_rasgo_0 + 0.01],
+                    y=[z_topo_rasgo, z_led, z_inf - 0.06],
+                    mode="lines", fill="toself", fillcolor="rgba(250,204,21,0.16)",
+                    line=dict(color="rgba(250,204,21,0.0)"), showlegend=False, hoverinfo="skip",
+                ))
+                _retangulo_plotly(fig, x_led - 0.012, z_led - 0.010, x_led + 0.012, z_led + 0.010, "#facc15", "#eab308", 2.0, f"Fita LED ({gs['potencia_led_w_m']:.0f}W/m • {gs['temp_cor_led'].split(' ')[0]})", True)
+
+            if off_ex > 0.008:
+                _cota_horizontal_plotly(fig, 0.0, off_ex, z_forro - 0.06, f"Offset {off_ex*100:.1f} cm", "#34d399", -0.025)
+            _cota_horizontal_plotly(fig, x_rasgo_0, x_rasgo_1, z_inf - 0.09, f"Rasgo {larg_r*100:.1f} cm", "#f43f5e", -0.025)
+            _cota_vertical_plotly(fig, x_rasgo_1 + 0.06, z_inf, z_inf + esp + h_test, f"Testeira {h_test*100:.1f} cm", "#fb923c", 0.025)
+            _cota_vertical_plotly(fig, x_fim_det + 0.04, z_inf, z_laje, f"Laje-Sanca {(z_laje - z_inf)*100:.1f} cm", "#38bdf8", 0.025)
+
+        elif "Aberta" in tipo:
+            x_s0 = off_ex
+            x_s1 = off_ex + larg_s
+            _retangulo_plotly(fig, x_s0, z_inf, x_s1, z_inf + esp, fill_gesso, line_gesso, 2.2, "Sanca Aberta (Base)", True)
+            _retangulo_plotly(fig, x_s1 - esp, z_inf + esp, x_s1, min(z_forro - 0.01, z_inf + esp + h_test), fill_gesso, line_gesso, 2.0)
+            _retangulo_plotly(fig, 0.0, z_forro, x_fim_det, z_forro + esp, fill_gesso, line_gesso, 2.0, "Forro Principal", True)
+            if tem_led:
+                x_led = x_s1 - esp - min(0.025, aba_led * 0.4)
+                z_led = z_inf + esp + 0.012
+                fig.add_trace(go.Scatter(
+                    x=[x_led, x_s1 + 0.28, x_s1 - 0.02],
+                    y=[z_led, z_forro, z_forro],
+                    mode="lines", fill="toself", fillcolor="rgba(250,204,21,0.18)",
+                    line=dict(color="rgba(250,204,21,0.0)"), showlegend=False, hoverinfo="skip",
+                ))
+                _retangulo_plotly(fig, x_led - 0.012, z_led - 0.010, x_led + 0.012, z_led + 0.010, "#facc15", "#eab308", 2.0, f"Fita LED ({gs['potencia_led_w_m']:.0f}W/m)", True)
+
+            if off_ex > 0.008:
+                _cota_horizontal_plotly(fig, 0.0, x_s0, z_inf - 0.06, f"Offset {off_ex*100:.1f} cm", "#34d399", -0.025)
+            _cota_horizontal_plotly(fig, x_s0, x_s1, z_inf - 0.11, f"Larg. Sanca {larg_s*100:.1f} cm", "#38bdf8", -0.025)
+            _cota_vertical_plotly(fig, x_s1 + 0.05, z_inf + esp + h_test, z_forro, f"Abertura {max(0.0, z_forro - (z_inf + esp + h_test))*100:.1f} cm", "#fde047", 0.025)
+            _cota_vertical_plotly(fig, x_s1 + 0.22, z_inf, z_forro, f"Rebaixo {(z_forro - z_inf)*100:.1f} cm", "#fb923c", 0.025)
+
+        elif "Ilha" in tipo or "Flutuante" in tipo:
+            x_i0 = max(0.18, off_ex)
+            x_i1 = x_fim_det - 0.08
+            _retangulo_plotly(fig, 0.0, z_forro, x_fim_det, z_forro + esp, fill_gesso, line_gesso, 2.0, "Forro Principal", True)
+            _retangulo_plotly(fig, x_i0, z_inf, x_i1, z_inf + max(esp, 0.04), fill_gesso, line_gesso, 2.2, "Ilha Flutuante", True)
+            _retangulo_plotly(fig, x_i0 + aba_led, z_inf + max(esp, 0.04), x_i1, z_forro, "rgba(148,163,184,0.30)", "#94a3b8", 1.4, "Recuo / Estrutura Ilha", True)
+            if tem_led:
+                x_led = x_i0 + aba_led * 0.5
+                z_led = z_inf + max(esp, 0.04) + 0.012
+                _retangulo_plotly(fig, x_led - 0.012, z_led - 0.010, x_led + 0.012, z_led + 0.010, "#facc15", "#eab308", 2.0, "Fita LED Perimetral", True)
+            _cota_horizontal_plotly(fig, 0.0, x_i0, z_inf - 0.08, f"Afast. Parede {x_i0*100:.1f} cm", "#34d399", -0.025)
+            _cota_vertical_plotly(fig, x_i0 - 0.06, z_inf, z_forro, f"Rebaixo {(z_forro - z_inf)*100:.1f} cm", "#fb923c", -0.025)
+
+        else:
+            x_s0 = off_ex
+            x_s1 = off_ex + larg_s
+            if "Canaleta" in tipo or "Rasgo" in tipo:
+                _retangulo_plotly(fig, 0.0, z_forro, x_s0, z_forro + esp, fill_gesso, line_gesso, 2.0, "Forro Principal", True)
+                _retangulo_plotly(fig, x_s1, z_forro, x_fim_det, z_forro + esp, fill_gesso, line_gesso, 2.0)
+                z_teto_c = min(z_laje, z_forro + h_abert)
+                _retangulo_plotly(fig, x_s0 - esp, z_forro, x_s0, z_teto_c, fill_gesso, line_gesso, 1.8)
+                _retangulo_plotly(fig, x_s1, z_forro, x_s1 + esp, z_teto_c, fill_gesso, line_gesso, 1.8)
+                _retangulo_plotly(fig, x_s0 - esp, z_teto_c, x_s1 + esp, z_teto_c + esp, fill_gesso, line_gesso, 1.8, "Fundo Canaleta", True)
+                if tem_led:
+                    _retangulo_plotly(fig, 0.5*(x_s0+x_s1)-0.015, z_teto_c - 0.015, 0.5*(x_s0+x_s1)+0.015, z_teto_c, "#facc15", "#eab308", 2.0, "LED Embutido", True)
+                _cota_horizontal_plotly(fig, x_s0, x_s1, z_forro - 0.08, f"Larg. Rasgo {larg_s*100:.1f} cm", "#f43f5e", -0.025)
+                _cota_vertical_plotly(fig, x_s1 + 0.06, z_forro, z_teto_c, f"Prof. {h_abert*100:.1f} cm", "#fde047", 0.025)
+            else:
+                _retangulo_plotly(fig, x_s0, z_inf, x_s1, z_forro + esp, fill_gesso, line_gesso, 2.2, "Sanca Fechada / Rebaixo", True)
+                _retangulo_plotly(fig, x_s1, z_forro, x_fim_det, z_forro + esp, fill_gesso, line_gesso, 2.0, "Forro Principal", True)
+                _cota_horizontal_plotly(fig, x_s0, x_s1, z_inf - 0.08, f"Larg. {larg_s*100:.1f} cm", "#38bdf8", -0.025)
+                _cota_vertical_plotly(fig, x_s1 + 0.06, z_inf, z_forro, f"Rebaixo {(z_forro - z_inf)*100:.1f} cm", "#fb923c", 0.025)
+
+        for z_ref, lbl_z, col_z in (
+            (z_laje, f"Laje +{z_laje:.2f}m", "#cbd5e1"),
+            (z_forro, f"Forro +{z_forro:.2f}m (chapa {esp*100:.1f}cm)", "#38bdf8"),
+            (z_inf, f"Sanca/Rebaixo +{z_inf:.2f}m", "#facc15"),
+        ):
+            fig.add_hline(y=z_ref, line_dash="dot", line_color=col_z, line_width=0.9, opacity=0.55)
+            fig.add_annotation(
+                x=x_par_esq + 0.01, y=z_ref + 0.012,
+                text=f"<b>{lbl_z}</b>", showarrow=False, xanchor="left",
+                font=dict(color=col_z, size=9.5),
+            )
+
+        fig.update_layout(
+            title=dict(text=f"🔍 Detalhamento Construtivo 1:5 — {gs['id']} ({tipo})", font=dict(size=13, color=cor_txt)),
+            paper_bgcolor=bg, plot_bgcolor=bg, font=dict(color=cor_txt),
+            xaxis=dict(title="Corte Horizontal (m)", range=[x_par_esq - 0.06, x_fim_det + 0.34], gridcolor=cor_grid, zeroline=False, scaleanchor="y", scaleratio=1),
+            yaxis=dict(title="Cota Z (m)", range=[z_bot_view, z_top_view], gridcolor=cor_grid, zeroline=False),
+            legend=dict(orientation="h", yanchor="bottom", y=-0.22, x=0.0, font=dict(size=10)),
+            margin=dict(l=46, r=18, t=42, b=52),
+            height=430,
+        )
+        return fig
+
+    eh_horiz = "Horizontal" in str(eixo_corte)
+    u_min, u_max = (ax0, ax1) if eh_horiz else (ay0, ay1)
+    pc = _safe_float(pos_corte, 0.5 * ((ay0 + ay1) if eh_horiz else (ax0 + ax1)))
+    esp_par = 0.15
+
+    _retangulo_plotly(fig, u_min - esp_par, z_piso - 0.12, u_max + esp_par, z_piso, fill_laje, "#94a3b8", 1.8, "Piso / Laje Base", True)
+    _retangulo_plotly(fig, u_min - esp_par, z_laje, u_max + esp_par, z_laje + esp_laje, fill_laje, "#cbd5e1", 2.0, "Laje Superior", True)
+    _retangulo_plotly(fig, u_min - esp_par, z_piso, u_min, z_laje, fill_par, "#94a3b8", 1.8, "Paredes", True)
+    _retangulo_plotly(fig, u_max, z_piso, u_max + esp_par, z_laje, fill_par, "#94a3b8", 1.8)
+    _retangulo_plotly(fig, u_min, z_forro, u_max, z_forro + esp, "rgba(186,230,253,0.40)", "#0284c7", 1.5, f"Forro Principal (+{z_forro:.2f}m)", True)
+
+    gessos_amb = [
+        g for g in (dados.get("gesso_complexo") or [])
+        if isinstance(g, dict) and _safe_bool(g.get("ativo", True), True)
+        and (not ambiente_nome or str(g.get("ambiente") or "").strip() == ambiente_nome)
+    ]
+    if gs_alvo is not None and not any(g.get("id") == gs_alvo.get("id") for g in gessos_amb):
+        gessos_amb.append(gs_alvo)
+
+    for g_it in gessos_amb:
+        gn = normalizar_gesso_complexo(dict(g_it), dados=dados, cfg_global=cfg_global)
+        g2 = obter_geometria_2d_gesso(gn, dados)
+        ivs = _coletar_intervalos_corte_1d(g2["poligonos_gesso"], eh_horiz, pc, u_min, u_max)
+        ivs_r = _coletar_intervalos_corte_1d(g2["poligonos_rasgo"], eh_horiz, pc, u_min, u_max)
+        eh_sel = (gs_alvo is not None and gn["id"] == gs_alvo.get("id"))
+        z_gi = gn["altura_z"]
+        z_gt = max(z_gi + gn["espessura_placa"], min(gn["altura_forro_principal"], z_gi + gn["altura_testeira"])) if "Fechada" not in gn["tipo_gesso"] else gn["altura_forro_principal"]
+
+        for idx_iv, (ua, ub) in enumerate(ivs):
+            _retangulo_plotly(fig, ua, z_gi, ub, z_gt, fill_gesso if eh_sel else "rgba(148,163,184,0.45)", line_gesso if eh_sel else "#64748b", 2.0, f"{gn['id']} (+{z_gi:.2f}m)", idx_iv == 0)
+            if eh_sel:
+                _cota_horizontal_plotly(fig, ua, ub, z_gi - 0.14, f"{(ub - ua)*100:.0f}cm", "#38bdf8", -0.06)
+
+        for ua, ub in ivs_r:
+            _retangulo_plotly(fig, ua, z_gi, ub, min(z_laje, gn["altura_forro_principal"] + gn["altura_abertura_luz"]), "rgba(239,68,68,0.22)", "#ef4444", 1.4)
+            if gn["tem_led_indireto"]:
+                _retangulo_plotly(fig, 0.5*(ua+ub)-0.015, z_gi + 0.02, 0.5*(ua+ub)+0.015, z_gi + 0.045, "#facc15", "#eab308", 1.8)
+
+    _cota_vertical_plotly(fig, u_max + esp_par + 0.12, z_piso, z_forro, f"PD Forro {z_forro - z_piso:.2f}m", "#38bdf8", 0.04)
+    if abs(z_forro - z_inf) > 0.008:
+        _cota_vertical_plotly(fig, u_min - esp_par - 0.14, z_piso, z_inf, f"PD Sanca {z_inf - z_piso:.2f}m", "#facc15", -0.04)
+    _cota_vertical_plotly(fig, u_max + esp_par + 0.12, z_forro, z_laje, f"Entref. {(z_laje - z_forro)*100:.0f}cm", "#94a3b8", 0.04)
+
+    eixo_lbl = "Eixo X (m)" if eh_horiz else "Eixo Y (m)"
+    fig.update_layout(
+        title=dict(text=f"✂️ Corte Completo A-A' — {ambiente_nome or 'Ambiente'} ({'Y' if eh_horiz else 'X'}={pc:.2f}m)", font=dict(size=13, color=cor_txt)),
+        paper_bgcolor=bg, plot_bgcolor=bg, font=dict(color=cor_txt),
+        xaxis=dict(title=eixo_lbl, range=[u_min - 0.70, u_max + 0.75], gridcolor=cor_grid, zeroline=False, scaleanchor="y", scaleratio=1),
+        yaxis=dict(title="Cota Z (m)", range=[z_piso - 0.25, z_laje + esp_laje + 0.25], gridcolor=cor_grid, zeroline=False),
+        legend=dict(orientation="h", yanchor="bottom", y=-0.22, x=0.0, font=dict(size=10)),
+        margin=dict(l=46, r=18, t=42, b=52),
+        height=430,
+    )
+    return fig
+
+
+def exportar_detalhamento_gesso_dxf(
+    dados: dict,
+    cfg_global: dict,
+    ambiente_nome: str,
+    gs_alvo: dict,
+) -> bytes:
+    """Exporta a planta do forro do ambiente e o detalhamento construtivo 1:5 em DXF para AutoCAD."""
+    if ezdxf is None:
+        return b""
     doc = ezdxf.new("R2010")
     msp = doc.modelspace()
-    if "DASHED" not in doc.linetypes:
-        try:
-            doc.linetypes.add("DASHED", pattern=[0.12, 0.08, -0.04], description="Tracejado _ _ _")
-        except Exception:
-            pass
-    lt_dash = "DASHED" if "DASHED" in doc.linetypes else "CONTINUOUS"
-
-    for ly, cor, lw, lt in [
-        ("ARQ_GES_CONCRETO", 8, 25, "CONTINUOUS"),
-        ("ARQ_GES_PLACA", 6, 25, "CONTINUOUS"),
-        ("ARQ_GES_TIRANTE", 9, 13, lt_dash),
-        ("ARQ_GES_LED", 2, 20, "CONTINUOUS"),
-        ("ARQ_GES_COTAS", 1, 13, "CONTINUOUS"),
-        ("ARQ_GES_TEXTO", 7, 18, "CONTINUOUS"),
-        ("ARQ_GES_QUADRO", 8, 13, "CONTINUOUS"),
-        ("ARQ_GES_TAB_BORDAS", 7, 35, "CONTINUOUS"),
-        ("ARQ_GES_TAB_FUNDO", 253, 9, "CONTINUOUS"),
-    ]:
+    for ly, cor in (
+        ("ARQ_PAREDES", 7),
+        ("ARQ_GESSO_FORRO", 4),
+        ("ARQ_GESSO_SANCA", 140),
+        ("ARQ_GESSO_RASGO", 1),
+        ("ARQ_GESSO_LED", 2),
+        ("ARQ_GESSO_COTAS", 3),
+        ("ARQ_GESSO_TEXTOS", 7),
+    ):
         if ly not in doc.layers:
-            doc.layers.add(ly, color=cor, lineweight=lw, linetype=lt)
+            doc.layers.add(ly, color=cor)
 
-    colunas_tab, linhas_tab, itens = montar_dados_quadro_gesso(dados, cfg_global, incluir_forros_simples=incluir_forros_simples)
-    if not itens:
-        stream = io.StringIO()
-        doc.write(stream)
-        return stream.getvalue().encode("utf-8")
+    gs = normalizar_gesso_complexo(dict(gs_alvo), dados=dados, cfg_global=cfg_global)
+    g2 = obter_geometria_2d_gesso(gs, dados)
+    ax0, ay0, ax1, ay1, pts_amb = _bounds_do_ambiente(dados, ambiente_nome)
 
-    s = max(0.20, float(escala))
-    x_prancha = 0.0
+    if pts_amb and len(pts_amb) >= 3:
+        p_ring = list(pts_amb)
+        if p_ring[0] != p_ring[-1]:
+            p_ring.append(p_ring[0])
+        msp.add_lwpolyline(p_ring, dxfattribs={"layer": "ARQ_PAREDES"})
+    for ring in g2["poligonos_gesso"]:
+        msp.add_lwpolyline(ring, dxfattribs={"layer": "ARQ_GESSO_SANCA"})
+    for ring in g2["poligonos_rasgo"]:
+        msp.add_lwpolyline(ring, dxfattribs={"layer": "ARQ_GESSO_RASGO"})
+    if gs["tem_led_indireto"]:
+        for p1, p2 in g2["led_segmentos"]:
+            msp.add_line(p1, p2, dxfattribs={"layer": "ARQ_GESSO_LED"})
 
-    if incluir_quadro:
-        h_tit, h_cab, h_lin, h_rod = 0.48 * s, 0.38 * s, 0.32 * s, 0.36 * s
-        largs = []
-        for c_i, col in enumerate(colunas_tab):
-            mc = max([len(col)] + [len(str(r[c_i])) for r in linhas_tab])
-            cu = col.upper()
-            if "ACABAMENTO" in cu or "OBS" in cu:
-                wc = max(4.8, min(11.0, mc * 0.085 + 0.5)) * s
-            elif "TIPO" in cu or "LED" in cu:
-                wc = max(2.8, min(5.5, mc * 0.095 + 0.4)) * s
-            elif "AMBIENTE" in cu:
-                wc = max(2.0, min(4.0, mc * 0.105 + 0.4)) * s
-            else:
-                wc = max(1.15, mc * 0.105 + 0.30) * s
-            largs.append(wc)
-        ltot = sum(largs)
-        yc = 0.0
-        try:
-            ht = msp.add_hatch(dxfattribs={"layer": "ARQ_GES_TAB_FUNDO"})
-            ht.set_solid_fill()
-            ht.paths.add_polyline_path([(0, yc), (ltot, yc), (ltot, yc - h_tit), (0, yc - h_tit)], is_closed=True)
-        except Exception:
-            pass
-        msp.add_lwpolyline([(0, yc), (ltot, yc), (ltot, yc - h_tit), (0, yc - h_tit)], close=True, dxfattribs={"layer": "ARQ_GES_TAB_BORDAS"})
-        msp.add_text("QUADRO EXECUTIVO DE FORROS E DETALHES EM GESSO (GESSEIRO)", dxfattribs={"layer": "ARQ_GES_TEXTO", "height": 0.16 * s}).set_placement((0.15 * s, yc - 0.32 * s))
-        yc -= h_tit
+    msp.add_text(
+        f"PLANTA FORRO - {ambiente_nome} ({gs['id']}: {gs['tipo_gesso']})",
+        dxfattribs={"layer": "ARQ_GESSO_TEXTOS", "height": 0.12, "insert": (ax0, ay1 + 0.25)},
+    )
 
-        try:
-            hc = msp.add_hatch(dxfattribs={"layer": "ARQ_GES_TAB_FUNDO"})
-            hc.set_solid_fill()
-            hc.paths.add_polyline_path([(0, yc), (ltot, yc), (ltot, yc - h_cab), (0, yc - h_cab)], is_closed=True)
-        except Exception:
-            pass
-        msp.add_lwpolyline([(0, yc), (ltot, yc), (ltot, yc - h_cab), (0, yc - h_cab)], close=True, dxfattribs={"layer": "ARQ_GES_TAB_BORDAS"})
-        xc = 0.0
-        for wc, col in zip(largs, colunas_tab):
-            msp.add_text(col, dxfattribs={"layer": "ARQ_GES_TEXTO", "height": 0.10 * s}).set_placement((xc + 0.07 * s, yc - 0.25 * s))
-            xc += wc
-        yc -= h_cab
-        y_top_d = yc
-        for row in linhas_tab:
-            xc = 0.0
-            for wc, val in zip(largs, row):
-                msp.add_text(str(val)[:120], dxfattribs={"layer": "ARQ_GES_TEXTO", "height": 0.088 * s}).set_placement((xc + 0.07 * s, yc - 0.21 * s))
-                xc += wc
-            yc -= h_lin
-            msp.add_line((0, yc), (ltot, yc), dxfattribs={"layer": "ARQ_GES_QUADRO"})
-        xc = 0.0
-        for wc in largs[:-1]:
-            xc += wc
-            msp.add_line((xc, y_top_d + h_cab), (xc, yc), dxfattribs={"layer": "ARQ_GES_QUADRO"})
-        msp.add_lwpolyline([(0, y_top_d), (ltot, y_top_d), (ltot, yc), (0, yc)], close=True, dxfattribs={"layer": "ARQ_GES_TAB_BORDAS"})
-        tot_led = sum(it["comp_led_m"] for it in itens)
-        msp.add_lwpolyline([(0, yc), (ltot, yc), (ltot, yc - h_rod), (0, yc - h_rod)], close=True, dxfattribs={"layer": "ARQ_GES_TAB_BORDAS"})
-        msp.add_text(f"TOTAL DE ITENS DE GESSO: {len(itens)} | METRAGEM ESTIMADA DE FITA LED INDIRETA: {tot_led:.2f} m", dxfattribs={"layer": "ARQ_GES_TEXTO", "height": 0.105 * s}).set_placement((0.14 * s, yc - 0.24 * s))
-        x_prancha = ltot + 1.50 * s
+    ox = ax1 + 1.20
+    oy = ay0
+    z_forro = gs["altura_forro_principal"]
+    z_inf = gs["altura_z"]
+    z_laje = gs["altura_laje"]
+    esp = gs["espessura_placa"]
+    larg_s = gs["largura_sanca"]
+    larg_r = gs["largura_rasgo_luz"]
+    h_test = gs["altura_testeira"]
+    off_ex = gs["offset_norte"] if gs["lado_norte"] else gs["offset_leste"]
+    w_det = max(0.90, off_ex + max(larg_s, larg_r) + 0.45)
 
-    cel_w, cel_h = 2.60 * s, 1.85 * s
-    n_cols = max(1, min(colunas, len(itens)))
-    msp.add_text("CORTES CONSTRUTIVOS DE GESSO — DETALHAMENTO EXECUTIVO PARA GESSEIRO (ESC. 1:1)", dxfattribs={"layer": "ARQ_GES_TEXTO", "height": 0.15 * s}).set_placement((x_prancha, 0.25 * s))
+    msp.add_lwpolyline([(ox - 0.15, oy + z_inf - 0.30), (ox, oy + z_inf - 0.30), (ox, oy + z_laje + 0.12), (ox - 0.15, oy + z_laje + 0.12), (ox - 0.15, oy + z_inf - 0.30)], dxfattribs={"layer": "ARQ_PAREDES"})
+    msp.add_lwpolyline([(ox - 0.15, oy + z_laje), (ox + w_det, oy + z_laje), (ox + w_det, oy + z_laje + 0.12), (ox - 0.15, oy + z_laje + 0.12), (ox - 0.15, oy + z_laje)], dxfattribs={"layer": "ARQ_PAREDES"})
+    msp.add_lwpolyline([(ox + off_ex + larg_r, oy + z_inf), (ox + w_det, oy + z_inf), (ox + w_det, oy + z_inf + esp), (ox + off_ex + larg_r, oy + z_inf + esp), (ox + off_ex + larg_r, oy + z_inf)], dxfattribs={"layer": "ARQ_GESSO_SANCA"})
+    msp.add_lwpolyline([(ox + off_ex + larg_r, oy + z_inf + esp), (ox + off_ex + larg_r + esp, oy + z_inf + esp), (ox + off_ex + larg_r + esp, oy + z_inf + esp + h_test), (ox + off_ex + larg_r, oy + z_inf + esp + h_test), (ox + off_ex + larg_r, oy + z_inf + esp)], dxfattribs={"layer": "ARQ_GESSO_SANCA"})
+    if off_ex > 0.008:
+        msp.add_lwpolyline([(ox, oy + z_forro), (ox + off_ex, oy + z_forro), (ox + off_ex, oy + z_forro + esp), (ox, oy + z_forro + esp), (ox, oy + z_forro)], dxfattribs={"layer": "ARQ_GESSO_FORRO"})
 
-    def _cota_v_g(ya, yb, xc, txt):
-        if abs(yb - ya) < 0.01:
-            return
-        ht = 0.055 * s
-        msp.add_line((xc, ya), (xc, yb), dxfattribs={"layer": "ARQ_GES_COTAS"})
-        msp.add_line((xc - 0.03 * s, ya), (xc + 0.03 * s, ya), dxfattribs={"layer": "ARQ_GES_COTAS"})
-        msp.add_line((xc - 0.03 * s, yb), (xc + 0.03 * s, yb), dxfattribs={"layer": "ARQ_GES_COTAS"})
-        msp.add_text(txt, dxfattribs={"layer": "ARQ_GES_COTAS", "height": ht}).set_placement((xc + 0.04 * s, 0.5 * (ya + yb) - ht * 0.4))
-
-    def _cota_h_g(xa, xb, yc, txt):
-        if abs(xb - xa) < 0.01:
-            return
-        ht = 0.055 * s
-        msp.add_line((xa, yc), (xb, yc), dxfattribs={"layer": "ARQ_GES_COTAS"})
-        msp.add_line((xa, yc - 0.03 * s), (xa, yc + 0.03 * s), dxfattribs={"layer": "ARQ_GES_COTAS"})
-        msp.add_line((xb, yc - 0.03 * s), (xb, yc + 0.03 * s), dxfattribs={"layer": "ARQ_GES_COTAS"})
-        msp.add_text(txt, dxfattribs={"layer": "ARQ_GES_COTAS", "height": ht}).set_placement((0.5 * (xa + xb) - len(txt) * ht * 0.28, yc - 0.09 * s))
-
-    for idx, it in enumerate(itens):
-        col, lin = idx % n_cols, idx // n_cols
-        cx0, cy_top = x_prancha + col * cel_w, -lin * cel_h
-        cy_bot = cy_top - cel_h
-        msp.add_lwpolyline([(cx0, cy_top), (cx0 + cel_w, cy_top), (cx0 + cel_w, cy_bot), (cx0, cy_bot)], close=True, dxfattribs={"layer": "ARQ_GES_QUADRO"})
-
-        msp.add_text(f"{it['id']} - {it['ambiente']} | {it['tipo']}", dxfattribs={"layer": "ARQ_GES_TEXTO", "height": 0.085 * s}).set_placement((cx0 + 0.10 * s, cy_top - 0.18 * s))
-        msp.add_text(f"PD={it['pd_forro_m']:.2f}m | Reb.Laje={it['rebaixo_laje_m']:.2f}m | {it['led_spec']}", dxfattribs={"layer": "ARQ_GES_TEXTO", "height": 0.058 * s}).set_placement((cx0 + 0.10 * s, cy_top - 0.30 * s))
-
-        x_p0 = cx0 + 0.18 * s
-        x_p1 = x_p0 + 0.15 * s
-        x_dir = cx0 + cel_w - 0.50 * s
-        y_lj_top = cy_top - 0.42 * s
-        y_lj_bot = y_lj_top - 0.12 * s
-        reb_l = min(0.55, max(0.10, it["rebaixo_laje_m"])) * s
-        reb_d = min(0.35, max(0.0, it["rebaixo_detalhe_m"])) * s
-        larg_f = min(0.85, max(0.03, it["largura_faixa_m"])) * s
-        alt_t = min(0.25, max(0.04, it["altura_testeira_m"])) * s
-        esp_g = max(0.015, it["espessura_placa_mm"] / 1000.0) * s
-
-        msp.add_lwpolyline([(x_p0, y_lj_top), (x_dir, y_lj_top), (x_dir, y_lj_bot), (x_p0, y_lj_bot)], close=True, dxfattribs={"layer": "ARQ_GES_CONCRETO"})
-        msp.add_lwpolyline([(x_p0, y_lj_bot), (x_p1, y_lj_bot), (x_p1, cy_bot + 0.22 * s), (x_p0, cy_bot + 0.22 * s)], close=True, dxfattribs={"layer": "ARQ_GES_CONCRETO"})
-
-        y_f0 = y_lj_bot - reb_l
-        y_fr = y_f0 - reb_d
-        tipo_g = it["tipo"]
-
-        for xt in (x_p1 + 0.40 * s, x_p1 + 1.05 * s, x_dir - 0.25 * s):
-            if xt < x_dir - 0.08 * s:
-                msp.add_line((xt, y_lj_bot), (xt, y_f0 + esp_g), dxfattribs={"layer": "ARQ_GES_TIRANTE"})
-
-        if "Sanca Aberta" in tipo_g:
-            xs = min(x_dir - 0.35 * s, x_p1 + larg_f)
-            msp.add_lwpolyline([(x_p1, y_f0), (x_dir, y_f0), (x_dir, y_f0 + esp_g), (x_p1, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
-            msp.add_lwpolyline([(x_p1, y_fr), (xs, y_fr), (xs, y_fr + esp_g), (x_p1, y_fr + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
-            msp.add_lwpolyline([(xs - esp_g, y_fr + esp_g), (xs, y_fr + esp_g), (xs, y_fr + esp_g + alt_t), (xs - esp_g, y_fr + esp_g + alt_t)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
-            if it["tem_led"]:
-                msp.add_lwpolyline([(xs - 3 * esp_g, y_fr + esp_g), (xs - 1.5 * esp_g, y_fr + esp_g), (xs - 1.5 * esp_g, y_fr + 2.5 * esp_g), (xs - 3 * esp_g, y_fr + 2.5 * esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_LED"})
-            _cota_h_g(x_p1, xs, y_fr - 0.10 * s, f"Faixa {it['largura_faixa_m']:.2f}m")
-            _cota_v_g(y_fr, y_f0, xs + 0.08 * s, f"Test {it['altura_testeira_m']:.2f}m")
-        elif "Sanca Fechada" in tipo_g:
-            xs = min(x_dir - 0.35 * s, x_p1 + larg_f)
-            msp.add_lwpolyline([(xs, y_f0), (x_dir, y_f0), (x_dir, y_f0 + esp_g), (xs, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
-            msp.add_lwpolyline([(x_p1, y_fr), (xs + esp_g, y_fr), (xs + esp_g, y_fr + esp_g), (x_p1, y_fr + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
-            msp.add_lwpolyline([(xs, y_fr + esp_g), (xs + esp_g, y_fr + esp_g), (xs + esp_g, y_f0 + esp_g), (xs, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
-            _cota_h_g(x_p1, xs + esp_g, y_fr - 0.10 * s, f"Faixa {it['largura_faixa_m']:.2f}m")
-            _cota_v_g(y_fr, y_f0, xs + 0.08 * s, f"Test {it['altura_testeira_m']:.2f}m")
-        elif "Cortineiro" in tipo_g:
-            xc_c = min(x_dir - 0.45 * s, x_p1 + max(0.15 * s, larg_f))
-            msp.add_lwpolyline([(xc_c, y_f0), (x_dir, y_f0), (x_dir, y_f0 + esp_g), (xc_c, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
-            msp.add_lwpolyline([(xc_c, y_f0 + esp_g), (xc_c + esp_g, y_f0 + esp_g), (xc_c + esp_g, y_lj_bot), (xc_c, y_lj_bot)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
-            if it["tem_led"]:
-                msp.add_lwpolyline([(xc_c - 2 * esp_g, y_f0 + esp_g), (xc_c - 0.5 * esp_g, y_f0 + esp_g), (xc_c - 0.5 * esp_g, y_f0 + 2.5 * esp_g), (xc_c - 2 * esp_g, y_f0 + 2.5 * esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_LED"})
-            _cota_h_g(x_p1, xc_c, y_f0 - 0.10 * s, f"Cortineiro {it['largura_faixa_m']:.2f}m")
-        elif "Invertida" in tipo_g or "Tabica" in tipo_g:
-            xr_i = min(x_dir - 0.45 * s, x_p1 + max(0.06 * s, larg_f))
-            msp.add_lwpolyline([(xr_i, y_f0), (x_dir, y_f0), (x_dir, y_f0 + esp_g), (xr_i, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
-            msp.add_lwpolyline([(xr_i, y_f0 + esp_g), (xr_i + esp_g, y_f0 + esp_g), (xr_i + esp_g, y_f0 + esp_g + alt_t), (xr_i, y_f0 + esp_g + alt_t)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
-            if it["tem_led"]:
-                msp.add_lwpolyline([(xr_i + 1.5 * esp_g, y_f0 + esp_g), (xr_i + 3 * esp_g, y_f0 + esp_g), (xr_i + 3 * esp_g, y_f0 + 2.5 * esp_g), (xr_i + 1.5 * esp_g, y_f0 + 2.5 * esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_LED"})
-            _cota_h_g(x_p1, xr_i, y_f0 - 0.10 * s, f"Recuo {it['largura_faixa_m']:.2f}m")
-        elif "Rasgo" in tipo_g:
-            xr0 = x_p1 + 0.55 * s
-            xr1 = min(x_dir - 0.30 * s, xr0 + max(0.08 * s, larg_f))
-            msp.add_lwpolyline([(x_p1, y_f0), (xr0, y_f0), (xr0, y_f0 + esp_g), (x_p1, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
-            msp.add_lwpolyline([(xr1, y_f0), (x_dir, y_f0), (x_dir, y_f0 + esp_g), (xr1, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
-            msp.add_lwpolyline([(xr0, y_f0 + esp_g), (xr0, y_f0 + esp_g + alt_t), (xr1, y_f0 + esp_g + alt_t), (xr1, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
-            if it["tem_led"]:
-                msp.add_line((xr0 + 0.02 * s, y_f0 + esp_g + alt_t - 0.015 * s), (xr1 - 0.02 * s, y_f0 + esp_g + alt_t - 0.015 * s), dxfattribs={"layer": "ARQ_GES_LED"})
-            _cota_h_g(xr0, xr1, y_f0 - 0.10 * s, f"Rasgo {it['largura_faixa_m']:.2f}m")
-        else:
-            msp.add_lwpolyline([(x_p1 + 0.03 * s, y_f0), (x_dir, y_f0), (x_dir, y_f0 + esp_g), (x_p1 + 0.03 * s, y_f0 + esp_g)], close=True, dxfattribs={"layer": "ARQ_GES_PLACA"})
-
-        _cota_v_g(y_f0, y_lj_bot, x_dir + 0.06 * s, f"{it['rebaixo_laje_m']:.2f}m")
-        msp.add_text(it["acabamento"][:72], dxfattribs={"layer": "ARQ_GES_TEXTO", "height": 0.052 * s}).set_placement((cx0 + 0.10 * s, cy_bot + 0.08 * s))
+    for idx_t, txt_d in enumerate([
+        f"DETALHE CORTE - {gs['id']} ({ambiente_nome})",
+        f"Laje: +{z_laje:.2f}m | Forro: +{z_forro:.2f}m | Sanca/Rebaixo: +{z_inf:.2f}m | Chapa: {esp*100:.1f}cm",
+        f"Larg. Sanca: {larg_s*100:.1f}cm | Rasgo: {larg_r*100:.1f}cm | Testeira: {h_test*100:.1f}cm | Offset: {off_ex*100:.1f}cm",
+        f"LED Indireto: {'Sim (' + str(g2['comprimento_led_m']) + 'm)' if gs['tem_led_indireto'] else 'Nao'}",
+    ]):
+        msp.add_text(txt_d, dxfattribs={"layer": "ARQ_GESSO_TEXTOS", "height": 0.06, "insert": (ox, oy + z_laje + 0.30 - idx_t * 0.09)})
 
     stream = io.StringIO()
     doc.write(stream)
     return stream.getvalue().encode("utf-8")
+
+
+def calcular_quantitativo_gesso_led(dados: dict, cfg_global: dict) -> list[dict]:
+    linhas = []
+    for idx_g, gs_raw in enumerate(dados.get("gesso_complexo", []) or [], start=1):
+        if not isinstance(gs_raw, dict) or not _safe_bool(gs_raw.get("ativo", True), True):
+            continue
+        gs = normalizar_gesso_complexo(gs_raw, dados=dados, cfg_global=cfg_global, idx=idx_g)
+        g2 = obter_geometria_2d_gesso(gs, dados)
+        comp_led = g2["comprimento_led_m"] if gs["tem_led_indireto"] else 0.0
+        pot_led = round(comp_led * gs["potencia_led_w_m"], 1)
+        linhas.append({
+            "ID": gs["id"],
+            "Ambiente": gs["ambiente"] or "Geral",
+            "Tipo de Gesso": gs["tipo_gesso"],
+            "Modo": gs["modo_geometria"].split("(")[0].strip(),
+            "Forro (m)": f"+{gs['altura_forro_principal']:.2f}",
+            "Rebaixo/Sanca (m)": f"+{gs['altura_z']:.2f}",
+            "ΔZ (cm)": round(gs["rebaixo_m"] * 100.0, 1),
+            "Área Gesso (m²)": round(g2["area_gesso_m2"], 2),
+            "Fita LED (m)": round(comp_led, 2),
+            "Pot. LED (W)": pot_led,
+            "Quadro / Circ.": f"{gs['quadro_id']}/{gs['circuito']}",
+        })
+    return linhas
