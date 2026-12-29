@@ -837,21 +837,24 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
     # 9. Gesso complexo + Iluminação LED/Spots/Plafons (motores/motor_gesso_iluminacao.py)
     pontos_iluminacao = []
     if mgl is not None and (dados.get("gesso_complexo") or dados.get("iluminacao")):
-        ilum_para_mgl = [
-            x for x in (dados.get("iluminacao") or [])
-            if not (x.get("linear") and x.get("pontos_path") and len(x.get("pontos_path") or []) >= 2)
-        ]
-        dados_mgl = {**dados, "iluminacao": ilum_para_mgl} if len(ilum_para_mgl) != len(dados.get("iluminacao") or []) else dados
-        gl_3d = mgl.gerar_malhas_3d_gesso_luz(dados_mgl, cfg_global)
-        malhas["gesso_complexo"] = gl_3d["malhas"].get("gesso_complexo", [])
-        malhas["led_indireto"] = gl_3d["malhas"].get("led_indireto", [])
-        malhas["iluminacao"] = gl_3d["malhas"].get("iluminacao", [])
-        pontos_iluminacao = gl_3d.get("pontos_iluminacao", [])
-        obs_ilu_map = {str(x.get("id", "")): str(x.get("obs") or "").strip() for x in dados.get("iluminacao", [])}
-        for _pi in pontos_iluminacao:
-            _ob_i = obs_ilu_map.get(str(_pi.get("id", "")), "")
-            if _ob_i and "Apoio/Obs" not in str(_pi.get("info", "")):
-                _pi["info"] = f"{_pi.get('info', '')}<br>📝 Apoio/Obs: {_ob_i}"
+        try:
+            ilum_para_mgl = [
+                x for x in (dados.get("iluminacao") or [])
+                if not (x.get("linear") and x.get("pontos_path") and len(x.get("pontos_path") or []) >= 2)
+            ]
+            dados_mgl = {**dados, "iluminacao": ilum_para_mgl} if len(ilum_para_mgl) != len(dados.get("iluminacao") or []) else dados
+            gl_3d = mgl.gerar_malhas_3d_gesso_luz(dados_mgl, cfg_global)
+            malhas["gesso_complexo"] = gl_3d["malhas"].get("gesso_complexo", [])
+            malhas["led_indireto"] = gl_3d["malhas"].get("led_indireto", [])
+            malhas["iluminacao"] = gl_3d["malhas"].get("iluminacao", [])
+            pontos_iluminacao = gl_3d.get("pontos_iluminacao", [])
+            obs_ilu_map = {str(x.get("id", "")): str(x.get("obs") or "").strip() for x in dados.get("iluminacao", [])}
+            for _pi in pontos_iluminacao:
+                _ob_i = obs_ilu_map.get(str(_pi.get("id", "")), "")
+                if _ob_i and "Apoio/Obs" not in str(_pi.get("info", "")):
+                    _pi["info"] = f"{_pi.get('info', '')}<br>📝 Apoio/Obs: {_ob_i}"
+        except Exception:
+            pass
     if mrcp is not None and dados.get("iluminacao"):
         try:
             malhas["iluminacao"].extend(mrcp.gerar_malhas_3d_iluminacao_extra(dados))
