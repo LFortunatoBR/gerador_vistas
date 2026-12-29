@@ -207,7 +207,7 @@ def obter_interruptores_planta(dados: dict) -> list[dict]:
             continue
         fu = _norm(el.get("funcao", ""))
         eq = _norm(el.get("equipamento", ""))
-        if ("INTERR" in fu) or ("DIMMER" in fu) or ("PULSAD" in fu) or ("INTERR" in eq):
+        if any(k in fu for k in ("INTERR", "DIMMER", "PULSAD", "PARALEL", "THREE", "FOUR", "INTERMED", "SENSOR", "TECLA")) or ("INTERR" in eq):
             # Quantidade estimada de teclas
             n_teclas = 1
             m_n = re.search(r"(\d+)\s*INTERR", fu)
@@ -642,6 +642,21 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
         alvo["interruptores_ids"] = [str(x).strip() for x in ints if str(x).strip()]
         alvo["serie_anterior_id"] = str(cmd.get("serie_anterior_id") or "").strip()
         alvo["ativo"] = bool(cmd.get("ativo", True))
+        if bool(cmd.get("aplicar_mesmo_circuito", False)):
+            chave_circ_alvo = f"{alvo['quadro_id']}/{alvo['circuito']}".upper()
+            tecla_ref = alvo["tecla_comando"] or _proxima_tecla_comando(dados)
+            alvo["tecla_comando"] = tecla_ref
+            eh_serie_c = ("Série" in alvo["tipo_ligacao"])
+            ant_c = alvo["id"]
+            for outro in dados["iluminacao"]:
+                if outro["id"] == alvo["id"] or not outro.get("ativo", True):
+                    continue
+                if f"{outro.get('quadro_id', 'QDG')}/{outro.get('circuito', 'IL01')}".upper() == chave_circ_alvo:
+                    outro["tecla_comando"] = tecla_ref
+                    outro["tipo_ligacao"] = alvo["tipo_ligacao"]
+                    outro["interruptores_ids"] = list(alvo["interruptores_ids"])
+                    outro["serie_anterior_id"] = ant_c if eh_serie_c else ""
+                    ant_c = outro["id"]
         sincronizar_comandos_nos_interruptores(dados)
         return True, f"💡 {iid} ({alvo['modelo']}) atualizado na Planta Refletida de Teto!", raw_json
 
@@ -707,11 +722,26 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
         return True, f"🗑️ Luminária {iid} removida!", raw_json
 
     if acao == "LINK_RCP_GROUP":
-        ints_sel = [str(x).strip() for x in (cmd.get("interruptores_ids") or []) if str(x).strip()]
+        ints_sel = list(dict.fromkeys(str(x).strip() for x in (cmd.get("interruptores_ids") or []) if str(x).strip()))
         ilums_sel = [str(x).strip() for x in (cmd.get("luminarias_ids") or []) if str(x).strip()]
-        tipo_l = str(cmd.get("tipo_ligacao") or OPCOES_TIPO_LIGACAO_ILUM[0])
+        circs_sel = {str(x).strip().upper() for x in (cmd.get("circuitos") or []) if str(x).strip()}
+        if circs_sel:
+            for il_c in dados["iluminacao"]:
+                if il_c.get("ativo", True):
+                    ch_c = f"{il_c.get('quadro_id', 'QDG')}/{il_c.get('circuito', 'IL01')}".upper()
+                    if ch_c in circs_sel and il_c["id"] not in ilums_sel:
+                        ilums_sel.append(il_c["id"])
+
+        tipo_l = str(cmd.get("tipo_ligacao") or "").strip()
         if tipo_l not in OPCOES_TIPO_LIGACAO_ILUM:
             tipo_l = OPCOES_TIPO_LIGACAO_ILUM[0]
+        # Se o usuário selecionou 2+ interruptores e deixou em Simples, promove automaticamente para Three-Way / Four-Way
+        if tipo_l == OPCOES_TIPO_LIGACAO_ILUM[0]:
+            if len(ints_sel) >= 3:
+                tipo_l = "Four-Way / Intermediário (3+ Interruptores)"
+            elif len(ints_sel) == 2:
+                tipo_l = "Three-Way / Paralelo (2 Interruptores)"
+
         tecla = str(cmd.get("tecla_comando") or "").strip()[:8] or _proxima_tecla_comando(dados)
 
         if not ilums_sel:
@@ -732,6 +762,59 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
 
         sincronizar_comandos_nos_interruptores(dados)
         return True, f"🔗 Ligação [{tecla}] ({tipo_l}): {', '.join(ints_sel) or 'Auto'} ➔ {', '.join(ilums_sel)} gravada!", raw_json
+
+    if acao == "LINK_RCP_SWITCH":
+        # Ação disparada ao clicar diretamente em um Interruptor no gráfico 2D da RCP!
+        int_principal = str(cmd.get("interruptor_id") or "").strip()
+        ints_sel = [str(x).strip() for x in (cmd.get("interruptores_ids") or []) if str(x).strip()]
+        if int_principal and int_principal not in ints_sel and not bool(cmd.get("permitir_remover_principal", False)):
+            ints_sel.insert(0, int_principal)
+        ints_sel = list(dict.fromkeys(ints_sel))
+
+        circs_sel = {str(x).strip().upper() for x in (cmd.get("circuitos") or []) if str(x).strip()}
+        ilums_sel = [str(x).strip() for x in (cmd.get("luminarias_ids") or []) if str(x).strip()]
+
+        alvos = []
+        vistos = set()
+        for il in dados["iluminacao"]:
+            if not il.get("ativo", True):
+                continue
+            ch_c = f"{il.get('quadro_id', 'QDG')}/{il.get('circuito', 'IL01')}".upper()
+            if il["id"] in ilums_sel or ch_c in circs_sel:
+                if il["id"] not in vistos:
+                    alvos.append(il)
+                    vistos.add(il["id"])
+
+        if not alvos:
+            return False, "Selecione ao menos um circuito ou luminária para vincular.", raw_json
+
+        tipo_l = str(cmd.get("tipo_ligacao") or "").strip()
+        if tipo_l not in OPCOES_TIPO_LIGACAO_ILUM:
+            if len(ints_sel) >= 3:
+                tipo_l = "Four-Way / Intermediário (3+ Interruptores)"
+            elif len(ints_sel) == 2:
+                tipo_l = "Three-Way / Paralelo (2 Interruptores)"
+            elif len(alvos) > 1:
+                tipo_l = "Em Série / Grupo (Múltiplas Luminárias)"
+            else:
+                tipo_l = OPCOES_TIPO_LIGACAO_ILUM[0]
+
+        tecla = str(cmd.get("tecla_comando") or "").strip()[:8]
+        if not tecla:
+            tecla_exist = next((str(x.get("tecla_comando") or "").strip() for x in alvos if str(x.get("tecla_comando") or "").strip()), "")
+            tecla = tecla_exist or _proxima_tecla_comando(dados)
+
+        eh_serie = ("Série" in tipo_l) or len(alvos) > 1
+        ant_id = ""
+        for idx_i, il in enumerate(alvos):
+            il["tecla_comando"] = tecla
+            il["tipo_ligacao"] = tipo_l
+            il["interruptores_ids"] = list(ints_sel)
+            il["serie_anterior_id"] = ant_id if (eh_serie and idx_i > 0) else ""
+            ant_id = il["id"]
+
+        sincronizar_comandos_nos_interruptores(dados)
+        return True, f"🔗 Interruptor(es) {', '.join(ints_sel) or '—'} vinculados a {len(alvos)} luminária(s) [{tecla}] ({tipo_l})!", raw_json
 
     if acao == "MOVE_ILU_RCP":
         iid = str(cmd.get("id") or "")
@@ -921,3 +1004,225 @@ def exportar_planta_refletida_teto_dxf(dados: dict) -> bytes:
     stream = io.StringIO()
     doc.write(stream)
     return stream.getvalue().encode("utf-8")
+
+
+# ==============================================================================
+# EDIÇÃO INTERATIVA DA TABELA DE COMANDOS (SUPORTE A MÚLTIPLOS INTERRUPTORES)
+# ==============================================================================
+
+def listar_circuitos_iluminacao(dados: dict) -> list[dict]:
+    """Retorna os circuitos únicos de iluminação ativos (ex.: QDG/IL01, QDS_02/C18) com suas luminárias e interruptores."""
+    normalizar_campos_rcp_iluminacao(dados)
+    por_circ: dict[str, dict] = {}
+    for il in dados.get("iluminacao", []):
+        if not il.get("ativo", True):
+            continue
+        chave = f"{il.get('quadro_id', 'QDG')}/{il.get('circuito', 'IL01')}"
+        c = por_circ.setdefault(
+            chave,
+            {
+                "circuito_chave": chave,
+                "quadro_id": il.get("quadro_id", "QDG"),
+                "circuito": il.get("circuito", "IL01"),
+                "luminarias": [],
+                "interruptores": [],
+                "teclas": [],
+                "pot_w": 0.0,
+            },
+        )
+        c["luminarias"].append(il["id"])
+        for xi in (il.get("interruptores_ids") or []):
+            if xi not in c["interruptores"]:
+                c["interruptores"].append(xi)
+        tc = str(il.get("tecla_comando") or "").strip()
+        if tc and tc not in c["teclas"]:
+            c["teclas"].append(tc)
+        p_il = float(il.get("potencia_w", 7.0)) * (float(il.get("comprimento_m", 1.5)) if il.get("linear") else float(il.get("qtd_no_ponto", 1)))
+        c["pot_w"] += p_il
+
+    out = []
+    for ch, info in sorted(por_circ.items()):
+        info["pot_w"] = round(info["pot_w"], 1)
+        out.append(info)
+    return out
+
+
+def aplicar_ligacao_grupo_luminarias(
+    dados: dict,
+    luminarias_ids: list[str],
+    interruptores_ids: list[str],
+    tipo_ligacao: str,
+    tecla_comando: str = "",
+    quadro_id: str | None = None,
+    circuito: str | None = None,
+) -> tuple[bool, str]:
+    """Aplica uma ligação (Simples, Série, Three-Way, Four-Way...) a um conjunto ou circuito de luminárias."""
+    normalizar_campos_rcp_iluminacao(dados)
+    ints_ok = list(dict.fromkeys(str(x).strip() for x in (interruptores_ids or []) if str(x).strip()))
+    lums_ok = list(dict.fromkeys(str(x).strip() for x in (luminarias_ids or []) if str(x).strip()))
+    if not lums_ok:
+        return False, "Nenhuma luminária selecionada."
+
+    tl = str(tipo_ligacao or OPCOES_TIPO_LIGACAO_ILUM[0])
+    if tl not in OPCOES_TIPO_LIGACAO_ILUM:
+        tl = OPCOES_TIPO_LIGACAO_ILUM[0]
+    if tl == OPCOES_TIPO_LIGACAO_ILUM[0]:
+        if len(ints_ok) >= 3:
+            tl = "Four-Way / Intermediário (3+ Interruptores)"
+        elif len(ints_ok) == 2:
+            tl = "Three-Way / Paralelo (2 Interruptores)"
+
+    tecla = str(tecla_comando or "").strip()[:8]
+    if not tecla or (tecla.startswith("(") and tecla.endswith(")")):
+        tecla = _proxima_tecla_comando(dados) if (ints_ok or len(lums_ok) > 1) else ""
+
+    por_id = {x["id"]: x for x in dados.get("iluminacao", [])}
+    eh_serie = ("Série" in tl) or len(lums_ok) > 1
+    ant_id = ""
+    alterados = 0
+    for idx_l, lid in enumerate(lums_ok):
+        il = por_id.get(lid)
+        if not il:
+            continue
+        il["tecla_comando"] = tecla
+        il["tipo_ligacao"] = tl
+        il["interruptores_ids"] = list(ints_ok)
+        il["serie_anterior_id"] = ant_id if (eh_serie and idx_l > 0) else ""
+        if quadro_id is not None and str(quadro_id).strip():
+            il["quadro_id"] = str(quadro_id).strip()
+        if circuito is not None and str(circuito).strip():
+            il["circuito"] = str(circuito).strip().upper()
+        ant_id = lid
+        alterados += 1
+
+    sincronizar_comandos_nos_interruptores(dados)
+    return alterados > 0, f"Ligação atualizada: {', '.join(ints_ok) or 'Sem interruptor'} ➔ {', '.join(lums_ok)} ({tl})."
+
+
+# ==============================================================================
+# CORREÇÃO DE ASPECT RATIO / DISTORÇÃO EM CANVAS 2D DENTRO DE ABAS OCULTAS (st.tabs)
+# ==============================================================================
+
+_JS_FIX_CANVAS_DISTORCAO = r"""
+;(function __gvFixCanvasAspectGuard(){
+  if (window.__gvCanvasGuardInstalled) return;
+  window.__gvCanvasGuardInstalled = true;
+
+  function _ehDistorcido(cv) {
+    var r = cv.getBoundingClientRect();
+    var w = Math.round(r.width || cv.clientWidth || 0);
+    var h = Math.round(r.height || cv.clientHeight || 0);
+    if (w < 120 || h < 120) return { ok: true, w: w, h: h, ry: 1 };
+    var rx = cv.width / w;
+    var ry = cv.height / h;
+    var ruim = (Math.abs(rx - ry) > 0.035) || (Math.abs(cv.width - w) > 8 && Math.abs(rx - (window.devicePixelRatio || 1)) > 0.08);
+    return { ok: !ruim, w: w, h: h, rx: rx, ry: (ry > 0.5 && ry < 4.0) ? ry : 1 };
+  }
+
+  function _clicarEnquadrar() {
+    var btns = document.querySelectorAll('button');
+    for (var i = 0; i < btns.length; i++) {
+      var txt = (btns[i].textContent || '').trim();
+      if (txt.indexOf('Enquadrar') >= 0 || txt.indexOf('Reset') >= 0) {
+        try { btns[i].click(); } catch(_) {}
+        break;
+      }
+    }
+  }
+
+  function corrigirTodosCanvas() {
+    var cvs = document.querySelectorAll('canvas');
+    var algumRuim = false;
+    cvs.forEach(function(cv){
+      if (!_ehDistorcido(cv).ok) algumRuim = true;
+    });
+    if (!algumRuim) return;
+
+    // 1) Tenta primeiro o resize nativo do script
+    try { window.dispatchEvent(new Event('resize')); } catch(_) {}
+
+    // 2) Se ainda continuar distorcido (canvas 300px esticado em CSS), corrige o buffer preservando DPR!
+    setTimeout(function(){
+      var corrigiu = false;
+      document.querySelectorAll('canvas').forEach(function(cv){
+        var st = _ehDistorcido(cv);
+        if (!st.ok && st.w >= 120 && st.h >= 120) {
+          var mult = (st.ry && Math.abs(st.ry - (window.devicePixelRatio || 1)) < 0.2) ? st.ry : 1;
+          cv.width = Math.round(st.w * mult);
+          cv.height = Math.round(st.h * mult);
+          corrigiu = true;
+        }
+      });
+      if (corrigiu) {
+        try { window.dispatchEvent(new Event('resize')); } catch(_) {}
+        setTimeout(_clicarEnquadrar, 30);
+      } else {
+        setTimeout(_clicarEnquadrar, 20);
+      }
+    }, 35);
+  }
+
+  if (typeof ResizeObserver !== 'undefined') {
+    var ro = new ResizeObserver(function(){ setTimeout(corrigirTodosCanvas, 20); });
+    ro.observe(document.documentElement);
+    document.querySelectorAll('canvas').forEach(function(cv){
+      ro.observe(cv);
+      if (cv.parentElement) ro.observe(cv.parentElement);
+    });
+  }
+  if (typeof IntersectionObserver !== 'undefined') {
+    var io = new IntersectionObserver(function(entries){
+      if (entries.some(function(e){ return e.isIntersecting; })) {
+        setTimeout(corrigirTodosCanvas, 30);
+        setTimeout(corrigirTodosCanvas, 220);
+      }
+    });
+    io.observe(document.documentElement);
+  }
+  window.addEventListener('resize', function(){ setTimeout(corrigirTodosCanvas, 40); });
+  setTimeout(corrigirTodosCanvas, 60);
+  setTimeout(corrigirTodosCanvas, 280);
+  setTimeout(corrigirTodosCanvas, 800);
+})();
+"""
+
+
+def _injetar_fix_canvas_em_html(html_str: str) -> str:
+    if not isinstance(html_str, str) or "<canvas" not in html_str or "__gvCanvasGuardInstalled" in html_str:
+        return html_str
+    idx = html_str.rfind("</script>")
+    if idx != -1:
+        return html_str[:idx] + "\n" + _JS_FIX_CANVAS_DISTORCAO + "\n" + html_str[idx:]
+    return html_str + "\n<script>" + _JS_FIX_CANVAS_DISTORCAO + "</script>"
+
+
+def corrigir_canvas_distorcido_infra_2d(*modulos) -> None:
+    """
+    Aplica correção de aspect-ratio (ResizeObserver + IntersectionObserver + auto-Enquadrar)
+    nos templates HTML `<canvas>` de módulos 2D (como `motor_planta_infra_2d` e `motor_planta_moveis_2d`)
+    para impedir distorção horizontal quando renderizados dentro de abas `st.tabs` inicialmente ocultas.
+    """
+    for mod in modulos:
+        if mod is None or getattr(mod, "_gv_canvas_aspect_patched", False):
+            continue
+        try:
+            # 1) Patcheia qualquer template HTML global no módulo que contenha <canvas
+            for attr_name in list(vars(mod).keys()):
+                val = getattr(mod, attr_name, None)
+                if isinstance(val, str) and "<canvas" in val and "</script>" in val:
+                    setattr(mod, attr_name, _injetar_fix_canvas_em_html(val))
+
+            # 2) Garante também via wrapper no `components.html` caso o HTML seja montado dinamicamente
+            comp_ref = getattr(mod, "components", None)
+            if comp_ref is not None and hasattr(comp_ref, "html") and not getattr(comp_ref, "_gv_html_wrapped", False):
+                orig_html_fn = comp_ref.html
+
+                def _html_wrapper(html, *args, _orig=orig_html_fn, **kwargs):
+                    return _orig(_injetar_fix_canvas_em_html(html), *args, **kwargs)
+
+                comp_ref.html = _html_wrapper
+                comp_ref._gv_html_wrapped = True
+
+            setattr(mod, "_gv_canvas_aspect_patched", True)
+        except Exception:
+            pass
