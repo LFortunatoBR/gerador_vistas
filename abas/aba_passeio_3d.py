@@ -889,6 +889,18 @@ _TEMPLATE_HTML_PASSEIO_3D = r"""<!DOCTYPE html>
   .sw-key-btn:hover { border-color: #38bdf8; }
   .sw-key-btn.is-on { background: rgba(202, 138, 4, 0.25); border-color: #facc15; color: #fef08a; }
   .sw-badge { font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 999px; white-space: nowrap; }
+  #luxmap-legend {
+    position: absolute; left: 50%; top: 52px; transform: translateX(-50%);
+    display: none; align-items: center; gap: 10px; flex-wrap: wrap;
+    background: rgba(15, 23, 42, 0.92); color: #f8fafc;
+    border: 1px solid #f59e0b; border-radius: 9px; padding: 5px 12px;
+    z-index: 30; font-size: 11px; backdrop-filter: blur(6px);
+    box-shadow: 0 8px 22px rgba(0,0,0,0.45);
+  }
+  .lux-grad-bar {
+    width: 150px; height: 10px; border-radius: 5px; border: 1px solid rgba(255,255,255,0.25);
+    background: linear-gradient(90deg, #0b1220 0%, #1e3a8a 14%, #0284c7 30%, #10b981 50%, #facc15 74%, #f97316 90%, #fffbeb 100%);
+  }
   #crosshair {
     position: absolute; top: 50%; left: 50%; width: 10px; height: 10px;
     margin-left: -5px; margin-top: -5px; pointer-events: none; z-index: 10; opacity: 0.45;
@@ -906,6 +918,17 @@ _TEMPLATE_HTML_PASSEIO_3D = r"""<!DOCTYPE html>
   <div id="vp-toast"></div>
   <div id="vp-hover-tip"></div>
   <div id="switch-plate-panel"></div>
+  <div id="luxmap-legend">
+    <b style="color:#fde047;">🔥 Mapa Lux (Piso):</b>
+    <span style="font-size:10px; color:#94a3b8;">0</span>
+    <div class="lux-grad-bar"></div>
+    <span id="luxmap-max-lbl" style="font-size:10px; color:#fef08a; font-weight:700;">800+ lx</span>
+    <span id="luxmap-pos-lbl" style="color:#38bdf8; font-weight:700; border-left:1px solid #334155; padding-left:8px;">📍 Aqui: -- lx</span>
+    <label style="display:inline-flex; align-items:center; gap:4px; color:#cbd5e1; font-size:10.5px;">
+      Opac:
+      <input id="rng-lux-opac" type="range" min="0.25" max="0.95" step="0.05" value="0.78" style="width:54px;" oninput="window.__vpSetLuxOpac(this.value)" />
+    </label>
+  </div>
   <canvas id="vp-canvas"></canvas>
   <div id="crosshair"></div>
 
@@ -945,6 +968,7 @@ _TEMPLATE_HTML_PASSEIO_3D = r"""<!DOCTYPE html>
       <button id="btn-luzes" class="q-btn" onclick="window.__vpToggleLuzes()" title="Ligar/Desligar luminárias internas (Tecla L)">💡 Auto</button>
     </div>
     <button id="btn-hotspots" class="hud-btn on" onclick="window.__vpToggleHotspots()" title="Mostrar/Ocultar símbolos clicáveis de Portas, Janelas e Interruptores (Tecla I)">🔘 Símbolos: ON</button>
+    <button id="btn-luxmap" class="hud-btn" onclick="window.__vpToggleLuxMap()" title="Ativar/Desativar projeção do Mapa de Calor de Iluminância (Lux) no piso (Tecla H)">🔥 Mapa Lux: OFF</button>
     <button id="btn-xray" class="hud-btn" onclick="window.__vpToggleXray()">🩻 Raio-X MEP</button>
     <button id="btn-col" class="hud-btn on" onclick="window.__vpToggleCol()">🧱 Colisão: ON</button>
     <button id="btn-glb" class="hud-btn ok" onclick="window.__vpExportarGLB()" title="Baixar cena completa em glTF binário (.glb) pronta para abrir no Blender">📦 Exportar .GLB</button>
@@ -1323,6 +1347,7 @@ function iniciarPasseio() {
       fluxoLm: Number(lz.fluxo_lm || 800),
       tipo: tipoL,
       subtipo: subL,
+      rot: Number(lz.rot || 0),
       grupoCmd: gKey,
       halo: hMesh,
       fan: fanPivot
@@ -2894,6 +2919,267 @@ function iniciarPasseio() {
     if (!mostrarHotspots) window.__vpFecharPainelSwitch();
   };
 
+  // ============================================================================
+  // 5C. MAPA DE CALOR DE ILUMINÂNCIA (LUX) PROJETADO NO PISO 3D (ATIVÁVEL ON/OFF)
+  // ============================================================================
+  let mapaLuxAtivo = false;
+  let luxOpacAtual = 0.78;
+  let luxGridVals = null;
+  let luxGridW = 0, luxGridH = 0;
+  let luxMinX = bnds[0] - 0.6, luxMaxX = bnds[2] + 0.6;
+  let luxMinY = bnds[1] - 0.6, luxMaxY = bnds[3] + 0.6;
+  let luxMaxEscala = 800.0;
+  let luxCanvas = null, luxTex = null, meshMapaLux = null;
+
+  const _LUX_STOPS = [
+    [0.00, 11, 18, 32],
+    [0.14, 30, 58, 138],
+    [0.30, 2, 132, 199],
+    [0.50, 16, 185, 129],
+    [0.74, 250, 204, 21],
+    [0.90, 249, 115, 22],
+    [1.00, 255, 251, 235]
+  ];
+
+  function corLuxRGB(norm) {
+    const t = Math.max(0.0, Math.min(1.0, norm));
+    for (let k = 0; k < _LUX_STOPS.length - 1; k++) {
+      const a = _LUX_STOPS[k], b = _LUX_STOPS[k + 1];
+      if (t <= b[0]) {
+        const f = (t - a[0]) / Math.max(1e-6, b[0] - a[0]);
+        return [
+          Math.round(a[1] + (b[1] - a[1]) * f),
+          Math.round(a[2] + (b[2] - a[2]) * f),
+          Math.round(a[3] + (b[3] - a[3]) * f)
+        ];
+      }
+    }
+    return [255, 251, 235];
+  }
+
+  function segsCruzam2D(ax, ay, bx, by, cx, cy, dx, dy) {
+    // Rápido teste AABB antes da interseção vetorial
+    if (Math.max(ax, bx) < Math.min(cx, dx) || Math.min(ax, bx) > Math.max(cx, dx)) return false;
+    if (Math.max(ay, by) < Math.min(cy, dy) || Math.min(ay, by) > Math.max(cy, dy)) return false;
+    const rx = bx - ax, ry = by - ay;
+    const sx = dx - cx, sy = dy - cy;
+    const den = rx * sy - ry * sx;
+    if (Math.abs(den) < 1e-9) return false;
+    const qpx = cx - ax, qpy = cy - ay;
+    const t = (qpx * sy - qpy * sx) / den;
+    if (t <= 0.02 || t >= 0.98) return false;
+    const u = (qpx * ry - qpy * rx) / den;
+    return (u > 0.01 && u < 0.99);
+  }
+
+  function temParedeEntre(fx, fy, px, py, paredesArr) {
+    for (let i = 0; i < paredesArr.length; i++) {
+      const w = paredesArr[i];
+      if (segsCruzam2D(fx, fy, px, py, w[0], w[1], w[2], w[3])) return true;
+    }
+    return false;
+  }
+
+  function garantirMeshMapaLux() {
+    if (meshMapaLux) return meshMapaLux;
+    const spanX = Math.max(2.0, luxMaxX - luxMinX);
+    const spanY = Math.max(2.0, luxMaxY - luxMinY);
+    const maxRes = 136;
+    if (spanX >= spanY) {
+      luxGridW = maxRes;
+      luxGridH = Math.max(48, Math.round(maxRes * (spanY / spanX)));
+    } else {
+      luxGridH = maxRes;
+      luxGridW = Math.max(48, Math.round(maxRes * (spanX / spanY)));
+    }
+    luxCanvas = document.createElement('canvas');
+    luxCanvas.width = luxGridW;
+    luxCanvas.height = luxGridH;
+    luxTex = new THREE.CanvasTexture(luxCanvas);
+    luxTex.minFilter = THREE.LinearFilter;
+    luxTex.magFilter = THREE.LinearFilter;
+    luxTex.wrapS = THREE.ClampToEdgeWrapping;
+    luxTex.wrapT = THREE.ClampToEdgeWrapping;
+
+    const geom = new THREE.PlaneGeometry(spanX, spanY);
+    const mat = new THREE.MeshBasicMaterial({
+      map: luxTex,
+      transparent: true,
+      opacity: luxOpacAtual,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -2,
+      polygonOffsetUnits: -2,
+      side: THREE.DoubleSide
+    });
+    meshMapaLux = new THREE.Mesh(geom, mat);
+    meshMapaLux.rotation.x = -Math.PI / 2;
+    meshMapaLux.position.set(0.5 * (luxMinX + luxMaxX), (CENA_DATA.start ? Number(CENA_DATA.start.z_piso) : 0.0) + 0.024, -0.5 * (luxMinY + luxMaxY));
+    meshMapaLux.visible = false;
+    meshMapaLux.renderOrder = 3;
+    meshMapaLux.userData.isHelper = true;
+    scene.add(meshMapaLux);
+    luxGridVals = new Float32Array(luxGridW * luxGridH);
+    return meshMapaLux;
+  }
+
+  function atualizarMapaLux3D() {
+    if (!mapaLuxAtivo) return;
+    garantirMeshMapaLux();
+
+    const zPisoRef = (typeof st !== 'undefined') ? st.zPiso : (CENA_DATA.start ? Number(CENA_DATA.start.z_piso) : 0.0);
+    const zTrab = zPisoRef + 0.75; // Plano de trabalho NBR ISO/CIE 8995-1
+    meshMapaLux.position.y = zPisoRef + 0.024;
+
+    const walls = CENA_DATA.paredes_2d || [];
+    const fontesOn = [];
+    fontesLuzLista.forEach(function(f) {
+      if (!grupoEstaAceso(f.grupoCmd)) return;
+      if (f.fluxoLm <= 5) return;
+      // Filtra fontes do pavimento atual (±3.8m do piso ativo)
+      if (Math.abs(f.y - (zPisoRef + 2.5)) > 3.8) return;
+      const expN = (f.subtipo === 'spot') ? 3.4 : (f.subtipo === 'refletor' ? 2.1 : (f.subtipo === 'linear' ? 1.2 : (f.subtipo === 'ventilador' ? 1.15 : 1.0)));
+      const ar = (f.rot || 0) * Math.PI / 180;
+      fontesOn.push({
+        fx: f.x, fy: -f.z, fz: Math.max(zTrab + 0.30, f.y + 0.12),
+        flx: f.fluxoLm,
+        expN: expN,
+        coef: ((expN + 1.0) / (2.0 * Math.PI)) * f.fluxoLm * 0.80,
+        ehRefl: f.subtipo === 'refletor',
+        ax: Math.cos(ar) * 0.766,
+        ay: Math.sin(ar) * 0.766,
+        az: -0.643
+      });
+    });
+
+    // Luz natural pelas janelas durante Manhã / Meio-dia / Tarde
+    const fatorSol = (horarioAtual === 'meio_dia') ? 1.0 : ((horarioAtual === 'manha' || horarioAtual === 'tarde') ? 0.58 : 0.0);
+    const janelasDia = [];
+    if (fatorSol > 0.01) {
+      (CENA_DATA.esquadrias_inter || []).forEach(function(e) {
+        if (e.tipo === 'Janela' && Math.abs(e.z0 - zPisoRef) < 2.8) {
+          const areaJ = Math.max(0.25, (e.w || 1.2) * (e.h || 1.2));
+          janelasDia.push({ jx: e.cx, jy: e.cy, flxNat: areaJ * 950.0 * fatorSol });
+        }
+      });
+    }
+
+    const spanX = luxMaxX - luxMinX;
+    const spanY = luxMaxY - luxMinY;
+    const W = luxGridW, H = luxGridH;
+    let maxVal = 200.0;
+
+    for (let gy = 0; gy < H; gy++) {
+      // Canvas row 0 = topo da textura = +Y no BIM (pois PlaneGeometry rotacionado -PI/2 em X mapeia V=1 -> -Z = +Y BIM!)
+      const wy = luxMaxY - ((gy + 0.5) / H) * spanY;
+      const rowOff = gy * W;
+      for (let gx = 0; gx < W; gx++) {
+        const wx = luxMinX + ((gx + 0.5) / W) * spanX;
+        let lux = 0.0;
+
+        for (let fi = 0; fi < fontesOn.length; fi++) {
+          const fo = fontesOn[fi];
+          const dx = wx - fo.fx, dy = wy - fo.fy;
+          const d2h = dx * dx + dy * dy;
+          if (d2h > 144.0) continue; // > 12m: contribuição desprezível
+          if (walls.length > 0 && d2h > 0.04 && temParedeEntre(fo.fx, fo.fy, wx, wy, walls)) continue;
+          const dz = fo.fz - zTrab;
+          const r2 = d2h + dz * dz;
+          const r = Math.sqrt(r2);
+          const cosInc = dz / r;
+          if (fo.ehRefl) {
+            const dotB = Math.max(0.0, (dx * fo.ax + dy * fo.ay + (-dz) * fo.az) / r);
+            lux += fo.coef * (Math.pow(dotB, fo.expN) * cosInc / r2);
+          } else {
+            lux += fo.coef * (Math.pow(cosInc, fo.expN + 1.0) / r2);
+          }
+        }
+
+        // Componente inter-refletida suave (~18%) + entrada natural de janelas
+        lux *= 1.18;
+        if (janelasDia.length > 0) {
+          for (let ji = 0; ji < janelasDia.length; ji++) {
+            const jn = janelasDia[ji];
+            const dxj = wx - jn.jx, dyj = wy - jn.jy;
+            const d2j = dxj * dxj + dyj * dyj;
+            if (d2j > 42.0) continue;
+            if (walls.length > 0 && d2j > 0.12 && temParedeEntre(jn.jx, jn.jy, wx, wy, walls)) continue;
+            lux += jn.flxNat / (1.8 + d2j * 1.15);
+          }
+        }
+
+        luxGridVals[rowOff + gx] = lux;
+        if (lux > maxVal) maxVal = lux;
+      }
+    }
+
+    luxMaxEscala = Math.max(400.0, Math.min(1800.0, Math.ceil(maxVal * 0.85 / 100.0) * 100.0));
+    const maxLbl = document.getElementById('luxmap-max-lbl');
+    if (maxLbl) maxLbl.textContent = Math.round(luxMaxEscala) + '+ lx';
+
+    const ctxL = luxCanvas.getContext('2d');
+    const imgD = ctxL.createImageData(W, H);
+    const data = imgD.data;
+    for (let idx = 0; idx < W * H; idx++) {
+      const lv = luxGridVals[idx];
+      const off4 = idx * 4;
+      if (lv < 6.0) {
+        data[off4] = 11; data[off4 + 1] = 18; data[off4 + 2] = 32; data[off4 + 3] = 0;
+      } else {
+        const rgb = corLuxRGB(lv / luxMaxEscala);
+        const alphaF = Math.min(1.0, (lv - 6.0) / 38.0);
+        data[off4] = rgb[0];
+        data[off4 + 1] = rgb[1];
+        data[off4 + 2] = rgb[2];
+        data[off4 + 3] = Math.round(alphaF * 235);
+      }
+    }
+    ctxL.putImageData(imgD, 0, 0);
+    luxTex.needsUpdate = true;
+    atualizarLeituraLuxPes();
+  }
+
+  function atualizarLeituraLuxPes() {
+    if (!mapaLuxAtivo || !luxGridVals || typeof st === 'undefined') return;
+    const lbl = document.getElementById('luxmap-pos-lbl');
+    if (!lbl) return;
+    const gx = Math.floor(((st.x - luxMinX) / Math.max(0.1, luxMaxX - luxMinX)) * luxGridW);
+    const gy = Math.floor(((luxMaxY - st.y) / Math.max(0.1, luxMaxY - luxMinY)) * luxGridH);
+    if (gx >= 0 && gx < luxGridW && gy >= 0 && gy < luxGridH) {
+      const lv = luxGridVals[gy * luxGridW + gx] || 0;
+      lbl.textContent = '📍 Aqui: ~' + Math.round(lv) + ' lx';
+    } else {
+      lbl.textContent = '📍 Fora da malha';
+    }
+  }
+
+  window.__vpSetLuxOpac = function(val) {
+    luxOpacAtual = Math.max(0.2, Math.min(0.95, parseFloat(val) || 0.78));
+    if (meshMapaLux && meshMapaLux.material) {
+      meshMapaLux.material.opacity = luxOpacAtual;
+      meshMapaLux.material.needsUpdate = true;
+    }
+  };
+
+  window.__vpToggleLuxMap = function() {
+    mapaLuxAtivo = !mapaLuxAtivo;
+    garantirMeshMapaLux();
+    meshMapaLux.visible = mapaLuxAtivo;
+    const btn = document.getElementById('btn-luxmap');
+    const leg = document.getElementById('luxmap-legend');
+    if (btn) {
+      btn.className = 'hud-btn' + (mapaLuxAtivo ? ' warn' : '');
+      btn.textContent = mapaLuxAtivo ? '🔥 Mapa Lux: ON' : '🔥 Mapa Lux: OFF';
+    }
+    if (leg) leg.style.display = mapaLuxAtivo ? 'flex' : 'none';
+    if (mapaLuxAtivo) {
+      atualizarMapaLux3D();
+      showToast('🔥 Mapa de Calor Lux projetado no piso (reage aos interruptores e ao Sol!)', '#fde047');
+    } else {
+      showToast('Mapa de Calor Lux desativado', '#94a3b8');
+    }
+  };
+
   construirEsquadriasInterativasBIM();
   construirInterruptoresInterativos();
 
@@ -2997,6 +3283,7 @@ function iniciarPasseio() {
       bLuz.className = 'q-btn' + (algumaAcesa ? ' active' : '');
     }
     atualizarIconesInterruptores();
+    if (mapaLuxAtivo) atualizarMapaLux3D();
   }
 
   function aplicarHorario(h) {
@@ -3296,6 +3583,7 @@ function iniciarPasseio() {
     else if (k === 'e') { st.zPiso = Math.min(30.0, st.zPiso + 0.10); }
     else if (k === 'l') { window.__vpToggleLuzes(); }
     else if (k === 'i') { window.__vpToggleHotspots(); }
+    else if (k === 'h') { window.__vpToggleLuxMap(); }
   });
   window.addEventListener('keyup', function(e) {
     const k = e.key.toLowerCase();
@@ -3568,6 +3856,13 @@ function iniciarPasseio() {
       }
     }
 
+    if (mapaLuxAtivo && meshMapaLux) {
+      if (Math.abs(meshMapaLux.position.y - (st.zPiso + 0.024)) > 0.05) {
+        atualizarMapaLux3D();
+      } else {
+        atualizarLeituraLuxPes();
+      }
+    }
     renderer.render(scene, camera);
     desenharMinimapa();
   }
@@ -3589,7 +3884,7 @@ def renderizar_aba_passeio_3d(
     st.caption(
         "Caminhe por dentro da maquete em **Qualidade HD na GPU** (`⚡ Leve` / `✨ Médio` / `💎 Alto`) • "
         "Use os **botões das 4 direções** (ou `W A S D` / setas, `Q`/`E` p/ subir ou descer níveis) • "
-        "**Clique e arraste** para olhar em **360°** • **Clique nos símbolos de Portas, Janelas e Interruptores** para abrir/fechar e ligar/desligar cada circuito • Use **🔘 Símbolos (Tecla I)** para ocultar/exibir ícones."
+        "**Clique e arraste** para olhar em **360°** • **Clique nos símbolos de Portas, Janelas e Interruptores** para abrir/fechar e ligar/desligar cada circuito • Use **🔘 Símbolos (Tecla I)** para ícones e **🔥 Mapa Lux (Tecla H)** para ligar/desligar a projeção de Lux no piso."
     )
 
     pui = cfg.setdefault("estado_ui", {}).setdefault("passeio3d", {})
