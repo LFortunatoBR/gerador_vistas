@@ -1451,6 +1451,571 @@ def calcular_quantitativo_gesso_led(dados: dict, cfg_global: dict) -> list[dict]
     return linhas
 
 
+
+
+# ==============================================================================
+# CORTE COMPLETO & PROJEÇÃO 2D DE GESSO COMPLEXO, LUMINÁRIAS E VENTILADOR DE TETO
+# PARA VISTAS INTERNAS DE AMBIENTES, CORTES GERAIS E FACHADAS (motor_vistas_cortes)
+# ==============================================================================
+
+def classificar_subtipo_ilum_vista(il: dict) -> str:
+    """Classifica o subtipo visual de uma luminária para representação fiel em vista/corte 2D."""
+    sub_ex = str(il.get("subtipo") or "").strip().lower()
+    if sub_ex in ("ventilador_teto", "refletor_quintal", "pendente", "arandela", "linear", "plafon", "spot"):
+        return sub_ex
+    mu = _norm_txt(il.get("modelo", ""))
+    if "VENTILAD" in mu:
+        return "ventilador_teto"
+    if "REFLET" in mu or "PROJETOR" in mu or "HOLOFOT" in mu:
+        return "refletor_quintal"
+    if "PENDENT" in mu or "LUSTRE" in mu:
+        return "pendente"
+    if "ARAND" in mu or "BALIZ" in mu:
+        return "arandela"
+    if _safe_bool(il.get("linear", False), False) or any(k in mu for k in ("PERFIL", "FITA", "TRILHO", "LINEAR")):
+        return "linear"
+    if "PLAFON" in mu or "PAINEL" in mu or "TARTARUGA" in mu:
+        return "plafon"
+    return "spot"
+
+
+def _subtrair_intervalos_1d(u0: float, u1: float, recortes: list[tuple[float, float]]) -> list[tuple[float, float]]:
+    if u1 <= u0 + 1e-4:
+        return []
+    atual = [(u0, u1)]
+    for ra, rb in sorted(recortes):
+        if rb <= ra + 1e-4:
+            continue
+        prox = []
+        for a, b in atual:
+            if rb <= a + 1e-4 or ra >= b - 1e-4:
+                prox.append((a, b))
+            else:
+                if ra > a + 0.005:
+                    prox.append((a, ra))
+                if rb < b - 0.005:
+                    prox.append((rb, b))
+        atual = prox
+    return atual
+
+
+def _intersecao_poligonos_com_plano_corte(
+    poligonos: list,
+    x1: float,
+    y1: float,
+    tx: float,
+    ty: float,
+    L_plano: float,
+) -> list[tuple[float, float]]:
+    """Intersecciona polígonos 2D com a linha de corte `(x1, y1) -> (x1 + L*tx, y1 + L*ty)` e retorna intervalos `(ua, ub)`."""
+    if not poligonos or L_plano < 1e-4:
+        return []
+    linha = LineString([(x1 - 0.05 * tx, y1 - 0.05 * ty), (x1 + (L_plano + 0.05) * tx, y1 + (L_plano + 0.05) * ty)])
+    segs_raw = []
+    for ring in poligonos:
+        try:
+            pg = Polygon(ring)
+            if not pg.is_valid:
+                pg = pg.buffer(0)
+            inter = pg.intersection(linha)
+            if inter.is_empty:
+                continue
+            geoms = [inter] if inter.geom_type == "LineString" else (list(inter.geoms) if hasattr(inter, "geoms") else [])
+            for g in geoms:
+                if g.geom_type == "LineString" and g.length > 0.004:
+                    us = [(c[0] - x1) * tx + (c[1] - y1) * ty for c in g.coords]
+                    ua, ub = max(0.0, min(us)), min(L_plano, max(us))
+                    if ub - ua > 0.004:
+                        segs_raw.append((ua, ub))
+        except Exception:
+            continue
+    if not segs_raw:
+        return []
+    segs_raw.sort()
+    merged = [segs_raw[0]]
+    for a, b in segs_raw[1:]:
+        if a <= merged[-1][1] + 0.005:
+            merged[-1] = (merged[-1][0], max(merged[-1][1], b))
+        else:
+            merged.append((a, b))
+    return merged
+
+
+def fatiar_gesso_em_corte_2d(
+    dados: dict,
+    cfg_global: dict,
+    x1: float,
+    y1: float,
+    tx: float,
+    ty: float,
+    L_plano: float,
+    eh_vista_interna: bool = False,
+    eh_fachada: bool = False,
+    amb_alvo: str | None = None,
+) -> dict:
+    """
+    Executa o corte completo de todas as peças de Gesso Complexo interceptadas pelo plano v=0
+    (tanto em Vistas de Ambiente quanto em Cortes Gerais):
+    - Gera segmentos construtivos (chapa inferior, testeira vertical, fechamento de rasgo/corte e fita LED cortada);
+    - Gera hachuras de gesso em corte;
+    - Retorna `recortes_forro` para abrir o rasgo real no forro plano `gesso_corte`;
+    - Retorna `cotas_gesso` para cotar automaticamente o nível de rebaixo/sanca.
+    """
+    res = {
+        "segmentos_corte": [],
+        "hachuras_corte": [],
+        "recortes_forro": [],  # lista de (amb_nome, ua, ub)
+        "cotas_gesso": [],     # lista de (u_cota, u_ref, z0, z1, rotulo)
+        "textos_corte": [],
+    }
+    if eh_fachada or L_plano < 0.05:
+        return res
+
+    z_laje_sup = _safe_float((cfg_global or {}).get("nivel_laje_sup"), 2.90)
+
+    for idx_g, gs_raw in enumerate(dados.get("gesso_complexo", []) or [], start=1):
+        try:
+            if not isinstance(gs_raw, dict) or not _safe_bool(gs_raw.get("ativo", True), True):
+                continue
+            gs = normalizar_gesso_complexo(dict(gs_raw), dados=dados, cfg_global=cfg_global, idx=idx_g)
+            amb_g = str(gs.get("ambiente") or "").strip()
+            if eh_vista_interna and amb_alvo and amb_g and _norm_txt(amb_g) != _norm_txt(amb_alvo):
+                continue
+
+            g2 = obter_geometria_2d_gesso(gs, dados)
+            ivs_g = _intersecao_poligonos_com_plano_corte(g2["poligonos_gesso"], x1, y1, tx, ty, L_plano)
+            ivs_r = _intersecao_poligonos_com_plano_corte(g2["poligonos_rasgo"], x1, y1, tx, ty, L_plano)
+            if not ivs_g and not ivs_r:
+                continue
+
+            tipo = gs["tipo_gesso"]
+            z_forro = gs["altura_forro_principal"]
+            z_inf = gs["altura_z"]
+            z_laje = min(z_laje_sup, gs["altura_laje"])
+            esp = gs["espessura_placa"]
+            h_test = gs["altura_testeira"]
+            h_abert = gs["altura_abertura_luz"]
+            eh_rasgo = any(k in tipo for k in ("Invertida", "Cortineiro", "Tabica", "Canaleta", "Rasgo"))
+            eh_fechada = ("Fechada" in tipo) or ("Moldura" in tipo)
+            eh_ilha = ("Ilha" in tipo) or ("Flutuante" in tipo)
+
+            def _add_rect_c(ua: float, za: float, ub: float, zb: float, cam: str = "gesso_complexo", com_hach: bool = True):
+                if ub - ua < 0.004 or zb - za < 0.004:
+                    return
+                pts = [(ua, za), (ub, za), (ub, zb), (ua, zb), (ua, za)]
+                res["segmentos_corte"].append({"camada": cam, "pts": pts})
+                if com_hach:
+                    res["hachuras_corte"].append({"material": "gesso", "pts": pts})
+
+            # 1) Regiões de Rasgo / Sanca Invertida / Cortineiro / Tabica: abrem o forro plano + desenham a caixa do rasgo!
+            for ua_r, ub_r in ivs_r:
+                res["recortes_forro"].append((amb_g, ua_r, ub_r))
+                z_topo_r = min(z_laje, max(z_forro, z_inf) + h_abert)
+                # Laterais verticais do rasgo subindo até o fundo da abertura / laje
+                _add_rect_c(max(0.0, ua_r - esp), min(z_forro, z_inf), ua_r, z_topo_r, "gesso_complexo", True)
+                _add_rect_c(ub_r, min(z_forro, z_inf), min(L_plano, ub_r + esp), z_topo_r, "gesso_complexo", True)
+                # Fundo superior da canaleta/rasgo (quando abaixo da laje)
+                if z_topo_r < z_laje - 0.005:
+                    _add_rect_c(max(0.0, ua_r - esp), z_topo_r, min(L_plano, ub_r + esp), min(z_laje, z_topo_r + esp), "gesso_complexo", True)
+                # Testeira frontal interna de luz indireta
+                if h_test > 0.01 and not ("Tabica" in tipo):
+                    z_tst_top = min(z_topo_r - 0.01, z_inf + esp + h_test)
+                    if z_tst_top > z_inf + esp + 0.005:
+                        _add_rect_c(ub_r, z_inf + esp, min(L_plano, ub_r + esp), z_tst_top, "gesso_complexo", True)
+                if gs["tem_led_indireto"]:
+                    u_led = ub_r - min(0.025, 0.30 * (ub_r - ua_r))
+                    z_led = z_inf + esp + min(0.025, h_test * 0.5)
+                    _add_rect_c(u_led - 0.012, z_led - 0.010, u_led + 0.012, z_led + 0.010, "led_indireto", False)
+
+            # 2) Peças sólidas de sanca / rebaixo / ilha cortadas
+            for ua, ub in ivs_g:
+                if eh_fechada:
+                    z_top_b = max(z_inf + esp, z_forro + esp)
+                    _add_rect_c(ua, z_inf, ub, z_top_b, "gesso_complexo", True)
+                elif eh_ilha:
+                    esp_i = max(esp, 0.035)
+                    _add_rect_c(ua, z_inf, ub, z_inf + esp_i, "gesso_complexo", True)
+                    rec_i = min(gs["largura_aba_led"], 0.25 * (ub - ua))
+                    if z_forro > z_inf + esp_i + 0.01 and (ub - ua) > 2 * rec_i + 0.04:
+                        _add_rect_c(ua + rec_i, z_inf + esp_i, ub - rec_i, z_forro, "gesso_complexo", False)
+                    if gs["tem_led_indireto"]:
+                        z_led = z_inf + esp_i + 0.012
+                        _add_rect_c(ua + 0.015, z_led - 0.010, ua + 0.035, z_led + 0.010, "led_indireto", False)
+                        _add_rect_c(ub - 0.035, z_led - 0.010, ub - 0.015, z_led + 0.010, "led_indireto", False)
+                elif "Aberta" in tipo:
+                    # Base horizontal da sanca aberta + testeira voltada ao centro
+                    _add_rect_c(ua, z_inf, ub, z_inf + esp, "gesso_complexo", True)
+                    z_tst = min(z_forro - 0.01, z_inf + esp + h_test)
+                    # Descobre qual borda (ua ou ub) está mais próxima do centro do ambiente para colocar a testeira
+                    u_centro_amb = 0.5 * L_plano
+                    if abs(ub - u_centro_amb) <= abs(ua - u_centro_amb):
+                        _add_rect_c(max(ua, ub - esp), z_inf + esp, ub, z_tst, "gesso_complexo", True)
+                        _add_rect_c(ua, z_inf + esp, min(ub, ua + esp), z_forro, "gesso_complexo", True)
+                        u_led = max(ua + 0.02, ub - esp - 0.025)
+                    else:
+                        _add_rect_c(ua, z_inf + esp, min(ub, ua + esp), z_tst, "gesso_complexo", True)
+                        _add_rect_c(max(ua, ub - esp), z_inf + esp, ub, z_forro, "gesso_complexo", True)
+                        u_led = min(ub - 0.02, ua + esp + 0.025)
+                    if gs["tem_led_indireto"]:
+                        _add_rect_c(u_led - 0.012, z_inf + esp + 0.002, u_led + 0.012, z_inf + esp + 0.022, "led_indireto", False)
+                else:
+                    # Sanca Invertida / Rebaixo com rasgo já aberto acima
+                    if abs(z_forro - z_inf) > 0.008:
+                        sub_ivs = _subtrair_intervalos_1d(ua, ub, ivs_r)
+                        for sa, sb in sub_ivs:
+                            _add_rect_c(sa, z_inf, sb, z_inf + esp, "gesso_complexo", True)
+                            if z_forro > z_inf + esp + 0.005:
+                                _add_rect_c(max(sa, sb - esp), z_inf + esp, sb, z_forro + esp, "gesso_complexo", True)
+
+                # Cota vertical do rebaixo da sanca quando houver desnível relevante
+                if abs(z_forro - z_inf) >= 0.02:
+                    u_c = ub + 0.08 if ub + 0.15 < L_plano else max(0.08, ua - 0.08)
+                    res["cotas_gesso"].append((u_c, ub if u_c > ub else ua, min(z_inf, z_forro), max(z_inf, z_forro), gs["id"]))
+        except Exception:
+            continue
+
+    return res
+
+
+def projetar_gesso_luz_para_vista_2d(
+    dados: dict,
+    cfg_global: dict,
+    proj_fn,
+    L_plano: float,
+    profundidade: float,
+    eh_vista_interna: bool = False,
+    eh_fachada: bool = False,
+    amb_alvo: str | None = None,
+) -> list[dict]:
+    """
+    Projeta em elevação/vista 2D (respeitando profundidade e oclusão de paredes em `motor_vistas_cortes.py`):
+    1) Todas as peças de Gesso Complexo (sancas abertas/invertidas, rasgos, cortineiros, tabicas, ilhas e fitas LED);
+    2) Todas as luminárias (Spots, Plafons, Painéis, Pendentes, Arandelas, Refletores, Perfis LED lineares via `pontos_path`);
+    3) Ventiladores de Teto completos (canopla no teto, haste vertical, motor, pás horizontais e luminária inferior).
+    """
+    itens: list[dict] = []
+    if L_plano < 0.05:
+        return itens
+
+    z_piso_base = _safe_float((cfg_global or {}).get("nivel_piso_base"), 0.0)
+    z_laje_sup = _safe_float((cfg_global or {}).get("nivel_laje_sup"), 2.90)
+    amb_por_nome = {str(a.get("nome") or ""): a for a in (dados.get("ambientes") or []) if isinstance(a, dict)}
+
+    def _recortar_seg_v(u1, v1, u2, v2, v_min: float, v_max: float):
+        if (v1 < v_min and v2 < v_min) or (v1 > v_max and v2 > v_max):
+            return None
+        t0, t1 = 0.0, 1.0
+        dv = v2 - v1
+        if abs(dv) > 1e-8:
+            for lim, eh_min in ((v_min, True), (v_max, False)):
+                tc = (lim - v1) / dv
+                if eh_min:
+                    if dv > 0:
+                        t0 = max(t0, tc)
+                    else:
+                        t1 = min(t1, tc)
+                else:
+                    if dv > 0:
+                        t1 = min(t1, tc)
+                    else:
+                        t0 = max(t0, tc)
+            if t1 < t0:
+                return None
+        return u1 + t0 * (u2 - u1), v1 + t0 * (v2 - v1), u1 + t1 * (u2 - u1), v1 + t1 * (v2 - v1)
+
+    def _add_linha_v(v_val: float, pts_2d: list[tuple[float, float]], camada: str, chave_oc: str = "objetos", tracejado: bool = False):
+        if len(pts_2d) < 2:
+            return
+        seg_d = {"camada": camada, "pts": pts_2d}
+        if tracejado:
+            seg_d["tracejado"] = True
+        itens.append({"kind": "linha_movel", "v": max(0.003, float(v_val)), "chave_oculta": chave_oc, "seg": seg_d})
+
+    def _add_box_v(v_val: float, ua: float, za: float, ub: float, zb: float, camada: str, chave_oc: str = "objetos", opaco: bool = False):
+        xa, xb = max(0.0, min(ua, ub)), min(L_plano, max(ua, ub))
+        ya, yb = min(za, zb), max(za, zb)
+        if (xb - xa) < 0.005 or (yb - ya) < 0.005:
+            return
+        itens.append({
+            "kind": "objeto",
+            "v": max(0.003, float(v_val)),
+            "poly": box(xa, ya, xb, yb),
+            "camada": camada,
+            "chave_oculta": chave_oc,
+            "opaco": opaco,
+        })
+
+    # ==========================================================================
+    # 1. GESSO COMPLEXO EM VISTA (SANCAS, REBAIXOS, RASGOS E FITAS LED AO FUNDO)
+    # ==========================================================================
+    if not eh_fachada:
+        for idx_g, gs_raw in enumerate(dados.get("gesso_complexo", []) or [], start=1):
+            try:
+                if not isinstance(gs_raw, dict) or not _safe_bool(gs_raw.get("ativo", True), True):
+                    continue
+                gs = normalizar_gesso_complexo(dict(gs_raw), dados=dados, cfg_global=cfg_global, idx=idx_g)
+                amb_g = str(gs.get("ambiente") or "").strip()
+                if eh_vista_interna and amb_alvo and amb_g and _norm_txt(amb_g) != _norm_txt(amb_alvo):
+                    continue
+
+                g2 = obter_geometria_2d_gesso(gs, dados)
+                z_inf = gs["altura_z"]
+                z_forro = gs["altura_forro_principal"]
+                esp = gs["espessura_placa"]
+                h_test = gs["altura_testeira"]
+                tipo = gs["tipo_gesso"]
+
+                if "Fechada" in tipo or "Moldura" in tipo:
+                    z_top_v = max(z_inf + esp, z_forro)
+                elif "Ilha" in tipo or "Flutuante" in tipo:
+                    z_top_v = z_inf + max(esp, 0.04)
+                else:
+                    z_top_v = max(z_inf + esp, min(z_forro, z_inf + h_test))
+
+                # Projeta cada faixa/polígono de gesso que esteja à frente do plano (v > 0.02)
+                for ring in g2["poligonos_gesso"]:
+                    uvs = [proj_fn(px, py) for px, py in ring]
+                    us, vs = [p[0] for p in uvs], [p[1] for p in uvs]
+                    if max(vs) < 0.02 or min(vs) > profundidade:
+                        continue
+                    ua, ub = max(0.0, min(us)), min(L_plano, max(us))
+                    if ub - ua < 0.02:
+                        continue
+                    v_f = max(0.01, min(v for v in vs if v >= 0.0) if any(v >= 0.0 for v in vs) else 0.01)
+                    # Corpo em elevação da sanca/rebaixo (opaco se desce abaixo do forro!)
+                    eh_opaco = (z_top_v - z_inf) >= 0.03
+                    _add_box_v(v_f, ua, z_inf, ub, z_top_v, "gesso_complexo", chave_oc="gesso", opaco=eh_opaco)
+                    # Linha da borda inferior da chapa
+                    if z_top_v > z_inf + esp + 0.01:
+                        _add_linha_v(v_f - 0.002, [(ua, z_inf + esp), (ub, z_inf + esp)], "gesso_complexo", chave_oc="gesso")
+
+                # Projeta segmentos de Fita LED Indireta visíveis
+                if gs["tem_led_indireto"]:
+                    z_led = (
+                        z_inf + min(0.03, h_test * 0.5)
+                        if ("Aberta" in tipo or "Ilha" in tipo)
+                        else (z_forro + min(0.035, gs["altura_abertura_luz"] * 0.45))
+                    )
+                    for p1, p2 in g2["led_segmentos"]:
+                        u1, v1 = proj_fn(p1[0], p1[1])
+                        u2, v2 = proj_fn(p2[0], p2[1])
+                        rec = _recortar_seg_v(u1, v1, u2, v2, 0.01, profundidade)
+                        if rec is None:
+                            continue
+                        ru1, rv1, ru2, rv2 = rec
+                        ua, ub = max(0.0, min(ru1, ru2)), min(L_plano, max(ru1, ru2))
+                        if ub - ua >= 0.02:
+                            _add_linha_v(max(0.008, min(rv1, rv2)), [(ua, z_led), (ub, z_led)], "led_indireto", chave_oc="gesso", tracejado=True)
+            except Exception:
+                continue
+
+    # ==========================================================================
+    # 2. ILUMINAÇÕES (SPOTS, PLAFONS, PENDENTES, ARANDELAS, PERFIS LED) E VENTILADOR DE TETO
+    # ==========================================================================
+    for idx_i, il_raw in enumerate(dados.get("iluminacao", []) or [], start=1):
+        try:
+            if not isinstance(il_raw, dict) or not _safe_bool(il_raw.get("ativo", True), True):
+                continue
+            il = normalizar_ponto_iluminacao(dict(il_raw), idx=idx_i)
+            sub = classificar_subtipo_ilum_vista(il)
+            amb_il = str(il.get("ambiente") or "").strip()
+
+            # Em fachadas externas, mostra arandelas e refletores (ou luminárias externas sem ambiente interno)
+            if eh_fachada and sub not in ("arandela", "refletor_quintal") and amb_il:
+                continue
+            if eh_vista_interna and amb_alvo and amb_il and _norm_txt(amb_il) != _norm_txt(amb_alvo):
+                continue
+
+            amb_obj = amb_por_nome.get(amb_il) or (amb_por_nome.get(amb_alvo) if amb_alvo else None)
+            if amb_obj:
+                z_p_a = _safe_float(amb_obj.get("nivel_piso"), z_piso_base)
+                z_teto_ref = z_p_a + _safe_float(amb_obj.get("altura_gesso"), 2.70) if _safe_bool(amb_obj.get("tem_gesso", True), True) else z_laje_sup
+            else:
+                z_teto_ref = z_laje_sup
+
+            z_lum = float(il["altura_z"])
+            rot_deg = float(il["rotacao_graus"])
+
+            # ------------------------------------------------------------------
+            # 2A. PERFIS / FITAS LED LINEARES (com suporte completo a pontos_path L/U/Ret.)
+            # ------------------------------------------------------------------
+            if sub == "linear":
+                pts_p = il_raw.get("pontos_path")
+                segs_lin = []
+                if isinstance(pts_p, list) and len(pts_p) >= 2:
+                    seq = [(float(p[0]), float(p[1])) for p in pts_p if isinstance(p, (list, tuple)) and len(p) >= 2]
+                    if _safe_bool(il_raw.get("fechado", False), False) and len(seq) >= 3:
+                        seq.append(seq[0])
+                    for k in range(len(seq) - 1):
+                        segs_lin.append((seq[k], seq[k + 1]))
+                else:
+                    hl = max(0.15, float(il["comprimento_m"]) * 0.5)
+                    rad = math.radians(rot_deg)
+                    segs_lin.append((
+                        (il["cx"] - hl * math.cos(rad), il["cy"] - hl * math.sin(rad)),
+                        (il["cx"] + hl * math.cos(rad), il["cy"] + hl * math.sin(rad)),
+                    ))
+
+                v_tol_neg = -0.10 if eh_vista_interna else -0.04
+                for p1, p2 in segs_lin:
+                    u1, v1 = proj_fn(p1[0], p1[1])
+                    u2, v2 = proj_fn(p2[0], p2[1])
+                    # Se cruza o plano de corte v=0 perpendicularmente, desenha seção transversal do perfil LED
+                    if (v1 <= 0.04 and v2 >= -0.04) or (v2 <= 0.04 and v1 >= -0.04):
+                        if abs(v2 - v1) > 0.06:
+                            tc = (0.0 - v1) / (v2 - v1)
+                            if -0.02 <= tc <= 1.02:
+                                uc = u1 + tc * (u2 - u1)
+                                if 0.0 <= uc <= L_plano:
+                                    _add_box_v(0.004, uc - 0.022, z_lum - 0.025, uc + 0.022, z_lum + 0.005, "led_indireto", chave_oc="objetos", opaco=False)
+                    rec = _recortar_seg_v(u1, v1, u2, v2, v_tol_neg, profundidade)
+                    if rec is None:
+                        continue
+                    ru1, rv1, ru2, rv2 = rec
+                    ua, ub = max(0.0, min(ru1, ru2)), min(L_plano, max(ru1, ru2))
+                    if ub - ua >= 0.02:
+                        vf = max(0.005, min(rv1, rv2))
+                        _add_box_v(vf, ua, z_lum - 0.022, ub, z_lum + 0.004, "led_indireto", chave_oc="objetos", opaco=False)
+                continue
+
+            # ------------------------------------------------------------------
+            # 2B. LUMINÁRIAS PONTUAIS & VENTILADOR DE TETO
+            # ------------------------------------------------------------------
+            ui, vi = proj_fn(il["cx"], il["cy"])
+            if ui < -0.55 or ui > L_plano + 0.55:
+                continue
+
+            # Tolerância negativa crucial: ventiladores/plafons no centro do cômodo têm v ≈ 0!
+            if eh_vista_interna:
+                v_min_ok = -0.55 if sub in ("ventilador_teto", "pendente") else -0.15
+            elif eh_fachada:
+                v_min_ok = -0.05
+            else:
+                v_min_ok = -0.35 if sub in ("ventilador_teto", "pendente") else -0.10
+
+            if vi < v_min_ok or vi > profundidade:
+                continue
+
+            v_eff = max(0.004, vi)
+
+            if sub == "ventilador_teto":
+                # Se altura_z foi deixada colada no teto, rebaixa o motor 32cm abaixo do forro para haste + pás reais
+                z_topo_f = max(z_teto_ref, z_lum)
+                z_motor = (z_topo_f - 0.32) if (z_topo_f - z_lum) < 0.16 else z_lum
+                z_motor = max(z_piso_base + 1.90, z_motor)
+                # Canopla no teto/forro
+                _add_box_v(v_eff, ui - 0.07, z_topo_f - 0.035, ui + 0.07, z_topo_f, "iluminacao", chave_oc="objetos", opaco=False)
+                # Haste vertical central
+                _add_box_v(v_eff, ui - 0.014, z_motor + 0.045, ui + 0.014, z_topo_f - 0.035, "iluminacao", chave_oc="objetos", opaco=False)
+                # Corpo do motor central
+                _add_box_v(v_eff, ui - 0.11, z_motor - 0.040, ui + 0.11, z_motor + 0.045, "iluminacao", chave_oc="objetos", opaco=False)
+                # Pás horizontais (projeção ortogonal de 3 pás de 0,52m conforme rotação)
+                r_pa = 0.52
+                spans_u = []
+                for ang_pa in (0.0, 120.0, 240.0):
+                    proj_u = r_pa * math.cos(math.radians(rot_deg + ang_pa))
+                    spans_u.append(proj_u)
+                    if abs(proj_u) >= 0.08:
+                        pa_a, pa_b = min(ui, ui + proj_u), max(ui, ui + proj_u)
+                        _add_box_v(v_eff, pa_a, z_motor - 0.010, pa_b, z_motor + 0.012, "iluminacao", chave_oc="objetos", opaco=False)
+                # Garante envergadura visível mínima de pás em qualquer ângulo
+                if max(abs(x) for x in spans_u) < 0.35:
+                    _add_box_v(v_eff, ui - 0.48, z_motor - 0.010, ui + 0.48, z_motor + 0.012, "iluminacao", chave_oc="objetos", opaco=False)
+                # Bojo / Luminária LED inferior
+                _add_box_v(v_eff, ui - 0.10, z_motor - 0.100, ui + 0.10, z_motor - 0.040, "led_indireto", chave_oc="objetos", opaco=False)
+                # Rótulo discreto sujeito à oclusão
+                itens.append({
+                    "kind": "texto_vista",
+                    "v": v_eff,
+                    "u": ui,
+                    "z": z_motor - 0.16,
+                    "texto": f"{il['id']} VENT.",
+                    "h": 0.055,
+                    "camada": "textos",
+                })
+
+            elif sub == "pendente":
+                z_topo_p = max(z_teto_ref, z_lum)
+                z_cup = (z_topo_p - 0.48) if (z_topo_p - z_lum) < 0.16 else z_lum
+                z_cup = max(z_piso_base + 1.20, z_cup)
+                # Canopla no teto
+                _add_box_v(v_eff, ui - 0.055, z_topo_p - 0.025, ui + 0.055, z_topo_p, "iluminacao", chave_oc="objetos", opaco=False)
+                # Cabo / haste vertical
+                _add_linha_v(v_eff, [(ui, z_cup + 0.16), (ui, z_topo_p - 0.025)], "iluminacao", chave_oc="objetos")
+                # Cúpula do pendente (trapézio)
+                pts_cup = [
+                    (ui - 0.06, z_cup + 0.16),
+                    (ui + 0.06, z_cup + 0.16),
+                    (ui + 0.14, z_cup),
+                    (ui - 0.14, z_cup),
+                    (ui - 0.06, z_cup + 0.16),
+                ]
+                _add_linha_v(v_eff, pts_cup, "iluminacao", chave_oc="objetos")
+                # Base iluminada LED
+                _add_linha_v(v_eff, [(ui - 0.12, z_cup - 0.006), (ui + 0.12, z_cup - 0.006)], "led_indireto", chave_oc="objetos")
+                itens.append({
+                    "kind": "texto_vista",
+                    "v": v_eff,
+                    "u": ui,
+                    "z": z_cup - 0.07,
+                    "texto": il["id"],
+                    "h": 0.05,
+                    "camada": "textos",
+                })
+
+            elif sub == "plafon":
+                _add_box_v(v_eff, ui - 0.18, z_lum - 0.045, ui + 0.18, z_lum, "iluminacao", chave_oc="objetos", opaco=False)
+                _add_linha_v(v_eff, [(ui - 0.16, z_lum - 0.048), (ui + 0.16, z_lum - 0.048)], "led_indireto", chave_oc="objetos")
+                itens.append({
+                    "kind": "texto_vista",
+                    "v": v_eff,
+                    "u": ui,
+                    "z": z_lum - 0.10,
+                    "texto": il["id"],
+                    "h": 0.05,
+                    "camada": "textos",
+                })
+
+            elif sub == "arandela":
+                _add_box_v(v_eff, ui - 0.06, z_lum - 0.11, ui + 0.06, z_lum + 0.11, "iluminacao", chave_oc="objetos", opaco=False)
+                # Facho superior e inferior em LED
+                _add_linha_v(v_eff, [(ui - 0.04, z_lum + 0.11), (ui - 0.10, z_lum + 0.24)], "led_indireto", chave_oc="objetos", tracejado=True)
+                _add_linha_v(v_eff, [(ui + 0.04, z_lum + 0.11), (ui + 0.10, z_lum + 0.24)], "led_indireto", chave_oc="objetos", tracejado=True)
+                _add_linha_v(v_eff, [(ui - 0.04, z_lum - 0.11), (ui - 0.10, z_lum - 0.24)], "led_indireto", chave_oc="objetos", tracejado=True)
+                _add_linha_v(v_eff, [(ui + 0.04, z_lum - 0.11), (ui + 0.10, z_lum - 0.24)], "led_indireto", chave_oc="objetos", tracejado=True)
+                itens.append({
+                    "kind": "texto_vista",
+                    "v": v_eff,
+                    "u": ui + 0.09,
+                    "z": z_lum,
+                    "texto": il["id"],
+                    "h": 0.05,
+                    "camada": "textos",
+                })
+
+            elif sub == "refletor_quintal":
+                _add_box_v(v_eff, ui - 0.12, z_lum - 0.075, ui + 0.12, z_lum + 0.075, "iluminacao", chave_oc="objetos", opaco=False)
+                _add_linha_v(v_eff, [(ui - 0.09, z_lum - 0.075), (ui - 0.22, z_lum - 0.30)], "led_indireto", chave_oc="objetos", tracejado=True)
+                _add_linha_v(v_eff, [(ui + 0.09, z_lum - 0.075), (ui + 0.22, z_lum - 0.30)], "led_indireto", chave_oc="objetos", tracejado=True)
+                itens.append({
+                    "kind": "texto_vista",
+                    "v": v_eff,
+                    "u": ui,
+                    "z": z_lum + 0.11,
+                    "texto": f"{il['id']} REF.",
+                    "h": 0.05,
+                    "camada": "textos",
+                })
+
+            else:  # spot / dicroica
+                _add_box_v(v_eff, ui - 0.055, z_lum - 0.025, ui + 0.055, z_lum, "iluminacao", chave_oc="objetos", opaco=False)
+                _add_linha_v(v_eff, [(ui - 0.035, z_lum - 0.028), (ui + 0.035, z_lum - 0.028)], "led_indireto", chave_oc="objetos")
+        except Exception:
+            continue
+
+    return itens
+
+
 # ==============================================================================
 # CAMADA DE COMPATIBILIDADE RETROATIVA (motor_planta_infra_2d / abas legadas)
 # ==============================================================================
