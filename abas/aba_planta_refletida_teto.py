@@ -308,9 +308,10 @@ _TEMPLATE_HTML_RCP = r"""
   function autoSugerirTipoLinkHud() {
     const selT = document.getElementById('rcp-link-tipo');
     if (!selT) return;
-    if (linkInts.length >= 3) selT.value = 'Four-Way / Intermediário (3+ Interruptores)';
-    else if (linkInts.length === 2) selT.value = 'Three-Way / Paralelo (2 Interruptores)';
-    else if (linkLums.length > 1 && selT.value === 'Simples (1 Interruptor)') selT.value = 'Em Série / Grupo (Múltiplas Luminárias)';
+    const multL = linkLums.length > 1;
+    if (linkInts.length >= 3) selT.value = multL ? 'Four-Way em Série / Grupo (3+ Interruptores • Múltiplas Luminárias)' : 'Four-Way Simples (3+ Interruptores)';
+    else if (linkInts.length === 2) selT.value = multL ? 'Three-Way em Série / Grupo (2 Interruptores • Múltiplas Luminárias)' : 'Three-Way Simples (2 Interruptores)';
+    else if (multL && selT.value === 'Simples (1 Interruptor)') selT.value = 'Simples em Série / Grupo (Múltiplas Luminárias)';
   }
 
   function atualizarLinkRes() {
@@ -602,122 +603,255 @@ _TEMPLATE_HTML_RCP = r"""
     pWin.__rcpFecharModal();
   };
 
-  pWin.__rcpAutoTipoSwitchModal = function() {
-    const chks = Array.from(pDoc.querySelectorAll('input[name="rcp-sw-int-chk"]:checked'));
-    const selT = pDoc.getElementById('rcp-sw-tlig');
-    if (!selT) return;
-    if (chks.length >= 3) selT.value = 'Four-Way / Intermediário (3+ Interruptores)';
-    else if (chks.length === 2) selT.value = 'Three-Way / Paralelo (2 Interruptores)';
-  };
-
-  pWin.__rcpSalvarSwitchModal = function(intId) {
-    const intsChks = Array.from(pDoc.querySelectorAll('input[name="rcp-sw-int-chk"]:checked')).map(c => c.value);
-    const circChks = Array.from(pDoc.querySelectorAll('input[name="rcp-sw-circ-chk"]:checked')).map(c => c.value);
-    const iluChks = Array.from(pDoc.querySelectorAll('input[name="rcp-sw-ilu-chk"]:checked')).map(c => c.value);
-    if (!circChks.length && !iluChks.length) {
-      alert('Marque ao menos um Circuito ou Luminária para ligar a este interruptor!');
-      return;
-    }
-    enviarBridge({
-      action: 'LINK_RCP_SWITCH',
-      interruptor_id: intId,
-      interruptores_ids: intsChks,
-      circuitos: circChks,
-      luminarias_ids: iluChks,
-      tipo_ligacao: pDoc.getElementById('rcp-sw-tlig').value,
-      tecla_comando: pDoc.getElementById('rcp-sw-tecla').value,
-      permitir_remover_principal: true,
-    });
-    pWin.__rcpFecharModal();
-  };
-
   function optsHtml(lista, atual) {
     const arr = (lista || []).slice();
     if (atual && !arr.includes(atual)) arr.unshift(atual);
     return arr.map(v => `<option value="${esc(v)}"${v === atual ? ' selected' : ''}>${esc(v)}</option>`).join('');
   }
 
-  // ---- NOVO: Modal Interativo ao clicar em QUALQUER INTERRUPTOR na planta 2D ----
-  function abrirModalInterruptor(it) {
+  // ---- NOVO: Modal Individual por Interruptor (Tecla 1, 2, ..., N) dentro da Caixa 4x2 / 4x4 ----
+  pWin.__rcpSwBoxState = null;
+
+  pWin.__rcpSyncSlotAtualFromDOM = function() {
+    const stB = pWin.__rcpSwBoxState;
+    if (!stB || !stB.slots || !stB.slots.length) return;
+    const sl = stB.slots[stB.activeIdx];
+    if (!sl) return;
+    const qEl = pDoc.getElementById('rcp-sw-qdr');
+    const cEl = pDoc.getElementById('rcp-sw-circ');
+    const tEl = pDoc.getElementById('rcp-sw-tecla');
+    const tlEl = pDoc.getElementById('rcp-sw-tlig');
+    if (qEl) sl.quadro_id = qEl.value;
+    if (cEl) sl.circuito = (cEl.value || 'IL01').trim().toUpperCase();
+    if (tEl) sl.tecla = (tEl.value || '').trim();
+    if (tlEl) sl.tipo_ligacao = tlEl.value;
+    sl.parceiros_ids = Array.from(pDoc.querySelectorAll('input[name="rcp-sw-parc-chk"]:checked')).map(c => c.value);
+    sl.luminarias_ids = Array.from(pDoc.querySelectorAll('input[name="rcp-sw-ilu-chk"]:checked')).map(c => c.value);
+  };
+
+  pWin.__rcpSwSelectTab = function(idx) {
+    pWin.__rcpSyncSlotAtualFromDOM();
+    const stB = pWin.__rcpSwBoxState;
+    if (!stB) return;
+    stB.activeIdx = Math.max(0, Math.min(stB.slots.length - 1, idx));
+    pWin.__rcpRenderSwitchBoxModal();
+  };
+
+  pWin.__rcpSwAddSlot = function() {
+    pWin.__rcpSyncSlotAtualFromDOM();
+    const stB = pWin.__rcpSwBoxState;
+    if (!stB || stB.slots.length >= 12) return;
+    const qDef = (DATA.quadros && DATA.quadros[0]) || 'QDG';
+    stB.slots.push({
+      slot: stB.slots.length + 1,
+      quadro_id: qDef,
+      circuito: 'IL01',
+      tecla: '',
+      tipo_ligacao: 'Simples (1 Interruptor)',
+      parceiros_ids: [],
+      luminarias_ids: [],
+    });
+    stB.activeIdx = stB.slots.length - 1;
+    pWin.__rcpRenderSwitchBoxModal();
+  };
+
+  pWin.__rcpSwRemSlot = function() {
+    pWin.__rcpSyncSlotAtualFromDOM();
+    const stB = pWin.__rcpSwBoxState;
+    if (!stB || stB.slots.length <= 1) return;
+    stB.slots.splice(stB.activeIdx, 1);
+    stB.slots.forEach((s, i) => { s.slot = i + 1; });
+    stB.activeIdx = Math.max(0, Math.min(stB.activeIdx, stB.slots.length - 1));
+    pWin.__rcpRenderSwitchBoxModal();
+  };
+
+  pWin.__rcpSwAutoTipo = function() {
+    pWin.__rcpSyncSlotAtualFromDOM();
+    const stB = pWin.__rcpSwBoxState;
+    if (!stB) return;
+    const sl = stB.slots[stB.activeIdx];
+    const nInts = 1 + (sl.parceiros_ids ? sl.parceiros_ids.length : 0);
+    const multL = (sl.luminarias_ids ? sl.luminarias_ids.length : 0) > 1;
+    const selT = pDoc.getElementById('rcp-sw-tlig');
+    if (!selT) return;
+    const ehSerAtual = String(selT.value || '').includes('Série') || multL;
+    if (nInts >= 3) {
+      selT.value = ehSerAtual ? 'Four-Way em Série / Grupo (3+ Interruptores • Múltiplas Luminárias)' : 'Four-Way Simples (3+ Interruptores)';
+    } else if (nInts === 2) {
+      selT.value = ehSerAtual ? 'Three-Way em Série / Grupo (2 Interruptores • Múltiplas Luminárias)' : 'Three-Way Simples (2 Interruptores)';
+    } else if (nInts === 1 && (String(selT.value || '').includes('Three-Way') || String(selT.value || '').includes('Four-Way'))) {
+      selT.value = ehSerAtual ? 'Simples em Série / Grupo (Múltiplas Luminárias)' : 'Simples (1 Interruptor)';
+    }
+    sl.tipo_ligacao = selT.value;
+  };
+
+  pWin.__rcpSwToggleCircuito = function(circChave, checked) {
+    pWin.__rcpSyncSlotAtualFromDOM();
+    const stB = pWin.__rcpSwBoxState;
+    if (!stB) return;
+    const sl = stB.slots[stB.activeIdx];
+    const circObj = (DATA.circuitos || []).find(c => c.circuito_chave === circChave);
+    if (!circObj) return;
+    if (checked) {
+      circObj.luminarias.forEach(lid => {
+        if (!sl.luminarias_ids.includes(lid)) sl.luminarias_ids.push(lid);
+      });
+      sl.quadro_id = circObj.quadro_id;
+      sl.circuito = circObj.circuito;
+    } else {
+      const remSet = new Set(circObj.luminarias);
+      sl.luminarias_ids = sl.luminarias_ids.filter(lid => !remSet.has(lid));
+    }
+    pWin.__rcpRenderSwitchBoxModal();
+    pWin.__rcpSwAutoTipo();
+  };
+
+  pWin.__rcpSalvarSwitchBoxModal = function() {
+    pWin.__rcpSyncSlotAtualFromDOM();
+    const stB = pWin.__rcpSwBoxState;
+    if (!stB) return;
+    enviarBridge({
+      action: 'SAVE_SWITCH_BOX_RCP',
+      interruptor_id: stB.box.id,
+      n_teclas_manual: stB.slots.length,
+      teclas_config: stB.slots,
+    });
+    pWin.__rcpFecharModal();
+  };
+
+  pWin.__rcpRenderSwitchBoxModal = function() {
+    const stB = pWin.__rcpSwBoxState;
+    if (!stB) return;
+    const it = stB.box;
+    const sl = stB.slots[stB.activeIdx] || stB.slots[0];
     const m = garantirModalRcp();
+    m.style.width = '580px';
     m.style.borderColor = '#ef4444';
 
-    const lumsLigadas = (DATA.iluminacao || []).filter(il => (il.interruptores_ids || []).includes(it.id));
-    const circsLigados = new Set(lumsLigadas.map(il => `${il.quadro_id || 'QDG'}/${il.circuito || 'IL01'}`));
-    const lumsIdsLig = new Set(lumsLigadas.map(il => il.id));
-    const parceirosIni = new Set([it.id]);
-    lumsLigadas.forEach(il => (il.interruptores_ids || []).forEach(x => parceirosIni.add(x)));
+    const tabsHtml = stB.slots.map((s, idx) => {
+      const ativo = idx === stB.activeIdx;
+      const nL = (s.luminarias_ids || []).length;
+      const tkTxt = s.tecla ? `[${s.tecla}]` : '';
+      const badge = `${s.quadro_id}/${s.circuito} • ${nL} lum.`;
+      return `<button type="button" onclick="window.__rcpSwSelectTab(${idx})" style="background:${ativo ? '#dc2626' : '#1e293b'};color:${ativo ? '#fff' : '#cbd5e1'};border:1px solid ${ativo ? '#fca5a5' : '#475569'};border-radius:7px;padding:5px 9px;font-size:11px;font-weight:bold;cursor:pointer;display:flex;flex-direction:column;align-items:flex-start;line-height:1.25;">
+        <span>🔘 Interruptor ${idx + 1} ${esc(tkTxt)}</span>
+        <span style="font-size:9.5px;font-weight:normal;color:${ativo ? '#fef08a' : '#94a3b8'};">${esc(badge)}</span>
+      </button>`;
+    }).join('');
 
-    const tipoIni = lumsLigadas.length > 0
-      ? lumsLigadas[0].tipo_ligacao
-      : (parceirosIni.size >= 3 ? 'Four-Way / Intermediário (3+ Interruptores)' : (parceirosIni.size === 2 ? 'Three-Way / Paralelo (2 Interruptores)' : 'Simples (1 Interruptor)'));
-    const teclaIni = lumsLigadas.length > 0 ? (lumsLigadas[0].tecla_comando || '') : '';
+    const lumsSet = new Set(sl.luminarias_ids || []);
+    const parcsSet = new Set(sl.parceiros_ids || []);
+
+    const parcsHtml = (DATA.interruptores || []).filter(sw => sw.id !== it.id).map(sw => {
+      const ck = parcsSet.has(sw.id) ? ' checked' : '';
+      return `<label style="display:inline-flex;align-items:center;gap:4px;background:#020617;border:1px solid ${ck ? '#facc15' : '#475569'};border-radius:5px;padding:3px 7px;font-size:11px;cursor:pointer;">
+        <input type="checkbox" name="rcp-sw-parc-chk" value="${esc(sw.id)}" onchange="window.__rcpSwAutoTipo()"${ck} />
+        <b>${esc(sw.id)}</b> (${esc(sw.ambiente || sw.funcao)})
+      </label>`;
+    }).join('') || '<span style="color:#94a3b8;font-size:11px;">Nenhuma outra caixa de interruptor cadastrada.</span>';
 
     const circsHtml = (DATA.circuitos || []).map(c => {
-      const ck = circsLigados.has(c.circuito_chave) ? ' checked' : '';
-      return `<label style="display:flex;align-items:center;gap:6px;background:#020617;border:1px solid #38bdf8;border-radius:6px;padding:5px 8px;font-size:11.5px;cursor:pointer;">
-        <input type="checkbox" name="rcp-sw-circ-chk" value="${esc(c.circuito_chave)}"${ck} />
+      const todos = c.luminarias.length > 0 && c.luminarias.every(lid => lumsSet.has(lid));
+      return `<label style="display:flex;align-items:center;gap:6px;background:#020617;border:1px solid ${todos ? '#38bdf8' : '#334155'};border-radius:6px;padding:4px 8px;font-size:11px;cursor:pointer;">
+        <input type="checkbox" onchange="window.__rcpSwToggleCircuito('${esc(c.circuito_chave)}', this.checked)"${todos ? ' checked' : ''} />
         <span><b style="color:#38bdf8;">${esc(c.circuito_chave)}</b> — ${esc(c.luminarias.join(', '))} <span style="color:#94a3b8;">(${c.pot_w}W)</span></span>
       </label>`;
     }).join('') || '<span style="color:#94a3b8;font-size:11px;">Nenhum circuito de iluminação cadastrado ainda.</span>';
 
-    const intsHtml = (DATA.interruptores || []).map(sw => {
-      const ck = parceirosIni.has(sw.id) ? ' checked' : '';
-      const ehEu = sw.id === it.id;
-      return `<label style="display:inline-flex;align-items:center;gap:4px;background:${ehEu ? '#450a0a' : '#020617'};border:1px solid ${ehEu ? '#ef4444' : '#475569'};border-radius:5px;padding:3px 7px;font-size:11px;cursor:pointer;">
-        <input type="checkbox" name="rcp-sw-int-chk" value="${esc(sw.id)}" onchange="window.__rcpAutoTipoSwitchModal()"${ck} />
-        <b>${esc(sw.id)}</b> (${esc(sw.ambiente || sw.funcao)})
-      </label>`;
-    }).join('');
-
     const lumsHtml = (DATA.iluminacao || []).map(il => {
-      const ck = lumsIdsLig.has(il.id) ? ' checked' : '';
-      return `<label style="display:inline-flex;align-items:center;gap:4px;background:#020617;border:1px solid #475569;border-radius:5px;padding:3px 6px;font-size:10.5px;cursor:pointer;">
-        <input type="checkbox" name="rcp-sw-ilu-chk" value="${esc(il.id)}"${ck} />
-        ${esc(il.id)} (${esc(il.circuito)})
+      const ck = lumsSet.has(il.id) ? ' checked' : '';
+      return `<label style="display:inline-flex;align-items:center;gap:4px;background:#020617;border:1px solid ${ck ? '#facc15' : '#475569'};border-radius:5px;padding:3px 6px;font-size:10.5px;cursor:pointer;">
+        <input type="checkbox" name="rcp-sw-ilu-chk" value="${esc(il.id)}" onchange="window.__rcpSwAutoTipo()"${ck} />
+        <b>${esc(il.id)}</b> <span style="color:#94a3b8;">(${esc(il.quadro_id)}/${esc(il.circuito)})</span>
       </label>`;
     }).join('');
 
     m.innerHTML = `
-      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #334155;padding-bottom:8px;margin-bottom:10px;">
-        <span style="font-size:15.5px;font-weight:bold;color:#f87171;">🔴 Ligar Interruptor ${esc(it.id)} (${esc(it.ambiente || it.funcao)})</span>
+      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #334155;padding-bottom:8px;margin-bottom:8px;">
+        <div>
+          <div style="font-size:15px;font-weight:bold;color:#f87171;">🔴 Caixa ${esc(it.id)} (${esc(it.caixa || '4x2')} • ${esc(it.ambiente || it.funcao)})</div>
+          <div style="font-size:10.5px;color:#94a3b8;">Configure cada interruptor individualmente (Quadro de Luz, Circuito, Simples / 3-Way / 4-Way Simples ou Série)</div>
+        </div>
         <button onclick="window.__rcpFecharModal()" style="background:transparent;border:none;color:#94a3b8;font-size:19px;cursor:pointer;">✖</button>
       </div>
 
-      <div style="background:#1e293b;padding:9px 11px;border-radius:8px;margin-bottom:9px;border:1px solid #334155;">
-        <div style="font-size:11.5px;color:#fde047;font-weight:bold;margin-bottom:6px;">1️⃣ Interruptores que acendem juntos (marque 2 p/ Three-Way, 3+ p/ Four-Way):</div>
-        <div style="display:flex;flex-wrap:wrap;gap:5px;max-height:95px;overflow-y:auto;">${intsHtml}</div>
+      <div style="display:flex;flex-wrap:wrap;gap:5px;align-items:center;margin-bottom:10px;padding-bottom:8px;border-bottom:1px solid #1e293b;">
+        ${tabsHtml}
+        <button type="button" onclick="window.__rcpSwAddSlot()" title="Adicionar mais 1 interruptor nesta caixa" style="background:#065f46;color:#d1fae5;border:1px solid #10b981;border-radius:7px;padding:6px 9px;font-size:11px;font-weight:bold;cursor:pointer;">➕ Tecla</button>
+        ${stB.slots.length > 1 ? '<button type="button" onclick="window.__rcpSwRemSlot()" title="Remover interruptor selecionado" style="background:#7f1d1d;color:#fecaca;border:1px solid #ef4444;border-radius:7px;padding:6px 8px;font-size:11px;cursor:pointer;">➖</button>' : ''}
       </div>
 
-      <div style="display:grid;grid-template-columns:1.6fr 0.6fr;gap:8px;margin-bottom:9px;">
+      <div style="background:#172554;padding:9px 11px;border-radius:8px;margin-bottom:8px;border:1px solid #38bdf8;">
+        <div style="font-size:11.5px;color:#fde047;font-weight:bold;margin-bottom:6px;">⚡ Origem e Ligação do Interruptor ${stB.activeIdx + 1} (Individual):</div>
+        <div style="display:grid;grid-template-columns:1.1fr 0.8fr 0.6fr;gap:7px;margin-bottom:7px;">
+          <div>
+            <label style="display:block;font-size:10.5px;color:#cbd5e1;margin-bottom:2px;">Quadro de Luz de Origem:</label>
+            <select id="rcp-sw-qdr" onchange="window.__rcpSyncSlotAtualFromDOM()" style="width:100%;background:#0f172a;color:#38bdf8;border:1px solid #38bdf8;border-radius:6px;padding:5px;font-weight:bold;">
+              ${optsHtml(DATA.quadros, sl.quadro_id)}
+            </select>
+          </div>
+          <div>
+            <label style="display:block;font-size:10.5px;color:#cbd5e1;margin-bottom:2px;">Circuito:</label>
+            <input id="rcp-sw-circ" type="text" value="${esc(sl.circuito || 'IL01')}" oninput="window.__rcpSyncSlotAtualFromDOM()" style="width:100%;box-sizing:border-box;background:#020617;color:#fde047;border:1px solid #475569;border-radius:6px;padding:5px;text-align:center;font-weight:bold;" />
+          </div>
+          <div>
+            <label style="display:block;font-size:10.5px;color:#cbd5e1;margin-bottom:2px;">Tecla (a,b..):</label>
+            <input id="rcp-sw-tecla" type="text" value="${esc(sl.tecla || '')}" placeholder="auto" oninput="window.__rcpSyncSlotAtualFromDOM()" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:6px;padding:5px;text-align:center;font-weight:bold;" />
+          </div>
+        </div>
         <div>
-          <label style="display:block;font-size:11px;color:#cbd5e1;margin-bottom:2px;">Tipo de Ligação:</label>
-          <select id="rcp-sw-tlig" style="width:100%;background:#0f172a;color:#fde047;border:1px solid #38bdf8;border-radius:6px;padding:6px;font-weight:bold;">
-            ${optsHtml(DATA.tipos_ligacao, tipoIni)}
+          <label style="display:block;font-size:10.5px;color:#cbd5e1;margin-bottom:2px;">Tipo de Ligação deste Interruptor (Simples / Three-Way Simples ou Série / Four-Way Simples ou Série):</label>
+          <select id="rcp-sw-tlig" onchange="window.__rcpSyncSlotAtualFromDOM()" style="width:100%;background:#0f172a;color:#fde047;border:1px solid #facc15;border-radius:6px;padding:6px;font-weight:bold;">
+            ${optsHtml(DATA.tipos_ligacao, sl.tipo_ligacao)}
           </select>
         </div>
-        <div>
-          <label style="display:block;font-size:11px;color:#cbd5e1;margin-bottom:2px;">Tecla (a, b..):</label>
-          <input id="rcp-sw-tecla" type="text" value="${esc(teclaIni)}" placeholder="auto" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:6px;padding:6px;text-align:center;font-weight:bold;" />
-        </div>
       </div>
 
-      <div style="background:#1e293b;padding:9px 11px;border-radius:8px;margin-bottom:9px;border:1px solid #0284c7;">
-        <div style="font-size:11.5px;color:#38bdf8;font-weight:bold;margin-bottom:6px;">2️⃣ Ligar a Circuito(s) Inteiro(s) de Luminárias:</div>
-        <div style="display:flex;flex-direction:column;gap:5px;max-height:130px;overflow-y:auto;">${circsHtml}</div>
+      <div style="background:#1e293b;padding:8px 10px;border-radius:8px;margin-bottom:8px;border:1px solid #334155;">
+        <div style="font-size:11px;color:#fde047;font-weight:bold;margin-bottom:5px;">🔗 Interruptores Parceiros (para Three-Way marque +1 caixa; para Four-Way marque +2 ou mais caixas):</div>
+        <div style="display:flex;flex-wrap:wrap;gap:5px;max-height:80px;overflow-y:auto;">${parcsHtml}</div>
       </div>
 
-      <div style="background:#1e293b;padding:9px 11px;border-radius:8px;margin-bottom:11px;border:1px solid #334155;">
-        <div style="font-size:11px;color:#facc15;font-weight:bold;margin-bottom:5px;">3️⃣ Ou marque Luminárias específicas individualmente:</div>
-        <div style="display:flex;flex-wrap:wrap;gap:4px;max-height:110px;overflow-y:auto;">${lumsHtml}</div>
+      <div style="background:#1e293b;padding:8px 10px;border-radius:8px;margin-bottom:8px;border:1px solid #0284c7;">
+        <div style="font-size:11px;color:#38bdf8;font-weight:bold;margin-bottom:5px;">💡 Ligar a Circuito(s) Inteiro(s) (seleciona todas as luminárias do circuito):</div>
+        <div style="display:flex;flex-direction:column;gap:4px;max-height:95px;overflow-y:auto;">${circsHtml}</div>
+      </div>
+
+      <div style="background:#1e293b;padding:8px 10px;border-radius:8px;margin-bottom:10px;border:1px solid #334155;">
+        <div style="font-size:11px;color:#facc15;font-weight:bold;margin-bottom:5px;">✨ Luminárias comandadas pelo Interruptor ${stB.activeIdx + 1}:</div>
+        <div style="display:flex;flex-wrap:wrap;gap:4px;max-height:95px;overflow-y:auto;">${lumsHtml}</div>
       </div>
 
       <div style="display:flex;gap:8px;">
-        <button onclick="window.__rcpSalvarSwitchModal('${esc(it.id)}')" style="flex:2;background:#dc2626;color:#fff;border:none;border-radius:8px;padding:10px;font-size:13.5px;font-weight:bold;cursor:pointer;">💾 Gravar Ligação do(s) Interruptor(es)</button>
-        <button onclick="window.__rcpFecharModal()" style="flex:0.7;background:#475569;color:#fff;border:none;border-radius:8px;padding:10px;cursor:pointer;">Cancelar</button>
+        <button onclick="window.__rcpSalvarSwitchBoxModal()" style="flex:2;background:#dc2626;color:#fff;border:none;border-radius:8px;padding:10px;font-size:13px;font-weight:bold;cursor:pointer;">💾 Salvar Todos os ${stB.slots.length} Interruptor(es) da Caixa ${esc(it.id)}</button>
+        <button onclick="window.__rcpFecharModal()" style="flex:0.6;background:#475569;color:#fff;border:none;border-radius:8px;padding:10px;cursor:pointer;">Cancelar</button>
       </div>
     `;
     m.style.display = 'block';
+  };
+
+  function abrirModalInterruptor(it) {
+    const slotsIni = (Array.isArray(it.teclas_config) && it.teclas_config.length > 0)
+      ? it.teclas_config.map((s, idx) => ({
+          slot: idx + 1,
+          quadro_id: s.quadro_id || it.quadro_id || ((DATA.quadros && DATA.quadros[0]) || 'QDG'),
+          circuito: s.circuito || it.circuito || 'IL01',
+          tecla: s.tecla || '',
+          tipo_ligacao: s.tipo_ligacao || 'Simples (1 Interruptor)',
+          parceiros_ids: Array.isArray(s.parceiros_ids) ? s.parceiros_ids.slice() : [],
+          luminarias_ids: Array.isArray(s.luminarias_ids) ? s.luminarias_ids.slice() : [],
+        }))
+      : [{
+          slot: 1,
+          quadro_id: it.quadro_id || ((DATA.quadros && DATA.quadros[0]) || 'QDG'),
+          circuito: it.circuito || 'IL01',
+          tecla: '',
+          tipo_ligacao: 'Simples (1 Interruptor)',
+          parceiros_ids: [],
+          luminarias_ids: [],
+        }];
+    pWin.__rcpSwBoxState = { box: it, slots: slotsIni, activeIdx: 0 };
+    pWin.__rcpRenderSwitchBoxModal();
   }
 
   pWin.__rcpModalPts = [];
@@ -1309,6 +1443,136 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
     # PAINEL RÁPIDO MULTI-INTERRUPTOR + TABELA INTERATIVA EDITÁVEL
     # ==========================================================================
     st.divider()
+    # ==========================================================================
+    # EDITOR INDIVIDUAL DE INTERRUPTORES POR CAIXA (4x2 / 4x4 — MÚLTIPLOS QUADROS & TIPOS)
+    # ==========================================================================
+    with st.expander(
+        f"🎛️ Editar Interruptores Individuais por Caixa 4x2 / 4x4 — Quadro de Luz & Ligação por Tecla ({len(interruptores_disp)} caixa(s))",
+        expanded=False,
+    ):
+        if interruptores_disp:
+            op_cx_lbl = [
+                f"{sw['id']} ({sw['caixa']} • {sw['n_teclas']}T) — {sw['ambiente'] or sw['funcao']}"
+                for sw in interruptores_disp
+            ]
+            idx_cx = st.selectbox(
+                "Selecione a caixa elétrica com interruptor(es):",
+                options=range(len(interruptores_disp)),
+                format_func=lambda idx: op_cx_lbl[idx],
+                key="rcp_sel_caixa_multi_int",
+            )
+            sw_sel = interruptores_disp[idx_cx]
+            el_ref = next((x for x in dados.get("eletrica", []) if x["id"] == sw_sel["id"]), None)
+            slots_atual = mrcp.obter_teclas_config_caixa(dados, el_ref) if el_ref else list(sw_sel.get("teclas_config") or [])
+            ver_sw_ed = st.session_state.get("versao_editor_ele", 0) + st.session_state.get("versao_editor_ilum", 0)
+
+            c_nt1, c_nt2 = st.columns([1.0, 2.0])
+            qtd_teclas_cx = c_nt1.number_input(
+                "Qtd. de Interruptores nesta Caixa:",
+                min_value=1,
+                max_value=12,
+                value=len(slots_atual),
+                step=1,
+                key=f"rcp_num_teclas_{sw_sel['id']}_v{ver_sw_ed}",
+            )
+            c_nt2.caption(
+                f"Cada aba abaixo configura **1 interruptor individual** dentro da caixa **{sw_sel['id']}**, "
+                "permitindo escolher **Quadro de Luz**, **Circuito**, **Tecla**, **Tipo de Ligação** "
+                "(Simples, Simples em Série, Three-Way Simples/Série, Four-Way Simples/Série), **Parceiros** e **Luminárias**."
+            )
+
+            while len(slots_atual) < int(qtd_teclas_cx):
+                slots_atual.append({
+                    "slot": len(slots_atual) + 1,
+                    "quadro_id": quadros_disp[0],
+                    "circuito": "IL01",
+                    "tecla": "",
+                    "tipo_ligacao": mrcp.OPCOES_TIPO_LIGACAO_ILUM[0],
+                    "parceiros_ids": [],
+                    "luminarias_ids": [],
+                })
+            slots_atual = slots_atual[: int(qtd_teclas_cx)]
+
+            outros_ints_opts = {
+                f"{o['id']} ({o['ambiente'] or o['funcao']})": o["id"]
+                for o in interruptores_disp
+                if o["id"] != sw_sel["id"]
+            }
+            id_para_outro_lbl = {v: k for k, v in outros_ints_opts.items()}
+            lums_opts_cx = {
+                f"{il['id']} ({il.get('quadro_id', 'QDG')}/{il.get('circuito', 'IL01')} • {il.get('ambiente') or 'Geral'})": il["id"]
+                for il in dados.get("iluminacao", [])
+                if il.get("ativo", True)
+            }
+            id_para_lum_lbl = {v: k for k, v in lums_opts_cx.items()}
+
+            tabs_sw = st.tabs([
+                f"🔘 Interruptor {sl['slot']}" + (f" [{sl['tecla']}]" if sl.get("tecla") else "") + f" ({sl['quadro_id']}/{sl['circuito']})"
+                for sl in slots_atual
+            ])
+            slots_editados_ui = []
+            for idx_sl, tab_sl in enumerate(tabs_sw):
+                sl = slots_atual[idx_sl]
+                kp = f"rcp_cx_{sw_sel['id']}_s{idx_sl + 1}_v{ver_sw_ed}"
+                with tab_sl:
+                    r1, r2, r3, r4 = st.columns([1.0, 0.8, 0.6, 1.8])
+                    q_opts_sl = list(dict.fromkeys(quadros_disp + ([sl["quadro_id"]] if sl.get("quadro_id") else [])))
+                    q_sl = r1.selectbox(
+                        "Quadro de Luz (Origem):",
+                        options=q_opts_sl,
+                        index=q_opts_sl.index(sl["quadro_id"]) if sl.get("quadro_id") in q_opts_sl else 0,
+                        key=f"{kp}_qdr",
+                    )
+                    c_sl = r2.text_input("Circuito:", value=str(sl.get("circuito") or "IL01"), key=f"{kp}_circ")
+                    t_sl = r3.text_input("Tecla:", value=str(sl.get("tecla") or ""), placeholder="auto", key=f"{kp}_tecla")
+                    tl_norm_sl = mrcp.normalizar_tipo_ligacao_rcp(sl.get("tipo_ligacao", ""))
+                    tl_sl = r4.selectbox(
+                        "Tipo de Ligação (Individual):",
+                        options=mrcp.OPCOES_TIPO_LIGACAO_ILUM,
+                        index=mrcp.OPCOES_TIPO_LIGACAO_ILUM.index(tl_norm_sl) if tl_norm_sl in mrcp.OPCOES_TIPO_LIGACAO_ILUM else 0,
+                        key=f"{kp}_tlig",
+                    )
+                    r5, r6 = st.columns([1.0, 1.5])
+                    parcs_def = [id_para_outro_lbl[x] for x in (sl.get("parceiros_ids") or []) if x in id_para_outro_lbl]
+                    parcs_sel = r5.multiselect(
+                        "Parceiros (Three-Way: +1 | Four-Way: +2 ou mais):",
+                        options=list(outros_ints_opts.keys()),
+                        default=parcs_def,
+                        key=f"{kp}_parcs",
+                    )
+                    lums_def = [id_para_lum_lbl[x] for x in (sl.get("luminarias_ids") or []) if x in id_para_lum_lbl]
+                    lums_sel = r6.multiselect(
+                        "Luminárias comandadas por este Interruptor:",
+                        options=list(lums_opts_cx.keys()),
+                        default=lums_def,
+                        key=f"{kp}_lums",
+                    )
+                    slots_editados_ui.append({
+                        "slot": idx_sl + 1,
+                        "quadro_id": q_sl,
+                        "circuito": c_sl.strip().upper() or "IL01",
+                        "tecla": t_sl.strip(),
+                        "tipo_ligacao": tl_sl,
+                        "parceiros_ids": [outros_ints_opts[x] for x in parcs_sel if x in outros_ints_opts],
+                        "luminarias_ids": [lums_opts_cx[x] for x in lums_sel if x in lums_opts_cx],
+                    })
+
+            if st.button(f"💾 Salvar Todos os {len(slots_editados_ui)} Interruptor(es) da Caixa {sw_sel['id']}", type="primary", use_container_width=True, key=f"btn_save_cx_multi_{sw_sel['id']}"):
+                ok_cx, msg_cx = mrcp.salvar_teclas_caixa_interruptor(
+                    dados, sw_sel["id"], slots_editados_ui, n_teclas_manual=int(qtd_teclas_cx)
+                )
+                if ok_cx:
+                    st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
+                    st.session_state["versao_editor_ele"] = st.session_state.get("versao_editor_ele", 0) + 1
+                    if callable(limpar_cache_fn):
+                        limpar_cache_fn()
+                    st.toast(msg_cx, icon="🔴")
+                    st.rerun()
+                else:
+                    st.warning(msg_cx)
+        else:
+            st.caption("Nenhuma caixa elétrica com interruptor detectada na planta.")
+
     st.markdown("#### 🔗 Quadro Interativo de Comandos & Ligações (Simples, Série, Three-Way e Four-Way)")
 
     ilums_ativas = [il for il in dados.get("iluminacao", []) if il.get("ativo", True)]
@@ -1343,7 +1607,13 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
             options=list(lbl_para_int.keys()),
             key="rcp_ms_ints_lig",
         )
-        idx_t_auto = 3 if len(ints_sel_lbl) >= 3 else (2 if len(ints_sel_lbl) == 2 else 0)
+        mult_alvos_ms = len(alvos_sel) > 1 or any("CIRCUITO " in str(x) for x in alvos_sel)
+        if len(ints_sel_lbl) >= 3:
+            idx_t_auto = 5 if mult_alvos_ms else 4
+        elif len(ints_sel_lbl) == 2:
+            idx_t_auto = 3 if mult_alvos_ms else 2
+        else:
+            idx_t_auto = 1 if mult_alvos_ms else 0
         tipo_lig_ms = c_lk3.selectbox(
             "Tipo de Ligação:",
             options=mrcp.OPCOES_TIPO_LIGACAO_ILUM,
@@ -1466,10 +1736,11 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
             tipo_nv = str(row_nv["tipo_ligacao"])
             # Auto-ajusta tipo quando o usuário adiciona 2º ou 3º interruptor na tabela!
             if tipo_nv == str(row_ant["tipo_ligacao"]):
+                mult_l_r = len(grupos_lums_map[idx_r]) > 1 or ("Série" in tipo_nv)
                 if len(novos_ints) >= 3 and "Four-Way" not in tipo_nv:
-                    tipo_nv = "Four-Way / Intermediário (3+ Interruptores)"
+                    tipo_nv = mrcp.OPCOES_TIPO_LIGACAO_ILUM[5] if mult_l_r else mrcp.OPCOES_TIPO_LIGACAO_ILUM[4]
                 elif len(novos_ints) == 2 and "Three-Way" not in tipo_nv:
-                    tipo_nv = "Three-Way / Paralelo (2 Interruptores)"
+                    tipo_nv = mrcp.OPCOES_TIPO_LIGACAO_ILUM[3] if mult_l_r else mrcp.OPCOES_TIPO_LIGACAO_ILUM[2]
             mrcp.aplicar_ligacao_grupo_luminarias(
                 dados,
                 grupos_lums_map[idx_r],
