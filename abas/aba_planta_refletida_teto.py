@@ -35,6 +35,8 @@ _TEMPLATE_HTML_RCP = r"""
   .rcp-btn.add-on { background: #059669; border-color: #34d399; color: #fff; }
   #rcp-link-hud { display: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 10px; background: #172554; border-bottom: 1px solid #3b82f6; font-size: 11.5px; color: #e0f2fe; }
   #rcp-add-hud { display: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px; background: #064e3b; border-bottom: 1px solid #10b981; font-size: 11.5px; color: #d1fae5; }
+  .rcp-btn.draw-on { background: #7c3aed; border-color: #c4b5fd; color: #fff; }
+  #rcp-draw-hud { display: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 10px; background: #2e1065; border-bottom: 1px solid #a78bfa; font-size: 11.5px; color: #f3e8ff; }
   #rcp-svg-box { position: relative; width: 100%; height: 590px; overflow: hidden; cursor: grab; user-select: none; }
   #rcp-svg-box:active { cursor: grabbing; }
   #rcp-status { padding: 5px 10px; background: #0f172a; border-top: 1px solid #334155; font-size: 11px; color: #94a3b8; display: flex; justify-content: space-between; gap: 8px; }
@@ -44,6 +46,7 @@ _TEMPLATE_HTML_RCP = r"""
     <button id="rcp-m-edit" class="rcp-btn ativo" onclick="rcpSetModo('edit')">✏️ Editar / Ligar no Clique</button>
     <button id="rcp-m-link" class="rcp-btn" onclick="rcpSetModo('link')">🔗 Ligar Vários Interruptores ↔ Luminárias / Circuito</button>
     <button id="rcp-m-add" class="rcp-btn" onclick="rcpSetModo('add')">➕ Inserir Luminária</button>
+    <button id="rcp-m-draw" class="rcp-btn" onclick="rcpSetModo('draw_led')">📐 Desenhar Perfil LED (L/U/Ret.)</button>
     <span style="flex:1;"></span>
     <button class="rcp-btn" onclick="rcpZoom(1.25)">🔍+</button>
     <button class="rcp-btn" onclick="rcpZoom(0.80)">🔍-</button>
@@ -69,6 +72,25 @@ _TEMPLATE_HTML_RCP = r"""
     <select id="rcp-add-modelo" style="background:#0f172a;color:#fff;border:1px solid #34d399;border-radius:5px;padding:3px 6px;font-size:11.5px;max-width:360px;">
       __OPTS_MODELOS__
     </select>
+  </div>
+
+  <div id="rcp-draw-hud">
+    <b>📐 Traçar Perfil LED:</b>
+    <select id="rcp-draw-modelo" style="background:#0f172a;color:#fde047;border:1px solid #a78bfa;border-radius:5px;padding:3px 6px;font-size:11.5px;max-width:250px;">
+      __OPTS_MODELOS_LED__
+    </select>
+    <label style="cursor:pointer;"><input id="rcp-draw-ortho" type="checkbox" checked /> Ortho 90°</label>
+    <label style="cursor:pointer;"><input id="rcp-draw-snap" type="checkbox" /> Snap 5cm</label>
+    <label style="cursor:pointer;"><input id="rcp-draw-closed" type="checkbox" onchange="rcpDrawRedraw()" /> Fechar</label>
+    <span style="border-left:1px solid #6d28d9;padding-left:6px;">X:</span>
+    <input id="rcp-draw-x" type="number" step="0.01" placeholder="X (m)" style="width:72px;background:#020617;color:#38bdf8;border:1px solid #7c3aed;border-radius:5px;padding:2px 5px;text-align:center;font-weight:bold;" />
+    <span>Y:</span>
+    <input id="rcp-draw-y" type="number" step="0.01" placeholder="Y (m)" style="width:72px;background:#020617;color:#38bdf8;border:1px solid #7c3aed;border-radius:5px;padding:2px 5px;text-align:center;font-weight:bold;" />
+    <button class="rcp-btn" style="background:#4c1d95;border-color:#a78bfa;" onclick="rcpDrawAddManualPt()">➕ Ponta (X,Y)</button>
+    <span id="rcp-draw-res" style="color:#fde68a;font-size:11px;">Clique na planta ou digite X,Y da Ponta Inicial...</span>
+    <button class="rcp-btn" onclick="rcpDrawDesfazer()">↩️ Desfazer</button>
+    <button class="rcp-btn" style="background:#16a34a;border-color:#22c55e;color:#fff;" onclick="rcpConcluirPerfilLed()">💾 Concluir Perfil</button>
+    <button class="rcp-btn" onclick="rcpDrawLimpar()">🧹 Limpar</button>
   </div>
 
   <div id="rcp-svg-box">
@@ -108,6 +130,8 @@ _TEMPLATE_HTML_RCP = r"""
   let modo = 'edit';
   let linkInts = [];
   let linkLums = [];
+  let drawPts = [];
+  let drawCursor = null;
   let arrastando = false;
   let downPt = null;
   let downVB = null;
@@ -153,16 +177,119 @@ _TEMPLATE_HTML_RCP = r"""
     inp.blur();
   }
 
+  function _calcularCompDraw(pts, fech) {
+    if (!pts || pts.length < 2) return 0;
+    let tot = 0;
+    const nSeg = (fech && pts.length >= 3) ? pts.length : (pts.length - 1);
+    for (let i = 0; i < nSeg; i++) {
+      const a = pts[i], b = pts[(i + 1) % pts.length];
+      tot += Math.hypot(b[0] - a[0], b[1] - a[1]);
+    }
+    return tot;
+  }
+
+  function _aplicarOrthoESnap(wx, wy) {
+    let x = wx, y = wy;
+    const chkSnap = document.getElementById('rcp-draw-snap');
+    if (chkSnap && chkSnap.checked) {
+      x = Math.round(x / 0.05) * 0.05;
+      y = Math.round(y / 0.05) * 0.05;
+    }
+    const chkOrtho = document.getElementById('rcp-draw-ortho');
+    if (chkOrtho && chkOrtho.checked && drawPts.length > 0) {
+      const last = drawPts[drawPts.length - 1];
+      if (Math.abs(x - last[0]) >= Math.abs(y - last[1])) y = last[1];
+      else x = last[0];
+    }
+    return [Number(x.toFixed(4)), Number(y.toFixed(4))];
+  }
+
+  function atualizarDrawRes() {
+    const el = document.getElementById('rcp-draw-res');
+    const fech = Boolean(document.getElementById('rcp-draw-closed') && document.getElementById('rcp-draw-closed').checked);
+    const comp = _calcularCompDraw(drawPts, fech);
+    const curTxt = drawCursor ? ` | Cursor: X=${drawCursor[0].toFixed(3)} Y=${drawCursor[1].toFixed(3)}` : '';
+    if (el) {
+      if (drawPts.length === 0) {
+        el.textContent = 'Clique na planta ou digite X,Y da Ponta Inicial...' + curTxt;
+      } else {
+        const last = drawPts[drawPts.length - 1];
+        el.innerHTML = `<b>${drawPts.length} ponta(s)</b> • Total: <b>${comp.toFixed(2)}m</b> • Última: (${last[0].toFixed(3)}, ${last[1].toFixed(3)})${curTxt}`;
+      }
+    }
+  }
+
+  function _prefillInputsDraw(pt) {
+    const ix = document.getElementById('rcp-draw-x');
+    const iy = document.getElementById('rcp-draw-y');
+    if (ix) ix.value = Number(pt[0]).toFixed(3);
+    if (iy) iy.value = Number(pt[1]).toFixed(3);
+  }
+
+  window.rcpDrawRedraw = function() { atualizarDrawRes(); desenhar(); };
+  window.rcpDrawAddManualPt = function() {
+    const ix = document.getElementById('rcp-draw-x');
+    const iy = document.getElementById('rcp-draw-y');
+    const x = parseFloat(ix ? ix.value : '');
+    const y = parseFloat(iy ? iy.value : '');
+    if (!Number.isFinite(x) || !Number.isFinite(y)) {
+      stTxt.textContent = '⚠️ Digite valores numéricos válidos de X (m) e Y (m).';
+      return;
+    }
+    const pt = [Number(x.toFixed(4)), Number(y.toFixed(4))];
+    if (drawPts.length === 0 || Math.hypot(pt[0] - drawPts[drawPts.length - 1][0], pt[1] - drawPts[drawPts.length - 1][1]) > 0.005) {
+      drawPts.push(pt);
+    }
+    _prefillInputsDraw(pt);
+    atualizarDrawRes();
+    desenhar();
+  };
+  window.rcpDrawDesfazer = function() {
+    drawPts.pop();
+    if (drawPts.length > 0) _prefillInputsDraw(drawPts[drawPts.length - 1]);
+    atualizarDrawRes();
+    desenhar();
+  };
+  window.rcpDrawLimpar = function() {
+    drawPts = [];
+    drawCursor = null;
+    atualizarDrawRes();
+    desenhar();
+  };
+  window.rcpConcluirPerfilLed = function() {
+    if (drawPts.length < 2) {
+      stTxt.textContent = '⚠️ Marque ou digite pelo menos 2 pontas (Inicial e Final) antes de concluir o perfil LED.';
+      return;
+    }
+    const fech = Boolean(document.getElementById('rcp-draw-closed') && document.getElementById('rcp-draw-closed').checked);
+    const modSel = document.getElementById('rcp-draw-modelo');
+    enviarBridge({
+      action: 'ADD_LED_PATH_RCP',
+      modelo: modSel ? modSel.value : 'Perfil LED Embutido 24V 18W/m',
+      pontos_path: drawPts.slice(),
+      fechado: fech,
+    });
+    drawPts = [];
+    drawCursor = null;
+    atualizarDrawRes();
+  };
+
   window.rcpSetModo = function(m) {
     modo = m;
     document.getElementById('rcp-m-edit').className = 'rcp-btn' + (m === 'edit' ? ' ativo' : '');
     document.getElementById('rcp-m-link').className = 'rcp-btn' + (m === 'link' ? ' link-on' : '');
     document.getElementById('rcp-m-add').className = 'rcp-btn' + (m === 'add' ? ' add-on' : '');
+    const bDr = document.getElementById('rcp-m-draw');
+    if (bDr) bDr.className = 'rcp-btn' + (m === 'draw_led' ? ' draw-on' : '');
     document.getElementById('rcp-link-hud').style.display = m === 'link' ? 'flex' : 'none';
     document.getElementById('rcp-add-hud').style.display = m === 'add' ? 'flex' : 'none';
-    box.style.cursor = m === 'add' ? 'crosshair' : 'grab';
+    const dHud = document.getElementById('rcp-draw-hud');
+    if (dHud) dHud.style.display = m === 'draw_led' ? 'flex' : 'none';
+    box.style.cursor = (m === 'add' || m === 'draw_led') ? 'crosshair' : 'grab';
     if (m !== 'link') { linkInts = []; linkLums = []; }
+    if (m !== 'draw_led') { drawPts = []; drawCursor = null; }
     atualizarLinkRes();
+    atualizarDrawRes();
     desenhar();
   };
 
@@ -333,6 +460,12 @@ _TEMPLATE_HTML_RCP = r"""
           const tagSvg = il.fechado && ptsP.length >= 3 ? 'polygon' : 'polyline';
           p.push(`<${tagSvg} points="${ptsLoc}" fill="none" stroke="rgba(250,204,21,0.28)" stroke-width="${(8.5*u).toFixed(4)}" stroke-linecap="round" stroke-linejoin="round" />`);
           p.push(`<${tagSvg} points="${ptsLoc}" fill="none" stroke="${corB}" stroke-width="${(3.8*u).toFixed(4)}" stroke-linecap="round" stroke-linejoin="round" />`);
+          // Marcadores discretos das pontas (Inicial = verde, Final = ciano) para facilitar ajuste exato de X/Y
+          ptsP.forEach((pt, idxPt) => {
+            const lx = sx(pt[0]) - x, ly = sy(pt[1]) - y;
+            const cDot = idxPt === 0 ? '#4ade80' : (idxPt === ptsP.length - 1 ? '#38bdf8' : '#fde047');
+            p.push(`<circle cx="${lx.toFixed(3)}" cy="${ly.toFixed(3)}" r="${(3.0*u).toFixed(4)}" fill="${cDot}" stroke="#0f172a" stroke-width="${(0.9*u).toFixed(4)}" />`);
+          });
         } else {
           const hl = Math.max(0.25, Number(il.comprimento_m || 1.5) * 0.5);
           p.push(`<line x1="${(-hl).toFixed(3)}" y1="0" x2="${hl.toFixed(3)}" y2="0" stroke="${corB}" stroke-width="${(4.0*u).toFixed(4)}" stroke-linecap="round" transform="rotate(${rot})" />`);
@@ -364,6 +497,30 @@ _TEMPLATE_HTML_RCP = r"""
       p.push(`<line x1="${sx(it.x) - r*0.45}" y1="${sy(it.y) - r*0.45}" x2="${sx(it.x) + r*1.25}" y2="${sy(it.y) - r*1.25}" stroke="${sel ? '#fde047' : corInt}" stroke-width="${(2.0 * u).toFixed(4)}" />`);
       p.push(`<text x="${sx(it.x) + 10.5*u}" y="${sy(it.y) - 4*u}" fill="${sel ? '#fde047' : '#f87171'}" font-size="${(9.0 * u).toFixed(4)}" font-weight="bold">${esc(it.id)} (${it.n_teclas}T)</text>`);
       p.push(`</g>`);
+    }
+
+    // 6. Preview ao vivo do modo "Desenhar Perfil LED" (traçado + segmento elástico + coordenadas das pontas)
+    if (modo === 'draw_led') {
+      const fechD = Boolean(document.getElementById('rcp-draw-closed') && document.getElementById('rcp-draw-closed').checked);
+      if (drawPts.length >= 2) {
+        const ptsS = drawPts.map(pt => `${sx(pt[0]).toFixed(3)},${sy(pt[1]).toFixed(3)}`).join(' ');
+        const tagD = (fechD && drawPts.length >= 3) ? 'polygon' : 'polyline';
+        p.push(`<${tagD} points="${ptsS}" fill="none" stroke="#c084fc" stroke-width="${(4.4 * u).toFixed(4)}" stroke-linecap="round" stroke-linejoin="round" style="pointer-events:none;" />`);
+      }
+      if (drawPts.length >= 1 && drawCursor) {
+        const last = drawPts[drawPts.length - 1];
+        const lSeg = Math.hypot(drawCursor[0] - last[0], drawCursor[1] - last[1]);
+        p.push(`<line x1="${sx(last[0]).toFixed(3)}" y1="${sy(last[1]).toFixed(3)}" x2="${sx(drawCursor[0]).toFixed(3)}" y2="${sy(drawCursor[1]).toFixed(3)}" stroke="#fde047" stroke-width="${(2.6 * u).toFixed(4)}" stroke-dasharray="${(5*u).toFixed(4)} ${(3*u).toFixed(4)}" style="pointer-events:none;" />`);
+        if (lSeg > 0.04) {
+          const mx = 0.5 * (last[0] + drawCursor[0]), my = 0.5 * (last[1] + drawCursor[1]);
+          p.push(`<text x="${sx(mx).toFixed(3)}" y="${(sy(my) - 6*u).toFixed(3)}" fill="#fde047" font-size="${(9.5 * u).toFixed(4)}" font-weight="bold" text-anchor="middle" style="pointer-events:none;">${lSeg.toFixed(3)} m</text>`);
+        }
+      }
+      drawPts.forEach((pt, idxD) => {
+        const cPt = idxD === 0 ? '#4ade80' : '#38bdf8';
+        p.push(`<circle cx="${sx(pt[0]).toFixed(3)}" cy="${sy(pt[1]).toFixed(3)}" r="${(5.2 * u).toFixed(4)}" fill="${cPt}" stroke="#ffffff" stroke-width="${(1.5 * u).toFixed(4)}" style="pointer-events:none;" />`);
+        p.push(`<text x="${(sx(pt[0]) + 8*u).toFixed(3)}" y="${(sy(pt[1]) - 5*u).toFixed(3)}" fill="#f8fafc" font-size="${(8.5 * u).toFixed(4)}" font-weight="bold" style="pointer-events:none;">P${idxD + 1} (${pt[0].toFixed(2)}, ${pt[1].toFixed(2)})</text>`);
+      });
     }
 
     svg.innerHTML = p.join('');
@@ -422,6 +579,8 @@ _TEMPLATE_HTML_RCP = r"""
       lado_a_m: parseFloat((pDoc.getElementById('rcp-m-la') && pDoc.getElementById('rcp-m-la').value) || pDoc.getElementById('rcp-m-comp').value) || 1.5,
       lado_b_m: parseFloat((pDoc.getElementById('rcp-m-lb') && pDoc.getElementById('rcp-m-lb').value) || '1.0') || 1.0,
       espelhar_perfil: Boolean(pDoc.getElementById('rcp-m-esp') && pDoc.getElementById('rcp-m-esp').checked),
+      fechado: Boolean(pDoc.getElementById('rcp-m-fech') && pDoc.getElementById('rcp-m-fech').checked),
+      pontos_path: (typeof pWin.__rcpLerVerticesModal === 'function') ? pWin.__rcpLerVerticesModal() : null,
       cx: parseFloat(pDoc.getElementById('rcp-m-cx').value) || 2.0,
       cy: parseFloat(pDoc.getElementById('rcp-m-cy').value) || 2.0,
       altura_z: parseFloat(pDoc.getElementById('rcp-m-z').value) || 2.7,
@@ -561,6 +720,120 @@ _TEMPLATE_HTML_RCP = r"""
     m.style.display = 'block';
   }
 
+  pWin.__rcpModalPts = [];
+
+  pWin.__rcpLerVerticesModal = function() {
+    const rows = Array.from(pDoc.querySelectorAll('.rcp-v-row'));
+    if (!rows.length) return null;
+    const pts = [];
+    rows.forEach(row => {
+      const ix = row.querySelector('.rcp-vx');
+      const iy = row.querySelector('.rcp-vy');
+      const x = parseFloat(ix ? ix.value : '');
+      const y = parseFloat(iy ? iy.value : '');
+      if (Number.isFinite(x) && Number.isFinite(y)) {
+        pts.push([Number(x.toFixed(4)), Number(y.toFixed(4))]);
+      }
+    });
+    return pts.length >= 2 ? pts : null;
+  };
+
+  pWin.__rcpRecalcVertsUI = function() {
+    const pts = pWin.__rcpLerVerticesModal() || [];
+    pWin.__rcpModalPts = pts;
+    const fech = Boolean(pDoc.getElementById('rcp-m-fech') && pDoc.getElementById('rcp-m-fech').checked);
+    let tot = 0;
+    const rows = Array.from(pDoc.querySelectorAll('.rcp-v-row'));
+    rows.forEach((row, idx) => {
+      const spLen = row.querySelector('.rcp-vlen');
+      if (idx > 0 && idx < pts.length) {
+        const L = Math.hypot(pts[idx][0] - pts[idx - 1][0], pts[idx][1] - pts[idx - 1][1]);
+        tot += L;
+        if (spLen) spLen.textContent = L.toFixed(3) + 'm';
+      } else if (spLen) {
+        spLen.textContent = 'Início';
+      }
+    });
+    if (fech && pts.length >= 3) {
+      tot += Math.hypot(pts[0][0] - pts[pts.length - 1][0], pts[0][1] - pts[pts.length - 1][1]);
+    }
+    const lblTot = pDoc.getElementById('rcp-v-tot');
+    if (lblTot) lblTot.textContent = `Total: ${tot.toFixed(3)} m (${pts.length} pontas)`;
+    const inpComp = pDoc.getElementById('rcp-m-comp');
+    if (inpComp && tot >= 0.05) inpComp.value = tot.toFixed(2);
+  };
+
+  pWin.__rcpRenderVertsModal = function() {
+    const host = pDoc.getElementById('rcp-verts-list');
+    if (!host) return;
+    const pts = pWin.__rcpModalPts || [];
+    const n = pts.length;
+    host.innerHTML = pts.map((pt, i) => {
+      const rotulo = i === 0 ? '🟢 P1 (Inicial)' : (i === n - 1 ? `🔵 P${i + 1} (Final)` : `🟡 P${i + 1} (Canto)`);
+      const alignBtns = i > 0
+        ? `<button type="button" title="Igualar eixo X ao ponto anterior" onclick="window.__rcpAlignVert(${i}, 'x')" style="background:#1e293b;color:#38bdf8;border:1px solid #475569;border-radius:4px;padding:2px 4px;font-size:9.5px;cursor:pointer;">=X</button>
+           <button type="button" title="Igualar eixo Y ao ponto anterior" onclick="window.__rcpAlignVert(${i}, 'y')" style="background:#1e293b;color:#38bdf8;border:1px solid #475569;border-radius:4px;padding:2px 4px;font-size:9.5px;cursor:pointer;">=Y</button>`
+        : '<span style="font-size:9.5px;color:#64748b;">Base</span>';
+      const rmBtn = n > 2
+        ? `<button type="button" title="Remover ponta" onclick="window.__rcpRemVert(${i})" style="background:#7f1d1d;color:#fff;border:none;border-radius:4px;padding:2px 5px;font-size:10px;cursor:pointer;">✖</button>`
+        : '';
+      return `<div class="rcp-v-row" style="display:grid;grid-template-columns:92px 1fr 1fr 56px 52px 22px;gap:4px;align-items:center;margin-bottom:4px;">
+        <span style="font-size:10.5px;color:#e2e8f0;font-weight:600;">${rotulo}</span>
+        <input class="rcp-vx" type="number" step="0.001" value="${Number(pt[0]).toFixed(4)}" oninput="window.__rcpRecalcVertsUI()" style="width:100%;box-sizing:border-box;background:#020617;color:#38bdf8;border:1px solid #475569;border-radius:4px;padding:3px 4px;text-align:center;font-size:11px;font-family:monospace;" />
+        <input class="rcp-vy" type="number" step="0.001" value="${Number(pt[1]).toFixed(4)}" oninput="window.__rcpRecalcVertsUI()" style="width:100%;box-sizing:border-box;background:#020617;color:#4ade80;border:1px solid #475569;border-radius:4px;padding:3px 4px;text-align:center;font-size:11px;font-family:monospace;" />
+        <span class="rcp-vlen" style="font-size:10px;color:#fde047;text-align:right;font-family:monospace;">--</span>
+        <div style="display:flex;gap:2px;justify-content:center;">${alignBtns}</div>
+        <div style="text-align:center;">${rmBtn}</div>
+      </div>`;
+    }).join('');
+    pWin.__rcpRecalcVertsUI();
+  };
+
+  pWin.__rcpAddVert = function() {
+    const pts = pWin.__rcpLerVerticesModal() || pWin.__rcpModalPts || [];
+    const last = pts.length ? pts[pts.length - 1] : [2.0, 2.0];
+    pts.push([Number((last[0] + 1.0).toFixed(4)), Number(last[1].toFixed(4))]);
+    pWin.__rcpModalPts = pts;
+    pWin.__rcpRenderVertsModal();
+  };
+
+  pWin.__rcpRemVert = function(idx) {
+    const pts = pWin.__rcpLerVerticesModal() || pWin.__rcpModalPts || [];
+    if (pts.length <= 2) return;
+    pts.splice(idx, 1);
+    pWin.__rcpModalPts = pts;
+    pWin.__rcpRenderVertsModal();
+  };
+
+  pWin.__rcpAlignVert = function(idx, eixo) {
+    const pts = pWin.__rcpLerVerticesModal() || pWin.__rcpModalPts || [];
+    if (idx <= 0 || idx >= pts.length) return;
+    if (eixo === 'x') pts[idx][0] = pts[idx - 1][0];
+    else pts[idx][1] = pts[idx - 1][1];
+    pWin.__rcpModalPts = pts;
+    pWin.__rcpRenderVertsModal();
+  };
+
+  pWin.__rcpGerarVertsPresetModal = function() {
+    const fmt = (pDoc.getElementById('rcp-m-fmt') && pDoc.getElementById('rcp-m-fmt').value) || 'Reto';
+    const la = Math.max(0.2, parseFloat((pDoc.getElementById('rcp-m-la') && pDoc.getElementById('rcp-m-la').value) || '1.5') || 1.5);
+    const lb = Math.max(0.2, parseFloat((pDoc.getElementById('rcp-m-lb') && pDoc.getElementById('rcp-m-lb').value) || '1.0') || 1.0);
+    const cx = parseFloat((pDoc.getElementById('rcp-m-cx') && pDoc.getElementById('rcp-m-cx').value) || '2.0') || 2.0;
+    const cy = parseFloat((pDoc.getElementById('rcp-m-cy') && pDoc.getElementById('rcp-m-cy').value) || '2.0') || 2.0;
+    const rot = (parseFloat((pDoc.getElementById('rcp-m-rot') && pDoc.getElementById('rcp-m-rot').value) || '0') || 0) * Math.PI / 180;
+    const sy = (pDoc.getElementById('rcp-m-esp') && pDoc.getElementById('rcp-m-esp').checked) ? -1 : 1;
+    let loc = [[-la * 0.5, 0], [la * 0.5, 0]];
+    let fech = false;
+    if (fmt === 'Em L') { loc = [[-la * 0.5, -lb * 0.5 * sy], [la * 0.5, -lb * 0.5 * sy], [la * 0.5, lb * 0.5 * sy]]; }
+    else if (fmt === 'Em U') { loc = [[-la * 0.5, lb * 0.5 * sy], [-la * 0.5, -lb * 0.5 * sy], [la * 0.5, -lb * 0.5 * sy], [la * 0.5, lb * 0.5 * sy]]; }
+    else if (fmt === 'Retangular') { loc = [[-la * 0.5, -lb * 0.5], [la * 0.5, -lb * 0.5], [la * 0.5, lb * 0.5], [-la * 0.5, lb * 0.5]]; fech = true; }
+    const cr = Math.cos(rot), sr = Math.sin(rot);
+    pWin.__rcpModalPts = loc.map(p => [Number((cx + p[0] * cr - p[1] * sr).toFixed(4)), Number((cy + p[0] * sr + p[1] * cr).toFixed(4))]);
+    const chkF = pDoc.getElementById('rcp-m-fech');
+    if (chkF) chkF.checked = fech;
+    pWin.__rcpRenderVertsModal();
+  };
+
   function abrirModalLuminaria(il) {
     const m = garantirModalRcp();
     m.style.borderColor = '#facc15';
@@ -621,13 +894,28 @@ _TEMPLATE_HTML_RCP = r"""
         <div><label style="display:block;font-size:10.5px;color:#cbd5e1;">Comp(m):</label><input id="rcp-m-comp" type="number" step="0.1" value="${Number(il.comprimento_m || 1.5).toFixed(2)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:5px;padding:5px;text-align:center;" /></div>
       </div>
 
-      <div style="background:#172554;padding:7px 9px;border-radius:7px;margin-bottom:8px;border:1px solid #38bdf8;display:${(il.subtipo === 'linear' || il.linear) ? 'block' : 'none'};">
-        <div style="font-size:11px;color:#fde047;font-weight:bold;margin-bottom:5px;">📐 Geometria do Perfil / Fita LED (Reto, Em L, Em U, Retangular ou DXF):</div>
-        <div style="display:grid;grid-template-columns:1.3fr 0.8fr 0.8fr 0.8fr;gap:6px;align-items:end;">
-          <div><label style="display:block;font-size:10px;color:#cbd5e1;">Formato:</label><select id="rcp-m-fmt" style="width:100%;background:#0f172a;color:#fde047;border:1px solid #38bdf8;border-radius:5px;padding:4px;font-weight:bold;">${optsHtml(DATA.formatos_perfil || ['Reto','Em L','Em U','Retangular','Traçado DXF / Livre'], il.formato_perfil || 'Reto')}</select></div>
-          <div><label style="display:block;font-size:10px;color:#cbd5e1;">Lado A (m):</label><input id="rcp-m-la" type="number" step="0.1" value="${Number(il.lado_a_m || il.comprimento_m || 1.5).toFixed(2)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:5px;padding:4px;text-align:center;" /></div>
-          <div><label style="display:block;font-size:10px;color:#cbd5e1;">Lado B (m):</label><input id="rcp-m-lb" type="number" step="0.1" value="${Number(il.lado_b_m || 1.0).toFixed(2)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:5px;padding:4px;text-align:center;" /></div>
-          <div style="padding-bottom:3px;"><label style="font-size:10.5px;color:#cbd5e1;cursor:pointer;"><input id="rcp-m-esp" type="checkbox" ${il.espelhar_perfil ? 'checked' : ''} /> Espelhar</label></div>
+      <div style="background:#172554;padding:8px 10px;border-radius:8px;margin-bottom:8px;border:1px solid #38bdf8;display:${(il.subtipo === 'linear' || il.linear) ? 'block' : 'none'};">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+          <span style="font-size:11px;color:#fde047;font-weight:bold;">📐 Eixos Exatos (X, Y) de Cada Ponta do Perfil LED:</span>
+          <span id="rcp-v-tot" style="font-size:10.5px;color:#38bdf8;font-weight:bold;">--</span>
+        </div>
+        <div style="display:grid;grid-template-columns:92px 1fr 1fr 56px 52px 22px;gap:4px;font-size:9.5px;color:#94a3b8;margin-bottom:3px;text-align:center;">
+          <span style="text-align:left;">Ponta</span><span>Eixo X (m)</span><span>Eixo Y (m)</span><span>Trecho</span><span>Alinhar</span><span></span>
+        </div>
+        <div id="rcp-verts-list" style="max-height:135px;overflow-y:auto;margin-bottom:6px;"></div>
+        <div style="display:flex;align-items:center;justify-content:space-between;gap:6px;margin-bottom:7px;flex-wrap:wrap;">
+          <button type="button" onclick="window.__rcpAddVert()" style="background:#0284c7;color:#fff;border:none;border-radius:5px;padding:4px 8px;font-size:10.5px;font-weight:bold;cursor:pointer;">➕ Adicionar Ponta / Canto</button>
+          <label style="font-size:10.5px;color:#e2e8f0;cursor:pointer;"><input id="rcp-m-fech" type="checkbox" onchange="window.__rcpRecalcVertsUI()" ${il.fechado ? 'checked' : ''} /> Fechar Polígono (Retangular)</label>
+        </div>
+        <div style="border-top:1px solid #1e3a8a;padding-top:6px;">
+          <div style="font-size:10px;color:#93c5fd;margin-bottom:4px;">Gerador rápido de formato (preenche as coordenadas acima para ajuste fino):</div>
+          <div style="display:grid;grid-template-columns:1.1fr 0.65fr 0.65fr 0.65fr 0.85fr;gap:5px;align-items:end;">
+            <div><label style="display:block;font-size:9.5px;color:#cbd5e1;">Formato:</label><select id="rcp-m-fmt" style="width:100%;background:#0f172a;color:#fde047;border:1px solid #38bdf8;border-radius:4px;padding:3px;font-size:10.5px;">${optsHtml(DATA.formatos_perfil || ['Reto','Em L','Em U','Retangular','Traçado DXF / Livre'], il.formato_perfil || 'Reto')}</select></div>
+            <div><label style="display:block;font-size:9.5px;color:#cbd5e1;">Lado A:</label><input id="rcp-m-la" type="number" step="0.1" value="${Number(il.lado_a_m || il.comprimento_m || 1.5).toFixed(2)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:4px;padding:3px;text-align:center;font-size:10.5px;" /></div>
+            <div><label style="display:block;font-size:9.5px;color:#cbd5e1;">Lado B:</label><input id="rcp-m-lb" type="number" step="0.1" value="${Number(il.lado_b_m || 1.0).toFixed(2)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:4px;padding:3px;text-align:center;font-size:10.5px;" /></div>
+            <div style="padding-bottom:2px;"><label style="font-size:10px;color:#cbd5e1;cursor:pointer;"><input id="rcp-m-esp" type="checkbox" ${il.espelhar_perfil ? 'checked' : ''} /> Esp.</label></div>
+            <button type="button" onclick="window.__rcpGerarVertsPresetModal()" style="background:#334155;color:#fde047;border:1px solid #38bdf8;border-radius:4px;padding:4px 5px;font-size:10px;font-weight:bold;cursor:pointer;">⚡ Gerar</button>
+          </div>
         </div>
       </div>
 
@@ -652,6 +940,23 @@ _TEMPLATE_HTML_RCP = r"""
         <button onclick="window.__rcpFecharModal()" style="flex:0.7;background:#475569;color:#fff;border:none;border-radius:7px;padding:9px;cursor:pointer;">Fechar</button>
       </div>
     `;
+    if (il.subtipo === 'linear' || il.linear) {
+      let ptsIni = Array.isArray(il.pontos_path) && il.pontos_path.length >= 2
+        ? il.pontos_path.map(pt => [Number(pt[0]), Number(pt[1])])
+        : null;
+      if (!ptsIni) {
+        const hl = Math.max(0.15, Number(il.comprimento_m || 1.5) * 0.5);
+        const rad = Number(il.rotacao_graus || 0) * Math.PI / 180;
+        ptsIni = [
+          [Number(il.cx) - hl * Math.cos(rad), Number(il.cy) - hl * Math.sin(rad)],
+          [Number(il.cx) + hl * Math.cos(rad), Number(il.cy) + hl * Math.sin(rad)]
+        ];
+      }
+      pWin.__rcpModalPts = ptsIni;
+      pWin.__rcpRenderVertsModal();
+    } else {
+      pWin.__rcpModalPts = [];
+    }
     m.style.display = 'block';
   }
 
@@ -678,6 +983,16 @@ _TEMPLATE_HTML_RCP = r"""
   });
 
   window.addEventListener('mousemove', function(e) {
+    if (modo === 'draw_led' && !arrastando) {
+      const rect = svg.getBoundingClientRect();
+      if (e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) {
+        const rawP = clientParaMundo(e.clientX, e.clientY);
+        drawCursor = _aplicarOrthoESnap(rawP.x, rawP.y);
+        atualizarDrawRes();
+        desenhar();
+      }
+      return;
+    }
     if (!arrastando || !downPt || !downVB) return;
     const dx = e.clientX - downPt.x, dy = e.clientY - downPt.y;
     if (Math.hypot(dx, dy) < 4) return;
@@ -734,6 +1049,25 @@ _TEMPLATE_HTML_RCP = r"""
           cy: Number(pt.y.toFixed(3)),
         });
       }
+    } else if (modo === 'draw_led') {
+      const rect = svg.getBoundingClientRect();
+      if (e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) {
+        const rawP = clientParaMundo(e.clientX, e.clientY);
+        const pt = _aplicarOrthoESnap(rawP.x, rawP.y);
+        if (drawPts.length === 0 || Math.hypot(pt[0] - drawPts[drawPts.length - 1][0], pt[1] - drawPts[drawPts.length - 1][1]) > 0.02) {
+          drawPts.push(pt);
+          _prefillInputsDraw(pt);
+          atualizarDrawRes();
+          desenhar();
+        }
+      }
+    }
+  });
+
+  svg.addEventListener('dblclick', function(e) {
+    if (modo === 'draw_led' && drawPts.length >= 2) {
+      e.preventDefault();
+      window.rcpConcluirPerfilLed();
     }
   });
 
@@ -868,6 +1202,8 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
 
     opts_tlig = "".join(f'<option value="{t}">{t}</option>' for t in mrcp.OPCOES_TIPO_LIGACAO_ILUM)
     opts_mods = "".join(f'<option value="{m}">{m}</option>' for m in modelos_disp)
+    mods_led = [m for m in modelos_disp if bool(cat_specs[m].get("linear", False)) or any(k in m.upper() for k in ("PERFIL", "FITA", "LED"))] or modelos_disp
+    opts_mods_led = "".join(f'<option value="{m}">{m}</option>' for m in mods_led)
     opts_circs = '<option value="">+ Selecionar Circuito inteiro...</option>' + "".join(
         f'<option value="{c["circuito_chave"]}">{c["circuito_chave"]} ({len(c["luminarias"])} lum.)</option>'
         for c in circuitos_disp
@@ -879,9 +1215,95 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
         .replace("__OPTS_TIPO_LIG__", opts_tlig)
         .replace("__OPTS_CIRCS__", opts_circs)
         .replace("__OPTS_MODELOS__", opts_mods)
+        .replace("__OPTS_MODELOS_LED__", opts_mods_led)
         .replace("__JSON_RCP__", _safe_json(payload_rcp))
     )
     components.html(html_rcp, height=705)
+
+    # ==========================================================================
+    # AJUSTE EXATO DE EIXOS (X, Y) DAS PONTAS DOS PERFIS & FITAS LED (INICIAL -> FINAL)
+    # ==========================================================================
+    perfis_led_ativos = [
+        il for il in dados.get("iluminacao", [])
+        if il.get("ativo", True) and (il.get("subtipo") == "linear" or il.get("linear"))
+    ]
+    b_proj = dados.get("bounds_gerais") or [0.0, 0.0, 10.0, 8.0]
+    with st.expander(
+        f"📐 Ajuste Exato de Eixos (X, Y) — Pontas dos Perfis & Fitas LED ({len(perfis_led_ativos)} perfil(is) ativo(s))",
+        expanded=False,
+    ):
+        st.caption(
+            f"Referência geral do projeto: **X ∈ `[{float(b_proj[0]):.4f}, {float(b_proj[2]):.4f}] m`** | "
+            f"**Y ∈ `[{float(b_proj[1]):.4f}, {float(b_proj[3]):.4f}] m`**. "
+            "Edite as coordenadas exatas `(X, Y)` de cada ponta (Inicial, Cantos e Final) ou adicione novas linhas para formar L, U ou Retângulos."
+        )
+        if perfis_led_ativos:
+            op_perfis_lbl = [
+                f"{p['id']} — {p.get('ambiente') or 'Geral'} ({p.get('formato_perfil') or 'Reto'} • {float(p.get('comprimento_m', 1.5)):.2f}m)"
+                for p in perfis_led_ativos
+            ]
+            idx_pf_sel = st.selectbox(
+                "Selecione o Perfil / Fita LED para ajustar os eixos (X, Y) das pontas:",
+                options=range(len(perfis_led_ativos)),
+                format_func=lambda idx: op_perfis_lbl[idx],
+                key="rcp_sel_perfil_xy_ed",
+            )
+            pf_sel = perfis_led_ativos[idx_pf_sel]
+            amb_pf = next((a for a in dados.get("ambientes", []) if a.get("nome") == pf_sel.get("ambiente")), None)
+            if amb_pf and amb_pf.get("bounds"):
+                ab = amb_pf["bounds"]
+                st.info(
+                    f"📏 Limites das paredes de **{amb_pf['nome']}**: "
+                    f"**X ∈ `[{float(ab[0]):.4f}, {float(ab[2]):.4f}] m`** (Larg `{float(ab[2]) - float(ab[0]):.3f}m`) • "
+                    f"**Y ∈ `[{float(ab[1]):.4f}, {float(ab[3]):.4f}] m`** (Comp `{float(ab[3]) - float(ab[1]):.3f}m`)"
+                )
+
+            verts_pf = mrcp.obter_vertices_perfil_led(pf_sel)
+            n_vp = len(verts_pf)
+            df_vp = pd.DataFrame([
+                {
+                    "Ponta": "P1 (Inicial)" if iv == 0 else (f"P{iv + 1} (Final)" if iv == n_vp - 1 else f"P{iv + 1} (Canto)"),
+                    "X (m)": float(pt[0]),
+                    "Y (m)": float(pt[1]),
+                }
+                for iv, pt in enumerate(verts_pf)
+            ])
+            ver_il_xy = st.session_state.get("versao_editor_ilum", 0)
+            ed_vp = st.data_editor(
+                df_vp,
+                num_rows="dynamic",
+                use_container_width=True,
+                hide_index=True,
+                key=f"ed_rcp_led_xy_{pf_sel['id']}_v{ver_il_xy}",
+                column_config={
+                    "Ponta": st.column_config.TextColumn("Ponta / Vértice", disabled=True),
+                    "X (m)": st.column_config.NumberColumn("Eixo X (m)", step=0.001, format="%.4f", required=True),
+                    "Y (m)": st.column_config.NumberColumn("Eixo Y (m)", step=0.001, format="%.4f", required=True),
+                },
+            )
+            c_xy1, c_xy2 = st.columns([1.0, 1.4])
+            fech_pf_ed = c_xy1.checkbox(
+                "Fechar Polígono (ex.: sanca retangular fechada)",
+                value=bool(pf_sel.get("fechado", False)),
+                key=f"chk_rcp_led_fech_{pf_sel['id']}_v{ver_il_xy}",
+            )
+            if c_xy2.button("💾 Aplicar Coordenadas Exatas (X, Y) neste Perfil LED", type="primary", use_container_width=True, key=f"btn_rcp_apply_xy_{pf_sel['id']}"):
+                novos_pts_xy = []
+                for _, r_vp in ed_vp.iterrows():
+                    vx, vy = r_vp.get("X (m)"), r_vp.get("Y (m)")
+                    if pd.notna(vx) and pd.notna(vy):
+                        novos_pts_xy.append([float(vx), float(vy)])
+                ok_xy, msg_xy = mrcp.atualizar_vertices_perfil_led(dados, pf_sel["id"], novos_pts_xy, fechado=fech_pf_ed)
+                if ok_xy:
+                    st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
+                    if callable(limpar_cache_fn):
+                        limpar_cache_fn()
+                    st.toast(msg_xy, icon="📐")
+                    st.rerun()
+                else:
+                    st.warning(msg_xy)
+        else:
+            st.caption("Nenhum perfil/fita LED cadastrado ainda. Use **📐 Desenhar Perfil LED (L/U/Ret.)** na planta acima para criar o primeiro.")
 
     # ==========================================================================
     # PAINEL RÁPIDO MULTI-INTERRUPTOR + TABELA INTERATIVA EDITÁVEL
