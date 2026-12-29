@@ -37,6 +37,8 @@ _TEMPLATE_HTML_RCP = r"""
   #rcp-add-hud { display: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 6px 10px; background: #064e3b; border-bottom: 1px solid #10b981; font-size: 11.5px; color: #d1fae5; }
   .rcp-btn.draw-on { background: #7c3aed; border-color: #c4b5fd; color: #fff; }
   #rcp-draw-hud { display: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 10px; background: #2e1065; border-bottom: 1px solid #a78bfa; font-size: 11.5px; color: #f3e8ff; }
+  .rcp-btn.batch-on { background: #0e7490; border-color: #22d3ee; color: #fff; }
+  #rcp-batch-hud { display: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 10px; background: #083344; border-bottom: 1px solid #06b6d4; font-size: 11.5px; color: #cffafe; }
   #rcp-svg-box { position: relative; width: 100%; height: 590px; overflow: hidden; cursor: grab; user-select: none; }
   #rcp-svg-box:active { cursor: grabbing; }
   #rcp-status { padding: 5px 10px; background: #0f172a; border-top: 1px solid #334155; font-size: 11px; color: #94a3b8; display: flex; justify-content: space-between; gap: 8px; }
@@ -47,6 +49,7 @@ _TEMPLATE_HTML_RCP = r"""
     <button id="rcp-m-link" class="rcp-btn" onclick="rcpSetModo('link')">🔗 Ligar Vários Interruptores ↔ Luminárias / Circuito</button>
     <button id="rcp-m-add" class="rcp-btn" onclick="rcpSetModo('add')">➕ Inserir Luminária</button>
     <button id="rcp-m-draw" class="rcp-btn" onclick="rcpSetModo('draw_led')">📐 Desenhar Perfil LED (L/U/Ret.)</button>
+    <button id="rcp-m-batch" class="rcp-btn" onclick="rcpSetModo('batch_edit')">🛠️ Editar Luminárias em Lote</button>
     <span style="flex:1;"></span>
     <button class="rcp-btn" onclick="rcpZoom(1.25)">🔍+</button>
     <button class="rcp-btn" onclick="rcpZoom(0.80)">🔍-</button>
@@ -105,6 +108,20 @@ _TEMPLATE_HTML_RCP = r"""
     <button class="rcp-btn" onclick="rcpDrawLimpar()">🧹 Limpar</button>
   </div>
 
+  <div id="rcp-batch-hud">
+    <b>🛠️ Editar em Lote:</b>
+    <select id="rcp-batch-circ" onchange="rcpBatchSelCircuito()" style="background:#0f172a;color:#38bdf8;border:1px solid #06b6d4;border-radius:5px;padding:3px 6px;font-size:11.5px;">
+      __OPTS_CIRCS__
+    </select>
+    <select id="rcp-batch-amb" onchange="rcpBatchSelAmbiente()" style="background:#0f172a;color:#67e8f9;border:1px solid #06b6d4;border-radius:5px;padding:3px 6px;font-size:11.5px;">
+      __OPTS_AMBS_BATCH__
+    </select>
+    <button class="rcp-btn" style="background:#155e75;border-color:#22d3ee;" onclick="rcpBatchSelTodas()">☑️ Todas</button>
+    <span id="rcp-batch-res" style="color:#fde68a;">Clique nas luminárias na planta para selecionar em lote...</span>
+    <button id="rcp-batch-open-btn" class="rcp-btn" style="background:#0284c7;border-color:#38bdf8;color:#fff;" onclick="rcpAbrirModalLote()">⚙️ Editar Selecionadas (0)</button>
+    <button class="rcp-btn" onclick="rcpBatchLimpar()">🧹 Limpar</button>
+  </div>
+
   <div id="rcp-svg-box">
     <svg id="rcp-svg" width="100%" height="100%" preserveAspectRatio="xMidYMid meet"></svg>
   </div>
@@ -144,6 +161,7 @@ _TEMPLATE_HTML_RCP = r"""
   let linkLums = [];
   let drawPts = [];
   let drawCursor = null;
+  let batchLums = [];
   let arrastando = false;
   let downPt = null;
   let downVB = null;
@@ -286,6 +304,65 @@ _TEMPLATE_HTML_RCP = r"""
     atualizarDrawRes();
   };
 
+  function atualizarBatchRes() {
+    const el = document.getElementById('rcp-batch-res');
+    const btn = document.getElementById('rcp-batch-open-btn');
+    if (el) {
+      if (!batchLums.length) {
+        el.textContent = 'Clique nas luminárias na planta (ou escolha Circuito/Ambiente) para editar em lote...';
+      } else {
+        const preview = batchLums.slice(0, 8).join(', ') + (batchLums.length > 8 ? ` (+${batchLums.length - 8})` : '');
+        el.innerHTML = `<b>Selecionadas (${batchLums.length}):</b> ${esc(preview)}`;
+      }
+    }
+    if (btn) btn.textContent = `⚙️ Editar Selecionadas (${batchLums.length})`;
+  }
+
+  window.rcpBatchSelCircuito = function() {
+    const sel = document.getElementById('rcp-batch-circ');
+    if (!sel || !sel.value) return;
+    const ch = sel.value.toUpperCase();
+    (DATA.iluminacao || []).forEach(il => {
+      const k = `${il.quadro_id || 'QDG'}/${il.circuito || 'IL01'}`.toUpperCase();
+      if (k === ch && !batchLums.includes(il.id)) batchLums.push(il.id);
+    });
+    sel.value = '';
+    atualizarBatchRes();
+    desenhar();
+  };
+
+  window.rcpBatchSelAmbiente = function() {
+    const sel = document.getElementById('rcp-batch-amb');
+    if (!sel || !sel.value) return;
+    const amb = sel.value;
+    (DATA.iluminacao || []).forEach(il => {
+      if ((il.ambiente || '') === amb && !batchLums.includes(il.id)) batchLums.push(il.id);
+    });
+    sel.value = '';
+    atualizarBatchRes();
+    desenhar();
+  };
+
+  window.rcpBatchSelTodas = function() {
+    batchLums = (DATA.iluminacao || []).map(il => il.id);
+    atualizarBatchRes();
+    desenhar();
+  };
+
+  window.rcpBatchLimpar = function() {
+    batchLums = [];
+    atualizarBatchRes();
+    desenhar();
+  };
+
+  window.rcpAbrirModalLote = function() {
+    if (!batchLums.length) {
+      stTxt.textContent = '⚠️ Selecione ao menos 1 luminária na planta (ou por Circuito/Ambiente) para abrir a edição em lote.';
+      return;
+    }
+    abrirModalLuminariasLote(batchLums.slice());
+  };
+
   window.rcpSetModo = function(m) {
     modo = m;
     document.getElementById('rcp-m-edit').className = 'rcp-btn' + (m === 'edit' ? ' ativo' : '');
@@ -293,15 +370,21 @@ _TEMPLATE_HTML_RCP = r"""
     document.getElementById('rcp-m-add').className = 'rcp-btn' + (m === 'add' ? ' add-on' : '');
     const bDr = document.getElementById('rcp-m-draw');
     if (bDr) bDr.className = 'rcp-btn' + (m === 'draw_led' ? ' draw-on' : '');
+    const bBt = document.getElementById('rcp-m-batch');
+    if (bBt) bBt.className = 'rcp-btn' + (m === 'batch_edit' ? ' batch-on' : '');
     document.getElementById('rcp-link-hud').style.display = m === 'link' ? 'flex' : 'none';
     document.getElementById('rcp-add-hud').style.display = m === 'add' ? 'flex' : 'none';
     const dHud = document.getElementById('rcp-draw-hud');
     if (dHud) dHud.style.display = m === 'draw_led' ? 'flex' : 'none';
+    const btHud = document.getElementById('rcp-batch-hud');
+    if (btHud) btHud.style.display = m === 'batch_edit' ? 'flex' : 'none';
     box.style.cursor = (m === 'add' || m === 'draw_led') ? 'crosshair' : 'grab';
     if (m !== 'link') { linkInts = []; linkLums = []; }
     if (m !== 'draw_led') { drawPts = []; drawCursor = null; }
+    if (m !== 'batch_edit') { batchLums = []; }
     atualizarLinkRes();
     atualizarDrawRes();
+    atualizarBatchRes();
     desenhar();
   };
 
@@ -481,11 +564,13 @@ _TEMPLATE_HTML_RCP = r"""
 
     // 4. Pontos de Iluminação (desenhados ANTES dos interruptores para nunca bloquear o clique no interruptor!)
     for (const il of (DATA.iluminacao || [])) {
-      const sel = linkLums.includes(il.id);
+      const selLink = linkLums.includes(il.id);
+      const selBatch = batchLums.includes(il.id);
+      const sel = selLink || selBatch;
       const x = sx(il.cx), y = sy(il.cy);
       const rot = -Number(il.rotacao_graus || 0);
       const sub = il.subtipo || 'spot';
-      const corB = sel ? '#22c55e' : corLum;
+      const corB = selBatch ? '#22d3ee' : (selLink ? '#22c55e' : corLum);
       p.push(`<g data-ilu="${esc(il.id)}" transform="translate(${x.toFixed(3)},${y.toFixed(3)})" style="cursor:pointer;">`);
 
       if (sub === 'ventilador_teto') {
@@ -1139,6 +1224,223 @@ _TEMPLATE_HTML_RCP = r"""
     m.style.display = 'block';
   }
 
+  pWin.__rcpBatchObsDirty = false;
+
+  pWin.__rcpSyncModeloBatchModal = function() {
+    const sel = pDoc.getElementById('rcp-b-mod');
+    if (!sel) return;
+    const mod = sel.value;
+    const sp = DATA.catalogo_specs ? DATA.catalogo_specs[mod] : null;
+    if (sp) {
+      const iP = pDoc.getElementById('rcp-b-pot');
+      const iF = pDoc.getElementById('rcp-b-flx');
+      const sC = pDoc.getElementById('rcp-b-cor');
+      const sT = pDoc.getElementById('rcp-b-ten');
+      if (iP) iP.value = Number(sp.potencia_w).toFixed(1);
+      if (iF) iF.value = Number(sp.fluxo_lm).toFixed(0);
+      if (sC && sp.temp_cor) sC.value = sp.temp_cor;
+      if (sT && sp.tensao) sT.value = sp.tensao;
+    }
+    const gBox = pDoc.getElementById('rcp-b-lin-box');
+    const ehLin = Boolean(sp && sp.linear) || /PERFIL|FITA|TRILHO/i.test(mod || '');
+    if (gBox) gBox.style.display = ehLin ? 'block' : 'none';
+  };
+
+  pWin.__rcpAutoTipoBatchModal = function() {
+    const chks = Array.from(pDoc.querySelectorAll('input[name="rcp-b-int-chk"]:checked'));
+    const selT = pDoc.getElementById('rcp-b-tlig');
+    if (!selT) return;
+    const multL = (pWin.__rcpBatchIdsAtual || []).length > 1;
+    if (chks.length >= 3) {
+      selT.value = multL ? 'Four-Way em Série / Grupo (3+ Interruptores • Múltiplas Luminárias)' : 'Four-Way Simples (3+ Interruptores)';
+    } else if (chks.length === 2) {
+      selT.value = multL ? 'Three-Way em Série / Grupo (2 Interruptores • Múltiplas Luminárias)' : 'Three-Way Simples (2 Interruptores)';
+    } else if (chks.length === 1 && (selT.value.includes('Three-Way') || selT.value.includes('Four-Way'))) {
+      selT.value = multL ? 'Simples em Série / Grupo (Múltiplas Luminárias)' : 'Simples (1 Interruptor)';
+    }
+  };
+
+  pWin.__rcpSalvarLoteModal = function() {
+    const ids = (pWin.__rcpBatchIdsAtual || []).slice();
+    if (!ids.length) return;
+    const chks = Array.from(pDoc.querySelectorAll('input[name="rcp-b-int-chk"]:checked')).map(c => c.value);
+    const selMod = pDoc.getElementById('rcp-b-mod');
+    const modVal = selMod ? selMod.value : 'Spot Embutido DICROICA 7W';
+    const sp = DATA.catalogo_specs && modVal ? DATA.catalogo_specs[modVal] : null;
+    const ehLin = Boolean(sp && sp.linear) || /PERFIL|FITA|TRILHO/i.test(modVal || '');
+    const inpAx = pDoc.getElementById('rcp-b-ax');
+    const inpAy = pDoc.getElementById('rcp-b-ay');
+    const chkLig = pDoc.getElementById('rcp-b-apply-lig');
+    const chkSer = pDoc.getElementById('rcp-b-serie-auto');
+    const chkGeom = pDoc.getElementById('rcp-b-apply-geom');
+    const chkObs = pDoc.getElementById('rcp-b-apply-obs');
+    enviarBridge({
+      action: 'BATCH_EDIT_ILU_RCP',
+      ids: ids,
+      modelo: modVal,
+      linear: ehLin,
+      quadro_id: pDoc.getElementById('rcp-b-qdr').value,
+      circuito: pDoc.getElementById('rcp-b-circ').value,
+      potencia_w: parseFloat(pDoc.getElementById('rcp-b-pot').value) || 7.0,
+      fluxo_lm: parseFloat(pDoc.getElementById('rcp-b-flx').value) || 560.0,
+      temp_cor: pDoc.getElementById('rcp-b-cor').value,
+      tensao: pDoc.getElementById('rcp-b-ten').value,
+      qtd_no_ponto: parseInt(pDoc.getElementById('rcp-b-qtd').value || '1', 10) || 1,
+      comprimento_m: parseFloat(pDoc.getElementById('rcp-b-comp').value) || 1.5,
+      aplicar_geom_linear: Boolean(chkGeom && chkGeom.checked),
+      formato_perfil: (pDoc.getElementById('rcp-b-fmt') && pDoc.getElementById('rcp-b-fmt').value) || 'Reto',
+      lado_a_m: parseFloat((pDoc.getElementById('rcp-b-la') && pDoc.getElementById('rcp-b-la').value) || pDoc.getElementById('rcp-b-comp').value) || 1.5,
+      lado_b_m: parseFloat((pDoc.getElementById('rcp-b-lb') && pDoc.getElementById('rcp-b-lb').value) || '1.0') || 1.0,
+      espelhar_perfil: Boolean(pDoc.getElementById('rcp-b-esp') && pDoc.getElementById('rcp-b-esp').checked),
+      alinhar_x: (inpAx && inpAx.value !== '') ? parseFloat(inpAx.value) : null,
+      alinhar_y: (inpAy && inpAy.value !== '') ? parseFloat(inpAy.value) : null,
+      altura_z: parseFloat(pDoc.getElementById('rcp-b-z').value) || 2.7,
+      rotacao_graus: parseFloat(pDoc.getElementById('rcp-b-rot').value) || 0.0,
+      ambiente: pDoc.getElementById('rcp-b-amb').value,
+      aplicar_ligacao: Boolean(!chkLig || chkLig.checked),
+      tecla_comando: pDoc.getElementById('rcp-b-tecla').value,
+      tipo_ligacao: pDoc.getElementById('rcp-b-tlig').value,
+      interruptores_ids: chks,
+      encadear_serie: Boolean(chkSer && chkSer.checked),
+      aplicar_obs: Boolean((chkObs && chkObs.checked) || pWin.__rcpBatchObsDirty),
+      obs: pDoc.getElementById('rcp-b-obs').value,
+      ativo: pDoc.getElementById('rcp-b-ativo').checked,
+    });
+    batchLums = [];
+    atualizarBatchRes();
+    pWin.__rcpFecharModal();
+  };
+
+  pWin.__rcpExcluirLoteModal = function() {
+    const ids = (pWin.__rcpBatchIdsAtual || []).slice();
+    if (!ids.length) return;
+    if (!pWin.confirm(`Excluir permanentemente ${ids.length} luminária(s) selecionada(s) (${ids.join(', ')})?`)) return;
+    enviarBridge({ action: 'BATCH_DEL_ILU_RCP', ids: ids });
+    batchLums = [];
+    atualizarBatchRes();
+    pWin.__rcpFecharModal();
+  };
+
+  function abrirModalLuminariasLote(ids) {
+    const lumsSel = ids.map(id => (DATA.iluminacao || []).find(x => x.id === id)).filter(Boolean);
+    if (!lumsSel.length) return;
+    pWin.__rcpBatchIdsAtual = lumsSel.map(x => x.id);
+    pWin.__rcpBatchObsDirty = false;
+    const ref = lumsSel[0];
+    const m = garantirModalRcp();
+    m.style.width = '560px';
+    m.style.borderColor = '#22d3ee';
+
+    const ambsUnicos = Array.from(new Set(lumsSel.map(x => x.ambiente || '')));
+    const ambIni = ambsUnicos.length === 1 ? ambsUnicos[0] : '__MANTER__';
+    const obsUnicos = Array.from(new Set(lumsSel.map(x => x.obs || '')));
+    const obsIni = obsUnicos.length === 1 ? obsUnicos[0] : '';
+
+    const intsChks = (DATA.interruptores || []).map(it => {
+      const ck = (ref.interruptores_ids || []).includes(it.id) ? ' checked' : '';
+      return `<label style="display:inline-flex;align-items:center;gap:4px;background:#020617;border:1px solid #475569;border-radius:5px;padding:3px 7px;font-size:11px;cursor:pointer;"><input type="checkbox" name="rcp-b-int-chk" value="${esc(it.id)}" onchange="window.__rcpAutoTipoBatchModal()"${ck} /> ${esc(it.id)} (${esc(it.ambiente || it.funcao)})</label>`;
+    }).join('') || '<span style="color:#94a3b8;font-size:11px;">Nenhum interruptor cadastrado na planta ainda.</span>';
+
+    const ambOptsHtml = `<option value="__MANTER__"${ambIni === '__MANTER__' ? ' selected' : ''}>(Manter ambiente individual)</option>` + optsHtml([''].concat(DATA.lista_ambs || []), ambIni === '__MANTER__' ? '__NONE__' : ambIni);
+    const ehLinRef = (ref.subtipo === 'linear' || ref.linear);
+    const listaResumo = lumsSel.map(x => x.id).join(', ');
+    const ehSerRef = String(ref.tipo_ligacao || '').includes('Série') || String(ref.tipo_ligacao || '').includes('Grupo') || lumsSel.length > 1;
+
+    m.innerHTML = `
+      <div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #334155;padding-bottom:8px;margin-bottom:8px;">
+        <div>
+          <div style="font-size:15.5px;font-weight:bold;color:#22d3ee;">🛠️ Editar ${lumsSel.length} Luminária(s) em Lote</div>
+          <div style="font-size:10.5px;color:#94a3b8;max-width:480px;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;" title="${esc(listaResumo)}">Alvos: ${esc(listaResumo)}</div>
+        </div>
+        <button onclick="window.__rcpFecharModal()" style="background:transparent;border:none;color:#94a3b8;font-size:19px;cursor:pointer;">✖</button>
+      </div>
+
+      <div style="margin-bottom:8px;">
+        <label style="display:block;font-size:11px;color:#cbd5e1;margin-bottom:2px;">Modelo (aplicado a todas as ${lumsSel.length} luminárias selecionadas):</label>
+        <select id="rcp-b-mod" onchange="window.__rcpSyncModeloBatchModal()" style="width:100%;background:#1e293b;color:#fff;border:1px solid #22d3ee;border-radius:6px;padding:6px;">
+          ${optsHtml(DATA.modelos, ref.modelo)}
+        </select>
+      </div>
+
+      <div style="background:#1e293b;padding:8px 10px;border-radius:8px;margin-bottom:8px;border:1px solid #334155;">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:6px;">
+          <span style="font-size:11px;color:#38bdf8;font-weight:bold;">🔗 Acionamento & Ligação com Interruptores (Lote):</span>
+          <label style="font-size:10.5px;color:#fde047;cursor:pointer;"><input id="rcp-b-apply-lig" type="checkbox" checked /> Aplicar ligação ao lote</label>
+        </div>
+        <div style="display:grid;grid-template-columns:1.6fr 0.6fr;gap:6px;margin-bottom:7px;">
+          <div>
+            <label style="display:block;font-size:10.5px;color:#cbd5e1;">Tipo de Ligação:</label>
+            <select id="rcp-b-tlig" style="width:100%;background:#0f172a;color:#fde047;border:1px solid #38bdf8;border-radius:5px;padding:5px;font-weight:bold;">
+              ${optsHtml(DATA.tipos_ligacao, ref.tipo_ligacao)}
+            </select>
+          </div>
+          <div>
+            <label style="display:block;font-size:10.5px;color:#cbd5e1;">Tecla (a,b..):</label>
+            <input id="rcp-b-tecla" type="text" value="${esc(ref.tecla_comando || '')}" placeholder="auto" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:5px;padding:5px;text-align:center;font-weight:bold;" />
+          </div>
+        </div>
+        <label style="display:block;font-size:10.5px;color:#cbd5e1;margin-bottom:4px;">Interruptores conectados (marque 1 p/ Simples, 2 p/ Three-Way, 3+ p/ Four-Way):</label>
+        <div style="display:flex;flex-wrap:wrap;gap:5px;max-height:85px;overflow-y:auto;margin-bottom:5px;">${intsChks}</div>
+        <label style="font-size:10.5px;color:#93c5fd;cursor:pointer;"><input id="rcp-b-serie-auto" type="checkbox" ${ehSerRef ? 'checked' : ''} /> Encadear retorno em série automaticamente na ordem selecionada</label>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 0.8fr 0.8fr 0.8fr;gap:6px;margin-bottom:8px;">
+        <div><label style="display:block;font-size:10.5px;color:#cbd5e1;">Quadro:</label><select id="rcp-b-qdr" style="width:100%;background:#0f172a;color:#fff;border:1px solid #475569;border-radius:5px;padding:5px;">${optsHtml(DATA.quadros, ref.quadro_id)}</select></div>
+        <div><label style="display:block;font-size:10.5px;color:#cbd5e1;">Circuito:</label><input id="rcp-b-circ" type="text" value="${esc(ref.circuito)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fde047;border:1px solid #475569;border-radius:5px;padding:5px;text-align:center;font-weight:bold;" /></div>
+        <div><label style="display:block;font-size:10.5px;color:#4ade80;">Pot. (W):</label><input id="rcp-b-pot" type="number" step="0.5" value="${Number(ref.potencia_w).toFixed(1)}" style="width:100%;box-sizing:border-box;background:#020617;color:#4ade80;border:1px solid #22c55e;border-radius:5px;padding:5px;text-align:center;font-weight:bold;" /></div>
+        <div><label style="display:block;font-size:10.5px;color:#cbd5e1;">Fluxo (lm):</label><input id="rcp-b-flx" type="number" step="50" value="${Number(ref.fluxo_lm).toFixed(0)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:5px;padding:5px;text-align:center;" /></div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1.2fr 0.7fr 0.6fr 0.7fr;gap:6px;margin-bottom:8px;">
+        <div><label style="display:block;font-size:10.5px;color:#cbd5e1;">Temp. Cor:</label><select id="rcp-b-cor" style="width:100%;background:#0f172a;color:#fff;border:1px solid #475569;border-radius:5px;padding:5px;">${optsHtml(DATA.temp_cores, ref.temp_cor)}</select></div>
+        <div><label style="display:block;font-size:10.5px;color:#cbd5e1;">Tensão:</label><select id="rcp-b-ten" style="width:100%;background:#0f172a;color:#fff;border:1px solid #475569;border-radius:5px;padding:5px;">${optsHtml(['Bivolt','127V','220V','12V','24V'], ref.tensao)}</select></div>
+        <div><label style="display:block;font-size:10.5px;color:#cbd5e1;">Qtd:</label><input id="rcp-b-qtd" type="number" min="1" max="20" value="${Number(ref.qtd_no_ponto || 1)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:5px;padding:5px;text-align:center;" /></div>
+        <div><label style="display:block;font-size:10.5px;color:#cbd5e1;">Comp(m):</label><input id="rcp-b-comp" type="number" step="0.1" value="${Number(ref.comprimento_m || 1.5).toFixed(2)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:5px;padding:5px;text-align:center;" /></div>
+      </div>
+
+      <div id="rcp-b-lin-box" style="background:#172554;padding:7px 9px;border-radius:7px;margin-bottom:8px;border:1px solid #38bdf8;display:${ehLinRef ? 'block' : 'none'};">
+        <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
+          <span style="font-size:11px;color:#fde047;font-weight:bold;">📐 Geometria Linear (Perfis / Fitas LED):</span>
+          <label style="font-size:10.5px;color:#93c5fd;cursor:pointer;"><input id="rcp-b-apply-geom" type="checkbox" /> Sobrescrever formato/comprimento de todas</label>
+        </div>
+        <div style="display:grid;grid-template-columns:1.2fr 0.75fr 0.75fr 0.75fr;gap:6px;align-items:end;">
+          <div><label style="display:block;font-size:9.5px;color:#cbd5e1;">Formato:</label><select id="rcp-b-fmt" style="width:100%;background:#0f172a;color:#fde047;border:1px solid #38bdf8;border-radius:4px;padding:3px;font-size:10.5px;">${optsHtml(['Reto','Em L','Em U','Retangular'], ref.formato_perfil || 'Reto')}</select></div>
+          <div><label style="display:block;font-size:9.5px;color:#cbd5e1;">Lado A (m):</label><input id="rcp-b-la" type="number" step="0.1" value="${Number(ref.lado_a_m || ref.comprimento_m || 1.5).toFixed(2)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:4px;padding:3px;text-align:center;font-size:10.5px;" /></div>
+          <div><label style="display:block;font-size:9.5px;color:#cbd5e1;">Lado B (m):</label><input id="rcp-b-lb" type="number" step="0.1" value="${Number(ref.lado_b_m || 1.0).toFixed(2)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:4px;padding:3px;text-align:center;font-size:10.5px;" /></div>
+          <div style="padding-bottom:2px;"><label style="font-size:10px;color:#cbd5e1;cursor:pointer;"><input id="rcp-b-esp" type="checkbox" ${ref.espelhar_perfil ? 'checked' : ''} /> Espelhar</label></div>
+        </div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1fr 0.8fr 0.8fr;gap:6px;margin-bottom:8px;">
+        <div><label style="display:block;font-size:10px;color:#94a3b8;">Alinhar X (vazio=manter):</label><input id="rcp-b-ax" type="number" step="0.01" value="" placeholder="manter X" style="width:100%;box-sizing:border-box;background:#020617;color:#38bdf8;border:1px solid #475569;border-radius:5px;padding:5px;text-align:center;" /></div>
+        <div><label style="display:block;font-size:10px;color:#94a3b8;">Alinhar Y (vazio=manter):</label><input id="rcp-b-ay" type="number" step="0.01" value="" placeholder="manter Y" style="width:100%;box-sizing:border-box;background:#020617;color:#4ade80;border:1px solid #475569;border-radius:5px;padding:5px;text-align:center;" /></div>
+        <div><label style="display:block;font-size:10.5px;color:#c084fc;">Alt. Z (m):</label><input id="rcp-b-z" type="number" step="0.05" value="${Number(ref.altura_z).toFixed(2)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #a855f7;border-radius:5px;padding:5px;text-align:center;font-weight:bold;" /></div>
+        <div><label style="display:block;font-size:10.5px;color:#cbd5e1;">Rot (°):</label><input id="rcp-b-rot" type="number" step="15" value="${Number(ref.rotacao_graus || 0).toFixed(0)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:5px;padding:5px;text-align:center;" /></div>
+      </div>
+
+      <div style="display:grid;grid-template-columns:1fr 1.4fr;gap:6px;margin-bottom:8px;">
+        <div><label style="display:block;font-size:10.5px;color:#cbd5e1;">Ambiente:</label><select id="rcp-b-amb" style="width:100%;background:#0f172a;color:#fff;border:1px solid #475569;border-radius:5px;padding:5px;">${ambOptsHtml}</select></div>
+        <div>
+          <div style="display:flex;justify-content:space-between;align-items:center;">
+            <label style="font-size:10.5px;color:#fde047;">📝 Observação / Ponto de Apoio:</label>
+            <label style="font-size:9.5px;color:#94a3b8;cursor:pointer;"><input id="rcp-b-apply-obs" type="checkbox" ${obsUnicos.length === 1 ? 'checked' : ''} /> Aplicar</label>
+          </div>
+          <input id="rcp-b-obs" type="text" value="${esc(obsIni)}" oninput="window.__rcpBatchObsDirty=true;const c=document.getElementById('rcp-b-apply-obs');if(c)c.checked=true;" placeholder="Digite para aplicar a todas..." style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #ca8a04;border-radius:5px;padding:5px 7px;" />
+        </div>
+      </div>
+
+      <div style="margin-bottom:10px;font-size:12px;">
+        <label style="cursor:pointer;"><input id="rcp-b-ativo" type="checkbox" ${ref.ativo !== false ? 'checked' : ''} /> Pontos ativos na RCP, 3D, Lux e circuitos NBR 5410</label>
+      </div>
+      <div style="display:flex;gap:7px;">
+        <button onclick="window.__rcpSalvarLoteModal()" style="flex:2.2;background:#0284c7;color:#fff;border:none;border-radius:7px;padding:9px;font-weight:bold;cursor:pointer;">💾 Aplicar em Todas (${lumsSel.length} Luminárias)</button>
+        <button onclick="window.__rcpExcluirLoteModal()" title="Excluir todas as luminárias selecionadas" style="flex:0.65;background:#991b1b;color:#fff;border:none;border-radius:7px;padding:9px;cursor:pointer;">🗑️</button>
+        <button onclick="window.__rcpFecharModal()" style="flex:0.7;background:#475569;color:#fff;border:none;border-radius:7px;padding:9px;cursor:pointer;">Fechar</button>
+      </div>
+    `;
+    m.style.display = 'block';
+  }
+
   let zoomTimer = null;
   svg.addEventListener('wheel', function(e) {
     e.preventDefault();
@@ -1228,6 +1530,14 @@ _TEMPLATE_HTML_RCP = r"""
           cy: Number(pt.y.toFixed(3)),
         });
       }
+    } else if (modo === 'batch_edit') {
+      if (alvoIlu) {
+        const id = alvoIlu.getAttribute('data-ilu');
+        if (batchLums.includes(id)) batchLums = batchLums.filter(x => x !== id);
+        else batchLums.push(id);
+        atualizarBatchRes();
+        desenhar();
+      }
     } else if (modo === 'draw_led') {
       const rect = svg.getBoundingClientRect();
       if (e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) {
@@ -1247,6 +1557,9 @@ _TEMPLATE_HTML_RCP = r"""
     if (modo === 'draw_led' && drawPts.length >= 2) {
       e.preventDefault();
       window.rcpConcluirPerfilLed();
+    } else if (modo === 'batch_edit' && batchLums.length >= 1) {
+      e.preventDefault();
+      window.rcpAbrirModalLote();
     }
   });
 
@@ -1396,6 +1709,10 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
         f'<option value="{c["circuito_chave"]}">{c["circuito_chave"]} ({len(c["luminarias"])} lum.)</option>'
         for c in circuitos_disp
     )
+    ambs_com_lum = sorted({str(il.get("ambiente") or "") for il in dados.get("iluminacao", []) if il.get("ativo", True) and il.get("ambiente")})
+    opts_ambs_batch = '<option value="">+ Selecionar Ambiente inteiro...</option>' + "".join(
+        f'<option value="{a}">🏠 {a}</option>' for a in ambs_com_lum
+    )
     html_rcp = (
         _TEMPLATE_HTML_RCP
         .replace("__BG_OUT__", "#0b1220" if tema_esc else "#f8fafc")
@@ -1407,6 +1724,7 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
         .replace("__OPTS_QUADROS_LINK__", opts_quadros_link)
         .replace("__OPTS_MODELOS_LINK__", opts_mods_link)
         .replace("__OPTS_COR_LINK__", opts_cor_link)
+        .replace("__OPTS_AMBS_BATCH__", opts_ambs_batch)
         .replace("__JSON_RCP__", _safe_json(payload_rcp))
     )
     components.html(html_rcp, height=730)
