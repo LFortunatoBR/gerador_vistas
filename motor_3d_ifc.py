@@ -837,7 +837,12 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
     # 9. Gesso complexo + Iluminação LED/Spots/Plafons (motores/motor_gesso_iluminacao.py)
     pontos_iluminacao = []
     if mgl is not None and (dados.get("gesso_complexo") or dados.get("iluminacao")):
-        gl_3d = mgl.gerar_malhas_3d_gesso_luz(dados, cfg_global)
+        ilum_para_mgl = [
+            x for x in (dados.get("iluminacao") or [])
+            if not (x.get("linear") and x.get("pontos_path") and len(x.get("pontos_path") or []) >= 2)
+        ]
+        dados_mgl = {**dados, "iluminacao": ilum_para_mgl} if len(ilum_para_mgl) != len(dados.get("iluminacao") or []) else dados
+        gl_3d = mgl.gerar_malhas_3d_gesso_luz(dados_mgl, cfg_global)
         malhas["gesso_complexo"] = gl_3d["malhas"].get("gesso_complexo", [])
         malhas["led_indireto"] = gl_3d["malhas"].get("led_indireto", [])
         malhas["iluminacao"] = gl_3d["malhas"].get("iluminacao", [])

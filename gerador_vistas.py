@@ -1263,6 +1263,7 @@ def _carregar_bytes_dxf(conteudo: bytes, forcar: bool = False):
                 except Exception as exc2:
                     err_msg = f"{err_msg} | Fallback: {type(exc2).__name__}: {exc2}".strip(" |")
 
+            st.session_state["dxf_bytes_raw"] = conteudo
             st.session_state.dxf_bytes = bytes_finais
             if insp_res and insp_res.get("layers"):
                 st.session_state.inspecao = insp_res
@@ -1633,7 +1634,7 @@ with st.sidebar:
                     if qds_ext:
                         dados_sync["quadros_eletricos"] = qds_ext
                     nos_h_ext, pts_h_ext = mhidro.extrair_hidraulica_completa_dxf(st.session_state.dxf_bytes, l_hidraulica, cfg_global=st.session_state.cfg_global, escala=escala, ambientes=dados_sync.get("ambientes", []))
-                    ilum_ext_dxf = mrcp.extrair_iluminacao_dxf(dxf_proc, l_iluminacao, escala=escala, ambientes=dados_sync.get("ambientes", []), cfg_global=st.session_state.cfg_global, mdxf_mod=mdxf)
+                    ilum_ext_dxf = mrcp.extrair_iluminacao_dxf(st.session_state.get("dxf_bytes_raw") or dxf_proc, l_iluminacao, escala=escala, ambientes=dados_sync.get("ambientes", []), cfg_global=st.session_state.cfg_global, mdxf_mod=mdxf)
                     if ilum_ext_dxf:
                         mrcp.mesclar_iluminacao_extraida_no_projeto(dados_sync, ilum_ext_dxf)
                 if nos_h_ext or pts_h_ext:
@@ -1678,7 +1679,7 @@ with st.sidebar:
                     if qds_ext:
                         dados_zero["quadros_eletricos"] = qds_ext
                     nos_h_ext, pts_h_ext = mhidro.extrair_hidraulica_completa_dxf(st.session_state.dxf_bytes, l_hidraulica, cfg_global=st.session_state.cfg_global, escala=escala, ambientes=dados_zero.get("ambientes", []))
-                    ilum_ext_dxf = mrcp.extrair_iluminacao_dxf(dxf_proc, l_iluminacao, escala=escala, ambientes=dados_zero.get("ambientes", []), cfg_global=st.session_state.cfg_global, mdxf_mod=mdxf)
+                    ilum_ext_dxf = mrcp.extrair_iluminacao_dxf(st.session_state.get("dxf_bytes_raw") or dxf_proc, l_iluminacao, escala=escala, ambientes=dados_zero.get("ambientes", []), cfg_global=st.session_state.cfg_global, mdxf_mod=mdxf)
                     if ilum_ext_dxf:
                         mrcp.mesclar_iluminacao_extraida_no_projeto(dados_zero, ilum_ext_dxf)
                 if nos_h_ext or pts_h_ext:
@@ -1719,7 +1720,7 @@ with st.sidebar:
                     if qds_ext:
                         st.session_state.dados_planta["quadros_eletricos"] = qds_ext
                     nos_h_ext, pts_h_ext = mhidro.extrair_hidraulica_completa_dxf(st.session_state.dxf_bytes, l_hidraulica, cfg_global=st.session_state.cfg_global, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []))
-                    ilum_ext_dxf = mrcp.extrair_iluminacao_dxf(dxf_proc, l_iluminacao, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []), cfg_global=st.session_state.cfg_global, mdxf_mod=mdxf)
+                    ilum_ext_dxf = mrcp.extrair_iluminacao_dxf(st.session_state.get("dxf_bytes_raw") or dxf_proc, l_iluminacao, escala=escala, ambientes=st.session_state.dados_planta.get("ambientes", []), cfg_global=st.session_state.cfg_global, mdxf_mod=mdxf)
                     if ilum_ext_dxf:
                         mrcp.mesclar_iluminacao_extraida_no_projeto(st.session_state.dados_planta, ilum_ext_dxf)
                 if nos_h_ext or pts_h_ext:
