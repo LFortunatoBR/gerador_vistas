@@ -1722,6 +1722,27 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
         })
         return True, f"📐 Perfil LED {novo_id} ({fmt_p} • {comp_p:.2f} m • {len(pts_ok)} pontas) criado na RCP!", raw_json
 
+    if acao == "BATCH_EDIT_ILU_RCP":
+        ids_lote = list(dict.fromkeys(str(x).strip() for x in (cmd.get("ids") or []) if str(x).strip()))
+        ok_be, msg_be = editar_luminarias_em_lote(dados, ids_lote, cmd)
+        return ok_be, msg_be, raw_json
+
+    if acao == "BATCH_DEL_ILU_RCP":
+        ids_del = {str(x).strip() for x in (cmd.get("ids") or []) if str(x).strip()}
+        if not ids_del:
+            return False, "", raw_json
+        antes = len(dados["iluminacao"])
+        dados["iluminacao"] = [x for x in dados["iluminacao"] if x["id"] not in ids_del]
+        remov = antes - len(dados["iluminacao"])
+        for el in dados.get("eletrica", []):
+            tc = el.get("teclas_config")
+            if isinstance(tc, list):
+                for sl in tc:
+                    if isinstance(sl, dict) and sl.get("luminarias_ids"):
+                        sl["luminarias_ids"] = [lid for lid in sl["luminarias_ids"] if lid not in ids_del]
+        sincronizar_comandos_nos_interruptores(dados)
+        return remov > 0, f"🗑️ {remov} luminária(s) removida(s) em lote!", raw_json
+
     if acao == "DEL_ILU_RCP":
         iid = str(cmd.get("id") or "")
         dados["iluminacao"] = [x for x in dados["iluminacao"] if x["id"] != iid]
@@ -2303,6 +2324,178 @@ def aplicar_ligacao_grupo_luminarias(
         extras_msg.append(f"Z: {z_novo:.2f}m")
     suf = f" • {' | '.join(extras_msg)}" if extras_msg else ""
     return alterados > 0, f"🔗 Ligação [{tecla or 'Auto'}] ({tl}): {', '.join(ints_ok) or 'Sem interruptor'} ➔ {', '.join(lums_ok)}{suf} gravada!"
+
+
+def editar_luminarias_em_lote(
+    dados: dict,
+    ids: list[str],
+    cfg_lote: dict,
+) -> tuple[bool, str]:
+    """
+    Aplica em lote todas as configurações de edição de luminária (modelo, quadro, circuito,
+    potência, fluxo, temperatura de cor, tensão, quantidade, altura Z, rotação, alinhamento
+    opcional em X/Y, ambiente, observação, ativo, geometria linear opcional e acionamento/interruptores)
+    a um conjunto de luminárias selecionadas, sincronizando `teclas_config` e a aba Elétrica NBR 5410.
+    """
+    normalizar_campos_rcp_iluminacao(dados)
+    ids_ok = list(dict.fromkeys(str(x).strip() for x in (ids or []) if str(x).strip()))
+    if not ids_ok:
+        return False, "Nenhuma luminária selecionada para edição em lote."
+
+    por_id = {x["id"]: x for x in dados.get("iluminacao", [])}
+    alvos = [por_id[i] for i in ids_ok if i in por_id]
+    if not alvos:
+        return False, "As luminárias selecionadas não foram encontradas no projeto."
+
+    cat = injetar_modelos_em_catalogo_infra()
+    mod_n = str(cfg_lote.get("modelo") or alvos[0].get("modelo", "Spot Embutido DICROICA 7W")).strip()
+    spec_n = cat.get(mod_n, {})
+    eh_lin = bool(cfg_lote.get("linear", spec_n.get("linear", False))) or classificar_subtipo_luminaria(mod_n, False) == "linear"
+    sub_n = classificar_subtipo_luminaria(mod_n, eh_lin)
+
+    q_n = str(cfg_lote.get("quadro_id") or alvos[0].get("quadro_id", "QDG")).strip() or "QDG"
+    c_n = str(cfg_lote.get("circuito") or alvos[0].get("circuito", "IL01")).strip().upper() or "IL01"
+    pot_n = round(max(0.0, float(cfg_lote.get("potencia_w", spec_n.get("potencia_w", 7.0)))), 1)
+    flx_n = round(max(0.0, float(cfg_lote.get("fluxo_lm", spec_n.get("fluxo_lm", 560.0)))), 0)
+    cor_n = str(cfg_lote.get("temp_cor") or spec_n.get("temp_cor", "3000K (Branco Quente)")).strip()
+    ten_n = str(cfg_lote.get("tensao") or spec_n.get("tensao", "Bivolt")).strip()
+    qtd_n = max(1, int(cfg_lote.get("qtd_no_ponto", 1) or 1))
+    comp_n = round(max(0.2, min(35.0, float(cfg_lote.get("comprimento_m", 1.50) or 1.50))), 2)
+    z_n = round(max(0.20, min(30.0, float(cfg_lote.get("altura_z", 2.70) or 2.70))), 2)
+    rot_n = round(float(cfg_lote.get("rotacao_graus", 0.0) or 0.0) % 360.0, 1)
+    ativo_n = bool(cfg_lote.get("ativo", True))
+
+    def _parse_opt_float(val):
+        if val is None or str(val).strip() == "":
+            return None
+        try:
+            fv = float(val)
+            return round(fv, 4) if math.isfinite(fv) else None
+        except Exception:
+            return None
+
+    alinhar_x = _parse_opt_float(cfg_lote.get("alinhar_x"))
+    alinhar_y = _parse_opt_float(cfg_lote.get("alinhar_y"))
+
+    amb_raw = cfg_lote.get("ambiente")
+    aplicar_amb = (amb_raw is not None) and (str(amb_raw) != "__MANTER__")
+    amb_n = str(amb_raw or "").strip() if aplicar_amb else ""
+
+    aplicar_obs = bool(cfg_lote.get("aplicar_obs", False))
+    obs_n = str(cfg_lote.get("obs") or "").strip()
+
+    aplicar_geom_lin = bool(cfg_lote.get("aplicar_geom_linear", False))
+    fmt_n = str(cfg_lote.get("formato_perfil") or "Reto").strip()
+    lado_a_n = round(max(0.2, min(25.0, float(cfg_lote.get("lado_a_m", comp_n) or comp_n))), 2)
+    lado_b_n = round(max(0.2, min(25.0, float(cfg_lote.get("lado_b_m", 1.0) or 1.0))), 2)
+    esp_n = bool(cfg_lote.get("espelhar_perfil", False))
+
+    aplicar_lig = bool(cfg_lote.get("aplicar_ligacao", True))
+    ints_n = list(dict.fromkeys(str(x).strip() for x in (cfg_lote.get("interruptores_ids") or []) if str(x).strip()))
+    tl_n = normalizar_tipo_ligacao_rcp(
+        cfg_lote.get("tipo_ligacao", OPCOES_TIPO_LIGACAO_ILUM[0]),
+        n_lums=len(alvos),
+        n_ints=len(ints_n) if ints_n else 1,
+    )
+    tecla_n = str(cfg_lote.get("tecla_comando") or "").strip()[:8]
+    if aplicar_lig and not tecla_n and (ints_n or len(alvos) > 1):
+        tecla_n = _proxima_tecla_comando(dados)
+    eh_serie_lote = ("Série" in tl_n) or ("Grupo" in tl_n) or bool(cfg_lote.get("encadear_serie", False))
+
+    ant_id = ""
+    ids_aplicados = []
+    for idx_a, alvo in enumerate(alvos):
+        cx_ant = float(alvo.get("cx", 2.0))
+        cy_ant = float(alvo.get("cy", 2.0))
+        era_lin = bool(alvo.get("linear", False))
+
+        alvo["modelo"] = mod_n
+        alvo["subtipo"] = sub_n
+        alvo["linear"] = eh_lin
+        alvo["quadro_id"] = q_n
+        alvo["circuito"] = c_n
+        alvo["potencia_w"] = pot_n
+        alvo["fluxo_lm"] = flx_n
+        alvo["temp_cor"] = cor_n
+        alvo["tensao"] = ten_n
+        alvo["qtd_no_ponto"] = qtd_n
+        alvo["altura_z"] = z_n
+        alvo["rotacao_graus"] = rot_n
+        alvo["ativo"] = ativo_n
+
+        nx = alinhar_x if alinhar_x is not None else cx_ant
+        ny = alinhar_y if alinhar_y is not None else cy_ant
+        dx_m, dy_m = nx - cx_ant, ny - cy_ant
+        alvo["cx"] = round(nx, 4)
+        alvo["cy"] = round(ny, 4)
+
+        if eh_lin:
+            if aplicar_geom_lin or (not era_lin) or not (isinstance(alvo.get("pontos_path"), list) and len(alvo.get("pontos_path") or []) >= 2):
+                fmt_ef = fmt_n if fmt_n in ("Reto", "Em L", "Em U", "Retangular") else "Reto"
+                pts_g, fech_g, comp_g = gerar_pontos_path_por_formato(
+                    alvo["cx"], alvo["cy"], fmt_ef, lado_a=lado_a_n, lado_b=lado_b_n, rot_deg=rot_n, espelhar=esp_n
+                )
+                alvo["pontos_path"] = pts_g
+                alvo["fechado"] = fech_g
+                alvo["comprimento_m"] = comp_g
+                alvo["formato_perfil"] = fmt_ef
+                alvo["lado_a_m"] = lado_a_n
+                alvo["lado_b_m"] = lado_b_n
+                alvo["espelhar_perfil"] = esp_n
+            elif abs(dx_m) > 1e-4 or abs(dy_m) > 1e-4:
+                alvo["pontos_path"] = [
+                    [round(float(p[0]) + dx_m, 4), round(float(p[1]) + dy_m, 4)]
+                    for p in alvo["pontos_path"]
+                ]
+        else:
+            alvo["comprimento_m"] = comp_n
+            alvo["pontos_path"] = []
+            alvo["fechado"] = False
+            alvo["formato_perfil"] = ""
+
+        if aplicar_amb:
+            alvo["ambiente"] = amb_n
+        if aplicar_obs:
+            alvo["obs"] = obs_n
+
+        if aplicar_lig:
+            alvo["tecla_comando"] = tecla_n
+            alvo["tipo_ligacao"] = tl_n
+            alvo["interruptores_ids"] = list(ints_n)
+            alvo["serie_anterior_id"] = ant_id if (eh_serie_lote and idx_a > 0) else ""
+
+        ant_id = alvo["id"]
+        ids_aplicados.append(alvo["id"])
+
+    # Sincroniza caixas de interruptores (`teclas_config`) e resumo de comandos
+    if aplicar_lig:
+        if ints_n:
+            _sincronizar_teclas_config_por_grupo(dados, ints_n, ids_aplicados, tecla_n, tl_n, q_n, c_n)
+        else:
+            # Se o usuário desmarcou todos os interruptores no lote, remove estas luminárias das teclas antigas
+            set_ap = set(ids_aplicados)
+            for el in dados.get("eletrica", []):
+                tc = el.get("teclas_config")
+                if isinstance(tc, list):
+                    for sl in tc:
+                        if isinstance(sl, dict) and sl.get("luminarias_ids"):
+                            sl["luminarias_ids"] = [lid for lid in sl["luminarias_ids"] if lid not in set_ap]
+    else:
+        # Mesmo sem alterar ligação, propaga novo Quadro/Circuito para teclas que já comandam essas luminárias
+        set_ap = set(ids_aplicados)
+        for el in dados.get("eletrica", []):
+            tc = el.get("teclas_config")
+            if isinstance(tc, list):
+                for sl in tc:
+                    if isinstance(sl, dict) and any(lid in set_ap for lid in (sl.get("luminarias_ids") or [])):
+                        sl["quadro_id"] = q_n
+                        sl["circuito"] = c_n
+
+    sincronizar_comandos_nos_interruptores(dados)
+    return True, (
+        f"🛠️ {len(ids_aplicados)} luminária(s) atualizada(s) em lote ({mod_n} • {q_n}/{c_n} • "
+        f"{pot_n:.1f}W • {cor_n.split(' ')[0]} • Z={z_n:.2f}m)!"
+    )
 
 
 # ==============================================================================
