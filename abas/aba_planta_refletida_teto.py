@@ -17,6 +17,7 @@ import streamlit as st
 import streamlit.components.v1 as components
 
 from motores import motor_planta_refletida_teto as mrcp
+from motores import motor_caderno_rcp_pdf as mrcp_pdf
 
 
 def _safe_json(obj) -> str:
@@ -737,7 +738,7 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
         "para vincular 1, 2 (Three-Way), 3+ (Four-Way) interruptores ao mesmo circuito de luminárias."
     )
 
-    c1, c2, c3, c4, c5 = st.columns([1.3, 0.9, 0.9, 0.9, 1.1])
+    c1, c2, c3, c4, c5, c6 = st.columns([1.25, 0.85, 0.85, 0.85, 1.0, 1.05])
     ui_rcp = cfg.setdefault("estado_ui", {}).setdefault("rcp", {})
 
     mapa_ly = (cfg.get("entrada_dxf") or {}).get("mapa_layers") or {}
@@ -773,6 +774,14 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
         mime="application/dxf",
         use_container_width=True,
         key="dl_rcp_dxf",
+    )
+    c6.download_button(
+        "⬇️ Prancha A3 (.PDF)",
+        data=mrcp_pdf.gerar_pdf_a3_rcp_e_comandos(dados, cfg, opcoes_rcp_pdf={"mostrar_mobiliario_cinza": bool(mostrar_mob), "mostrar_comandos": bool(mostrar_cmd)}),
+        file_name="PRANCHA_A3_RCP_E_COMANDOS.pdf",
+        mime="application/pdf",
+        use_container_width=True,
+        key="dl_rcp_pdf_a3",
     )
 
     # Campo ponte oculto para edição interativa 2D
