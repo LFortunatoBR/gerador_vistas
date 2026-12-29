@@ -648,26 +648,65 @@ def montar_cena_passeio_json(
             amb_il = str(il.get("ambiente") or "").strip()
             ints_il = [str(x).strip() for x in (il.get("interruptores_ids") or []) if str(x).strip()]
             g_cmd = f"T_{tecla_c}" if tecla_c else (f"I_{'_'.join(sorted(ints_il))}" if ints_il else f"AMB_{amb_il or circ_ch}")
-            tx, ty, tz = _bim_para_three(ix, iy, iz)
-            luzes_out.append({
-                "id": str(il.get("id") or f"IL_{len(luzes_out)+1}"),
-                "x": tx, "y": ty, "z": tz,
-                "cor": _cor_temp_luz(il.get("temp_cor", "3000K")),
-                "int": int_real,
-                "dist": dist_real,
-                "pot_w": round(pot_w, 1),
-                "fluxo_lm": round(flx_tot, 0),
-                "tipo": "lum",
-                "subtipo": sub_l,
-                "rot": round(float(il.get("rotacao_graus", 0.0)) % 360.0, 1),
-                "tecla_comando": tecla_c,
-                "tipo_ligacao": str(il.get("tipo_ligacao") or "Simples (1 Interruptor)"),
-                "circuito_chave": circ_ch,
-                "interruptores_ids": ints_il,
-                "ambiente": amb_il,
-                "grupo_cmd": g_cmd,
-            })
-            pts_luz_bim.append((ix, iy, iz))
+            pts_path_il = il.get("pontos_path") or []
+            if il.get("linear") and isinstance(pts_path_il, list) and len(pts_path_il) >= 2:
+                n_pp = len(pts_path_il)
+                n_ss = n_pp if (bool(il.get("fechado", False)) and n_pp >= 3) else (n_pp - 1)
+                segs_p3 = []
+                for ks in range(n_ss):
+                    pa, pb = pts_path_il[ks], pts_path_il[(ks + 1) % n_pp]
+                    ls = math.hypot(float(pb[0]) - float(pa[0]), float(pb[1]) - float(pa[1]))
+                    if ls > 0.05:
+                        segs_p3.append((float(pa[0]), float(pa[1]), float(pb[0]), float(pb[1]), ls))
+                tot_ls = sum(s[4] for s in segs_p3) or 1.0
+                for idx_s, (x1s, y1s, x2s, y2s, ls) in enumerate(segs_p3):
+                    frac = ls / tot_ls
+                    flx_s = flx_tot * frac
+                    pot_s = pot_w * frac
+                    int_s = round(max(0.32, min(2.60, 0.30 + (flx_s / 1450.0) ** 0.78 * 1.05)), 2)
+                    dist_s = round(max(4.5, min(14.0, 4.5 + math.sqrt(max(80.0, flx_s)) * 0.13)), 1)
+                    mx_s, my_s = 0.5 * (x1s + x2s), 0.5 * (y1s + y2s)
+                    tx, ty, tz = _bim_para_three(mx_s, my_s, iz)
+                    luzes_out.append({
+                        "id": str(il.get("id") or f"IL_{len(luzes_out)+1}") if idx_s == 0 else f"{il.get('id', 'IL')}_S{idx_s+1}",
+                        "x": tx, "y": ty, "z": tz,
+                        "cor": _cor_temp_luz(il.get("temp_cor", "3000K")),
+                        "int": int_s,
+                        "dist": dist_s,
+                        "pot_w": round(pot_s, 1),
+                        "fluxo_lm": round(flx_s, 0),
+                        "tipo": "lum",
+                        "subtipo": sub_l,
+                        "rot": round(math.degrees(math.atan2(y2s - y1s, x2s - x1s)) % 360.0, 1),
+                        "tecla_comando": tecla_c,
+                        "tipo_ligacao": str(il.get("tipo_ligacao") or "Simples (1 Interruptor)"),
+                        "circuito_chave": circ_ch,
+                        "interruptores_ids": ints_il,
+                        "ambiente": amb_il,
+                        "grupo_cmd": g_cmd,
+                    })
+                    pts_luz_bim.append((mx_s, my_s, iz))
+            else:
+                tx, ty, tz = _bim_para_three(ix, iy, iz)
+                luzes_out.append({
+                    "id": str(il.get("id") or f"IL_{len(luzes_out)+1}"),
+                    "x": tx, "y": ty, "z": tz,
+                    "cor": _cor_temp_luz(il.get("temp_cor", "3000K")),
+                    "int": int_real,
+                    "dist": dist_real,
+                    "pot_w": round(pot_w, 1),
+                    "fluxo_lm": round(flx_tot, 0),
+                    "tipo": "lum",
+                    "subtipo": sub_l,
+                    "rot": round(float(il.get("rotacao_graus", 0.0)) % 360.0, 1),
+                    "tecla_comando": tecla_c,
+                    "tipo_ligacao": str(il.get("tipo_ligacao") or "Simples (1 Interruptor)"),
+                    "circuito_chave": circ_ch,
+                    "interruptores_ids": ints_il,
+                    "ambiente": amb_il,
+                    "grupo_cmd": g_cmd,
+                })
+                pts_luz_bim.append((ix, iy, iz))
 
         for gs in gs_list:
             if not gs.get("ativo", True) or not gs.get("tem_led_indireto", False):

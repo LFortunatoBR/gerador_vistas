@@ -327,8 +327,16 @@ _TEMPLATE_HTML_RCP = r"""
         p.push(`<rect x="${(-6*u).toFixed(3)}" y="${(-4.5*u).toFixed(3)}" width="${(12*u).toFixed(3)}" height="${(9*u).toFixed(3)}" fill="#f59e0b" stroke="${corB}" stroke-width="${(1.8*u).toFixed(4)}" />`);
         p.push(`</g>`);
       } else if (sub === 'linear') {
-        const hl = Math.max(0.25, Number(il.comprimento_m || 1.5) * 0.5);
-        p.push(`<line x1="${(-hl).toFixed(3)}" y1="0" x2="${hl.toFixed(3)}" y2="0" stroke="${corB}" stroke-width="${(4.0*u).toFixed(4)}" stroke-linecap="round" transform="rotate(${rot})" />`);
+        const ptsP = Array.isArray(il.pontos_path) ? il.pontos_path : [];
+        if (ptsP.length >= 2) {
+          const ptsLoc = ptsP.map(pt => `${(sx(pt[0]) - x).toFixed(3)},${(sy(pt[1]) - y).toFixed(3)}`).join(' ');
+          const tagSvg = il.fechado && ptsP.length >= 3 ? 'polygon' : 'polyline';
+          p.push(`<${tagSvg} points="${ptsLoc}" fill="none" stroke="rgba(250,204,21,0.28)" stroke-width="${(8.5*u).toFixed(4)}" stroke-linecap="round" stroke-linejoin="round" />`);
+          p.push(`<${tagSvg} points="${ptsLoc}" fill="none" stroke="${corB}" stroke-width="${(3.8*u).toFixed(4)}" stroke-linecap="round" stroke-linejoin="round" />`);
+        } else {
+          const hl = Math.max(0.25, Number(il.comprimento_m || 1.5) * 0.5);
+          p.push(`<line x1="${(-hl).toFixed(3)}" y1="0" x2="${hl.toFixed(3)}" y2="0" stroke="${corB}" stroke-width="${(4.0*u).toFixed(4)}" stroke-linecap="round" transform="rotate(${rot})" />`);
+        }
       } else if (sub === 'plafon') {
         const s = 9 * u;
         p.push(`<rect x="${(-s).toFixed(3)}" y="${(-s).toFixed(3)}" width="${(2*s).toFixed(3)}" height="${(2*s).toFixed(3)}" fill="rgba(250,204,21,0.25)" stroke="${corB}" stroke-width="${(2.0*u).toFixed(4)}" />`);
@@ -410,6 +418,10 @@ _TEMPLATE_HTML_RCP = r"""
       tensao: pDoc.getElementById('rcp-m-ten').value,
       qtd_no_ponto: parseInt(pDoc.getElementById('rcp-m-qtd').value || '1', 10) || 1,
       comprimento_m: parseFloat(pDoc.getElementById('rcp-m-comp').value) || 1.5,
+      formato_perfil: (pDoc.getElementById('rcp-m-fmt') && pDoc.getElementById('rcp-m-fmt').value) || 'Reto',
+      lado_a_m: parseFloat((pDoc.getElementById('rcp-m-la') && pDoc.getElementById('rcp-m-la').value) || pDoc.getElementById('rcp-m-comp').value) || 1.5,
+      lado_b_m: parseFloat((pDoc.getElementById('rcp-m-lb') && pDoc.getElementById('rcp-m-lb').value) || '1.0') || 1.0,
+      espelhar_perfil: Boolean(pDoc.getElementById('rcp-m-esp') && pDoc.getElementById('rcp-m-esp').checked),
       cx: parseFloat(pDoc.getElementById('rcp-m-cx').value) || 2.0,
       cy: parseFloat(pDoc.getElementById('rcp-m-cy').value) || 2.0,
       altura_z: parseFloat(pDoc.getElementById('rcp-m-z').value) || 2.7,
@@ -609,7 +621,17 @@ _TEMPLATE_HTML_RCP = r"""
         <div><label style="display:block;font-size:10.5px;color:#cbd5e1;">Comp(m):</label><input id="rcp-m-comp" type="number" step="0.1" value="${Number(il.comprimento_m || 1.5).toFixed(2)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:5px;padding:5px;text-align:center;" /></div>
       </div>
 
-      <div style="display:grid;grid-template-columns:1fr 1fr 0.8fr 0.8fr;gap:6px;margin-bottom:8px;">
+      <div style="background:#172554;padding:7px 9px;border-radius:7px;margin-bottom:8px;border:1px solid #38bdf8;display:${(il.subtipo === 'linear' || il.linear) ? 'block' : 'none'};">
+        <div style="font-size:11px;color:#fde047;font-weight:bold;margin-bottom:5px;">📐 Geometria do Perfil / Fita LED (Reto, Em L, Em U, Retangular ou DXF):</div>
+        <div style="display:grid;grid-template-columns:1.3fr 0.8fr 0.8fr 0.8fr;gap:6px;align-items:end;">
+          <div><label style="display:block;font-size:10px;color:#cbd5e1;">Formato:</label><select id="rcp-m-fmt" style="width:100%;background:#0f172a;color:#fde047;border:1px solid #38bdf8;border-radius:5px;padding:4px;font-weight:bold;">${optsHtml(DATA.formatos_perfil || ['Reto','Em L','Em U','Retangular','Traçado DXF / Livre'], il.formato_perfil || 'Reto')}</select></div>
+          <div><label style="display:block;font-size:10px;color:#cbd5e1;">Lado A (m):</label><input id="rcp-m-la" type="number" step="0.1" value="${Number(il.lado_a_m || il.comprimento_m || 1.5).toFixed(2)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:5px;padding:4px;text-align:center;" /></div>
+          <div><label style="display:block;font-size:10px;color:#cbd5e1;">Lado B (m):</label><input id="rcp-m-lb" type="number" step="0.1" value="${Number(il.lado_b_m || 1.0).toFixed(2)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:5px;padding:4px;text-align:center;" /></div>
+          <div style="padding-bottom:3px;"><label style="font-size:10.5px;color:#cbd5e1;cursor:pointer;"><input id="rcp-m-esp" type="checkbox" ${il.espelhar_perfil ? 'checked' : ''} /> Espelhar</label></div>
+        </div>
+      </div>
+
+            <div style="display:grid;grid-template-columns:1fr 1fr 0.8fr 0.8fr;gap:6px;margin-bottom:8px;">
         <div><label style="display:block;font-size:10.5px;color:#cbd5e1;">X (m):</label><input id="rcp-m-cx" type="number" step="0.05" value="${Number(il.cx).toFixed(3)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:5px;padding:5px;text-align:center;" /></div>
         <div><label style="display:block;font-size:10.5px;color:#cbd5e1;">Y (m):</label><input id="rcp-m-cy" type="number" step="0.05" value="${Number(il.cy).toFixed(3)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:5px;padding:5px;text-align:center;" /></div>
         <div><label style="display:block;font-size:10.5px;color:#cbd5e1;">Alt. Z:</label><input id="rcp-m-z" type="number" step="0.05" value="${Number(il.altura_z).toFixed(2)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:5px;padding:5px;text-align:center;" /></div>
@@ -747,8 +769,9 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
         if c1.button(f"🔄 Ler Luminárias do DXF ({len(layers_ilum_sel)} layer)", type="primary", use_container_width=True, key="btn_rcp_ext_dxf"):
             unid_s = str((cfg.get("entrada_dxf") or {}).get("unidade", "Metros (1.0)"))
             esc_s = 1.0 if "Metros" in unid_s else (0.01 if "Centímetros" in unid_s else 0.001)
+            dxf_src_rcp = st.session_state.get("dxf_bytes_raw") or st.session_state.dxf_bytes
             extraidas = mrcp.extrair_iluminacao_dxf(
-                st.session_state.dxf_bytes, layers_ilum_sel, escala=esc_s,
+                dxf_src_rcp, layers_ilum_sel, escala=esc_s,
                 ambientes=dados.get("ambientes", []), cfg_global=cfg, mdxf_mod=mdxf_mod,
             )
             mant, nov = mrcp.mesclar_iluminacao_extraida_no_projeto(dados, extraidas)
@@ -836,6 +859,7 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
         "modelos": modelos_disp,
         "catalogo_specs": {k: {"potencia_w": float(v.get("potencia_w", 10)), "fluxo_lm": float(v.get("fluxo_lm", 800)), "temp_cor": str(v.get("temp_cor", "3000K (Branco Quente)")), "tensao": str(v.get("tensao", "Bivolt")), "linear": bool(v.get("linear", False))} for k, v in cat_specs.items()},
         "tipos_ligacao": mrcp.OPCOES_TIPO_LIGACAO_ILUM,
+        "formatos_perfil": mrcp.OPCOES_FORMATO_PERFIL_LED,
         "temp_cores": mrcp.OPCOES_TEMP_COR_RCP,
         "quadros": quadros_disp,
         "lista_ambs": [a["nome"] for a in dados.get("ambientes", [])],
