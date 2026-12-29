@@ -62,6 +62,7 @@ PREFIXOS_WIDGETS_LIMPAR = (
     "txt_nome_proj_neon_sb",
     "rcp_",
     "cftv_",
+    "cad_rcp_",
 )
 
 
@@ -73,6 +74,7 @@ def garantir_estado_ui(cfg_global: dict) -> dict:
     ui.setdefault("reforma", {})
     ui.setdefault("eletrica", {})
     ui.setdefault("rcp", {})
+    ui.setdefault("caderno_rcp", {})
     ui.setdefault("macro_modulo", "🏛️ 1. Arquitetura & Legal")
     return ui
 
