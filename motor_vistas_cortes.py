@@ -775,6 +775,25 @@ def gerar_vista_ou_corte(
                 }
             )
 
+    # 0b. Corte completo do Gesso Complexo (sancas, rasgos, cortineiros, tabicas, ilhas) no plano v=0
+    corte_gesso_res = {"segmentos_corte": [], "hachuras_corte": [], "recortes_forro": [], "cotas_gesso": [], "textos_corte": []}
+    if mgl is not None and (not eh_fachada) and dados.get("gesso_complexo") and hasattr(mgl, "fatiar_gesso_em_corte_2d"):
+        try:
+            corte_gesso_res = mgl.fatiar_gesso_em_corte_2d(
+                dados,
+                cfg_global,
+                x1=x1, y1=y1, tx=tx, ty=ty, L_plano=L_plano,
+                eh_vista_interna=eh_vista_interna,
+                eh_fachada=eh_fachada,
+                amb_alvo=amb_alvo,
+            )
+            segmentos.extend(corte_gesso_res.get("segmentos_corte") or [])
+            if incluir_hachuras:
+                hachuras.extend(corte_gesso_res.get("hachuras_corte") or [])
+            textos.extend(corte_gesso_res.get("textos_corte") or [])
+        except Exception:
+            corte_gesso_res = {"segmentos_corte": [], "hachuras_corte": [], "recortes_forro": [], "cotas_gesso": [], "textos_corte": []}
+
     # 1. Forro de gesso (1,5 cm) e rótulos de ambientes (cortados vs atrás sujeitos a oclusão)
     for amb in dados.get("ambientes", []):
         if eh_vista_interna and amb_alvo and amb["nome"] != amb_alvo:
@@ -801,8 +820,15 @@ def gerar_vista_ou_corte(
             if abs(z_p - z_piso_base) > 0.002:
                 segmentos.append({"camada": "lajes_corte", "pts": [(ua, z_p), (ub, z_p)]})
             if tem_gesso:
-                segmentos.extend(_retangulo_linhas(ua, z_g0, ub, z_g1, "gesso_corte"))
-                add_hachura(ua, z_g0, ub, z_g1, "gesso")
+                rec_g_amb = [
+                    (ra, rb)
+                    for (an_r, ra, rb) in (corte_gesso_res.get("recortes_forro") or [])
+                    if (not an_r) or (normalizar_texto(an_r) == normalizar_texto(amb["nome"]))
+                ]
+                trechos_forro_u = _subtrair_intervalos_z(ua, ub, rec_g_amb) if rec_g_amb else [(ua, ub)]
+                for fa, fb in trechos_forro_u:
+                    segmentos.extend(_retangulo_linhas(fa, z_g0, fb, z_g1, "gesso_corte"))
+                    add_hachura(fa, z_g0, fb, z_g1, "gesso")
                 rot_amb = f"{amb['nome']} (PD={amb['altura_gesso']:.2f}m)"
             else:
                 pd_laje = max(0.10, z_laje_sup - z_p)
@@ -1118,8 +1144,8 @@ def gerar_vista_ou_corte(
         segmentos.extend(segs_corte_mov)
 
     if mgl is not None and (dados.get("gesso_complexo") or dados.get("iluminacao")):
-        itens_vista.extend(
-            mgl.projetar_gesso_luz_para_vista_2d(
+        try:
+            itens_gl = mgl.projetar_gesso_luz_para_vista_2d(
                 dados,
                 cfg_global,
                 proj_fn=proj,
@@ -1129,7 +1155,10 @@ def gerar_vista_ou_corte(
                 eh_fachada=eh_fachada,
                 amb_alvo=amb_alvo,
             )
-        )
+            if isinstance(itens_gl, list):
+                itens_vista.extend(itens_gl)
+        except Exception:
+            pass
 
     if mhvac is not None and dados.get("hvac"):
         itens_vista.extend(
@@ -1349,6 +1378,19 @@ def gerar_vista_ou_corte(
             )
 
         for it in grupo:
+            if it["kind"] != "texto_vista":
+                continue
+            ut_v, zt_v = float(it["u"]), float(it["z"])
+            if (not ocultar_ocultas) or occ_ativo is None or (not occ_ativo.contains(Point(ut_v, zt_v))):
+                textos.append({
+                    "camada": it.get("camada", "textos"),
+                    "u": ut_v,
+                    "z": zt_v,
+                    "texto": str(it.get("texto") or ""),
+                    "h": float(it.get("h", 0.055)),
+                })
+
+        for it in grupo:
             if it["kind"] != "esquadria":
                 continue
             e_min, e_max, z_ref, z_inf, z_sup, eh_porta, sol, alt, esq = it["data"]
@@ -1566,6 +1608,12 @@ def gerar_vista_ou_corte(
             if (ub_g - ua_g) >= 0.90 and all(abs(u_pd_int - u_ex) > 0.28 for u_ex in pos_cotas_usadas):
                 add_cota_v(u_pd_int, u_pd_int, z_p, z_teto_a, "PD")
                 pos_cotas_usadas.append(u_pd_int)
+
+    # 9b. Cotas verticais dos rebaixos/sancas de Gesso Complexo em corte
+    for (u_cg, u_ref_g, z0_g, z1_g, rot_g) in (corte_gesso_res.get("cotas_gesso") or []):
+        if all(abs(u_cg - u_ex) > 0.22 for u_ex in pos_cotas_usadas):
+            add_cota_v(u_cg, u_ref_g, z0_g, z1_g, rot_g)
+            pos_cotas_usadas.append(u_cg)
 
     # 10. Cotas de nível à esquerda (só mostra LAJE superior se ela existir!)
     niveis_esq = [(z_piso_base, f"N.P. {z_piso_base:+.2f}")]
@@ -1788,6 +1836,28 @@ def criar_figura_planta_2d_plotly(
                         name="Humanização (Blocos 2D)", hoverinfo="skip",
                     )
                 )
+
+    # Gesso Complexo na planta 2D (sancas, rasgos e LED indireto)
+    if mgl is not None and dados.get("gesso_complexo"):
+        gx_p, gy_p, glx, gly = [], [], [], []
+        for gs_p in dados.get("gesso_complexo", []):
+            if not isinstance(gs_p, dict) or not gs_p.get("ativo", True):
+                continue
+            try:
+                g2p = mgl.obter_geometria_2d_gesso(gs_p, dados)
+                for ring in g2p.get("poligonos_gesso") or []:
+                    gx_p.extend([pt[0] for pt in ring] + [None])
+                    gy_p.extend([pt[1] for pt in ring] + [None])
+                if gs_p.get("tem_led_indireto"):
+                    for s1, s2 in g2p.get("led_segmentos") or []:
+                        glx.extend([s1[0], s2[0], None])
+                        gly.extend([s1[1], s2[1], None])
+            except Exception:
+                continue
+        if gx_p:
+            fig.add_trace(go.Scatter(x=gx_p, y=gy_p, mode="lines", line=dict(color="#38bdf8", width=1.6), name="Gesso Complexo / Sancas", hoverinfo="skip"))
+        if glx:
+            fig.add_trace(go.Scatter(x=glx, y=gly, mode="lines", line=dict(color="#facc15", width=1.6, dash="dash"), name="LED Sanca", hoverinfo="skip"))
 
     # Iluminação e HVAC na planta 2D (quando cadastrados)
     il_ativos = [x for x in dados.get("iluminacao", []) if x.get("ativo", True)]
