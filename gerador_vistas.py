@@ -36,6 +36,7 @@ from motores import motor_eletrica_nbr5410 as mel
 from motores import motor_eletrica_cargas_circuitos as mcirc
 from motores import motor_gesso_iluminacao as mgl
 from motores import motor_planta_refletida_teto as mrcp
+from motores import motor_caderno_rcp_pdf as mrcp_pdf
 from motores import motor_cftv as mcftv
 from motores import motor_hidraulica as mhidro
 from motores import motor_humanizacao as mhum
@@ -3268,8 +3269,8 @@ else:
         _render_aba_cortes_inline()
     with t_cad:
         pschema.executar_aba_segura(
-            st, "Caderno Executivo PDF (A3)", ui_caderno.renderizar_aba_caderno_executivo,
-            dados, cfg, telhado_info, st.session_state.cortes_personalizados, _limpar_cache_lotes,
+            st, "Caderno Executivo PDF (A3)", mrcp_pdf.renderizar_aba_caderno_com_rcp,
+            st, ui_caderno, dados, cfg, telhado_info, st.session_state.cortes_personalizados, _limpar_cache_lotes,
         )
     with t_exp:
         _render_aba_export_inline()
