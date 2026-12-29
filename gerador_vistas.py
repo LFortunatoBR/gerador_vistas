@@ -1329,12 +1329,25 @@ with st.sidebar:
             c_s1, c_s2 = st.columns(2)
             if c_s1.button("💾 Salvar Agora", use_container_width=True, disabled=st.session_state.dados_planta is None):
                 payload = pproj.montar_payload_projeto_completo(st.session_state)
-                ok, msg = db.salvar_projeto_neon(st.session_state["nome_projeto_neon"], payload)
+                res_p = pproj.resumir_persistencia_projeto(payload)
+                try:
+                    ok, msg = db.salvar_projeto_neon(st.session_state["nome_projeto_neon"], payload)
+                except Exception as exc_sv:
+                    ok, msg = False, f"Erro ao gravar no Neon: {type(exc_sv).__name__}: {exc_sv}"
                 if ok:
+                    st.session_state["_autosave_erro_neon"] = ""
                     st.session_state["_autosave_hash_salvo"] = pproj.hash_payload_projeto(payload)
                     st.session_state["_autosave_json_bytes"] = pproj.serializar_payload_json_bytes(payload)
-                st.toast(msg)
-                (st.success if ok else st.error)(msg)
+                    det_sv = (
+                        f" ({res_p['luminarias']} lum., {res_p['lum_vinculadas']} ligadas, "
+                        f"{res_p['caixas_interruptor']} caixas int., {res_p['teclas_configuradas']} teclas indiv.)"
+                    )
+                    st.toast(f"{msg}{det_sv}", icon="✅")
+                    st.success(f"{msg}{det_sv}")
+                else:
+                    st.session_state["_autosave_erro_neon"] = str(msg)
+                    st.toast(msg, icon="🔴")
+                    st.error(msg)
 
             projs = db.listar_projetos_neon()
             if projs:
@@ -1774,9 +1787,11 @@ for i_mv, mv_chk in enumerate(dados["moveis"], start=1):
     mmov.normalizar_movel_dict(mv_chk, idx=i_mv)
 pschema.garantir_estrutura_projeto(dados, cfg)
 mcirc.normalizar_pontos_eletricos_seguro(dados, cfg, mel, cele_mod=_cele_mod)
+mrcp.normalizar_campos_rcp_iluminacao(dados)
 
 # Aplica imediatamente qualquer edição enviada pelo clique 3D ou plantas 2D interativas
 if _processar_comando_edicao_3d(dados):
+    pproj.executar_autosave_pos_edicao(st.session_state, db)
     st.rerun()
 
 ok_mov_2d, msg_mov_2d = mp2d.processar_comando_planta_moveis_2d(
@@ -1804,6 +1819,7 @@ if ult_hum != st.session_state.get("ultimo_cmd_hum_proc", ""):
 if ok_hum_2d:
     st.session_state.versao_editor_hum += 1
     _limpar_cache_lotes()
+    pproj.executar_autosave_pos_edicao(st.session_state, db)
     st.toast(msg_hum_2d, icon="🛋️")
     st.rerun()
 
@@ -1819,6 +1835,7 @@ if ok_rcp_2d:
     st.session_state.versao_editor_ilum += 1
     st.session_state.versao_editor_ele += 1
     _limpar_cache_lotes()
+    pproj.executar_autosave_pos_edicao(st.session_state, db)
     st.toast(msg_rcp_2d, icon="💡")
     st.rerun()
 
@@ -1834,6 +1851,7 @@ if ok_cftv_2d:
     st.session_state.versao_editor_cftv += 1
     st.session_state.versao_editor_ele += 1
     _limpar_cache_lotes()
+    pproj.executar_autosave_pos_edicao(st.session_state, db)
     st.toast(msg_cftv_2d, icon="📹")
     st.rerun()
 
@@ -3280,8 +3298,17 @@ else:
 # AUTO-SAVE AUTOMÁTICO (SESSÃO + NEON DB + BACKUP .BIM.JSON SEMPRE ATUALIZADO)
 # ==============================================================================
 _res_as = pproj.executar_autosave_pos_edicao(st.session_state, db)
-if placeholder_autosave_st is not None and _res_as.get("status"):
-    placeholder_autosave_st.caption(_res_as["status"])
+if placeholder_autosave_st is not None:
+    _pay_chk = pproj.montar_payload_projeto_completo(st.session_state)
+    _rp_live = pproj.resumir_persistencia_projeto(_pay_chk)
+    _res_txt = (
+        f"💡 {_rp_live['luminarias']} lum. ({_rp_live['lum_vinculadas']} ligadas) • "
+        f"🔴 {_rp_live['caixas_interruptor']} caixas ({_rp_live['teclas_configuradas']} teclas indiv.)"
+    )
+    if _res_as.get("erro_neon") or st.session_state.get("_autosave_erro_neon"):
+        placeholder_autosave_st.error(f"Neon: {_res_as.get('erro_neon') or st.session_state.get('_autosave_erro_neon')}\n\n{_res_txt}")
+    elif _res_as.get("status"):
+        placeholder_autosave_st.caption(f"{_res_as['status']}  \n{_res_txt}")
 if placeholder_dl_json is not None and _res_as.get("json_bytes"):
     _nome_dl_fim = _nome_seguro_arquivo(st.session_state.get("nome_projeto_neon") or "projeto_vistas")
     placeholder_dl_json.download_button(
