@@ -20,6 +20,7 @@ _CHAVES_VIS_3D = {
     "vis3d_hidro_ap": True,
     "vis3d_hidro_pecas": True,
     "vis3d_clash_mep": False,
+    "vis3d_cftv": True,
 }
 
 
@@ -80,6 +81,7 @@ def _filtrar_ativos_pavimento(pav: dict) -> dict:
         "hidro_nos": pav.get("hidro_nos", []),
         "hidro_pontos": [hp for hp in pav.get("hidro_pontos", []) if hp.get("ativo", True)],
         "hidro_ligacoes": [lg for lg in pav.get("hidro_ligacoes", []) if lg.get("ativo", True)],
+        "cftv_cameras": [cm for cm in pav.get("cftv_cameras", []) if cm.get("ativo", True)],
         "telhados": [
             t for t in pav.get("telhados", [])
             if t.get("ativo", True) and t.get("num_aguas") != "Sem Telhado"
@@ -261,13 +263,14 @@ def renderizar_aba_3d(
         ver_inf = c8.checkbox("⚡ Elét./Luz/AC", key="vis3d_infra")
         ver_hid = c9.checkbox("💧 Hidráulica", key="vis3d_hidro")
 
-        h1, h2, h3, h4, h5, h6 = st.columns(6)
+        h1, h2, h3, h4, h5, h6, h7 = st.columns(7)
         ver_haf = h1.checkbox("🔵 Tubos AF", key="vis3d_hidro_af", disabled=not ver_hid)
         ver_haq = h2.checkbox("🔴 Tubos AQ", key="vis3d_hidro_aq", disabled=not ver_hid)
         ver_hesg = h3.checkbox("🟤 Tubos ESG", key="vis3d_hidro_esg", disabled=not ver_hid)
         ver_hap = h4.checkbox("🟢 Tubos AP", key="vis3d_hidro_ap", disabled=not ver_hid)
-        ver_hpec = h5.checkbox("🚿 Nós/Peças/Caixas", key="vis3d_hidro_pecas", disabled=not ver_hid)
-        ver_clash = h6.checkbox("⚠️ Colisões MEP", key="vis3d_clash_mep")
+        ver_hpec = h5.checkbox("🚿 Nós/Peças", key="vis3d_hidro_pecas", disabled=not ver_hid)
+        ver_cftv = h6.checkbox("📹 CFTV", key="vis3d_cftv")
+        ver_clash = h7.checkbox("⚠️ Colisões", key="vis3d_clash_mep")
         for _k_vis in _CHAVES_VIS_3D:
             vis_cfg[_k_vis] = bool(st.session_state.get(_k_vis, _CHAVES_VIS_3D[_k_vis]))
 
@@ -301,6 +304,8 @@ def renderizar_aba_3d(
             camadas_ocultas.add("hidro_ap")
         if not ver_hpec:
             camadas_ocultas.update({"hidro_equipamentos", "hidro_pontos"})
+    if not ver_cftv:
+        camadas_ocultas.add("cftv")
     if not ver_clash:
         camadas_ocultas.add("colisoes_mep")
 
