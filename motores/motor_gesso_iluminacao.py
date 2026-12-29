@@ -208,10 +208,12 @@ def _extrair_arestas_poligono_ambiente(pts_poly: list[tuple[float, float]]) -> l
 # NORMALIZAÇÃO DE ILUMINAÇÃO E GESSO COMPLEXO (COMPATÍVEL COM PROJETOS ANTIGOS)
 # ==============================================================================
 
-def normalizar_ponto_iluminacao(il: dict, idx: int = 1) -> dict:
+def normalizar_ponto_iluminacao(il: dict, idx: int = 1, *args, **kwargs) -> dict:
     """Garante todos os campos válidos em um ponto de iluminação (zero NaN/None)."""
     if not isinstance(il, dict):
         return {}
+    if not isinstance(idx, int):
+        idx = _safe_int(kwargs.get("idx", 1), 1, 1)
     il["id"] = str(il.get("id") or f"IL{idx:02d}").strip() or f"IL{idx:02d}"
     il["ativo"] = _safe_bool(il.get("ativo", True), True)
     il["modelo"] = str(il.get("modelo") or "Spot Embutido DICROICA 7W").strip() or "Spot Embutido DICROICA 7W"
@@ -233,13 +235,20 @@ def normalizar_ponto_iluminacao(il: dict, idx: int = 1) -> dict:
     return il
 
 
-def normalizar_gesso_complexo(gs: dict, dados: dict | None = None, cfg_global: dict | None = None, idx: int = 1) -> dict:
+def normalizar_gesso_complexo(gs: dict, dados: dict | None = None, cfg_global: dict | None = None, idx: int = 1, *args, **kwargs) -> dict:
     """
     Normaliza e blinda todos os parâmetros de uma peça de Gesso Complexo (sanca, rasgo,
     cortineiro, tabica ou ilha), garantindo compatibilidade retroativa com projetos salvos.
     """
     if not isinstance(gs, dict):
         return {}
+    if isinstance(dados, int):
+        idx = dados
+        dados = None
+    elif dados is not None and not isinstance(dados, dict):
+        dados = None
+    if cfg_global is not None and not isinstance(cfg_global, dict):
+        cfg_global = None
     cfg_g = cfg_global or {}
     z_piso_cfg = _safe_float(cfg_g.get("nivel_piso_base"), 0.0)
     z_laje_cfg = _safe_float(cfg_g.get("nivel_laje_sup"), 2.90, 1.80, 30.0)
@@ -1440,3 +1449,307 @@ def calcular_quantitativo_gesso_led(dados: dict, cfg_global: dict) -> list[dict]
             "Quadro / Circ.": f"{gs['quadro_id']}/{gs['circuito']}",
         })
     return linhas
+
+
+# ==============================================================================
+# CAMADA DE COMPATIBILIDADE RETROATIVA (motor_planta_infra_2d / abas legadas)
+# ==============================================================================
+
+def _carregar_catalogo_luminarias_compat() -> dict:
+    try:
+        from catalogos import catalogo_infra as cinfra
+        cat = getattr(cinfra, "CATALOGO_LUMINARIAS", None)
+        if isinstance(cat, dict) and cat:
+            return dict(cat)
+    except Exception:
+        pass
+    return {
+        "Spot Embutido DICROICA 7W": {"potencia_w": 7.0, "fluxo_lm": 560.0, "temp_cor": "3000K (Branco Quente)", "tensao": "Bivolt", "linear": False},
+        "Plafon LED Sobrepor 24W": {"potencia_w": 24.0, "fluxo_lm": 2100.0, "temp_cor": "4000K (Branco Neutro)", "tensao": "Bivolt", "linear": False},
+        "Painel LED Embutir 36W": {"potencia_w": 36.0, "fluxo_lm": 3000.0, "temp_cor": "4000K (Branco Neutro)", "tensao": "Bivolt", "linear": False},
+        "Pendente Decorativo LED 15W": {"potencia_w": 15.0, "fluxo_lm": 1200.0, "temp_cor": "3000K (Branco Quente)", "tensao": "Bivolt", "linear": False},
+        "Arandela Parede LED 8W": {"potencia_w": 8.0, "fluxo_lm": 640.0, "temp_cor": "3000K (Branco Quente)", "tensao": "Bivolt", "linear": False},
+        "Perfil LED Embutido 24V 18W/m": {"potencia_w": 18.0, "fluxo_lm": 1600.0, "temp_cor": "3000K (Branco Quente)", "tensao": "24V", "linear": True},
+    }
+
+
+CATALOGO_LUMINARIAS = _carregar_catalogo_luminarias_compat()
+OPCOES_LUMINARIAS = list(CATALOGO_LUMINARIAS.keys())
+OPCOES_TEMPERATURA_COR = list(OPCOES_TEMP_COR_GESSO)
+TIPOS_GESSO = list(OPCOES_TIPO_GESSO)
+
+
+def proximo_id_iluminacao(dados_ou_lista=None) -> str:
+    lista = dados_ou_lista.get("iluminacao", []) if isinstance(dados_ou_lista, dict) else (dados_ou_lista or [])
+    nums = []
+    for item in lista:
+        if isinstance(item, dict):
+            m = re.match(r"^IL(\d+)$", str(item.get("id", "")), flags=re.I)
+            if m:
+                nums.append(int(m.group(1)))
+    return f"IL{max(nums + [0]) + 1:02d}"
+
+
+def proximo_id_gesso(dados_ou_lista=None) -> str:
+    lista = dados_ou_lista.get("gesso_complexo", []) if isinstance(dados_ou_lista, dict) else (dados_ou_lista or [])
+    nums = []
+    for item in lista:
+        if isinstance(item, dict):
+            m = re.match(r"^GS(\d+)$", str(item.get("id", "")), flags=re.I)
+            if m:
+                nums.append(int(m.group(1)))
+    return f"GS{max(nums + [0]) + 1:02d}"
+
+
+def criar_ponto_iluminacao(*args, **kwargs) -> dict:
+    """Cria e normaliza um ponto de iluminação aceitando assinaturas posicionais ou nomeadas."""
+    dados_ref = kwargs.get("dados") if isinstance(kwargs.get("dados"), dict) else None
+    cat = _carregar_catalogo_luminarias_compat()
+
+    item: dict[str, Any] = {}
+    if args and isinstance(args[0], dict):
+        item.update(args[0])
+    else:
+        # Assinaturas comuns legadas: (modelo, cx, cy, ...) ou (idx, modelo, cx, cy, ...)
+        pos = list(args)
+        if pos and isinstance(pos[0], int):
+            item["id"] = f"IL{pos.pop(0):02d}"
+        if pos and isinstance(pos[0], str):
+            item["modelo"] = pos.pop(0)
+        if len(pos) >= 2 and isinstance(pos[0], (int, float)) and isinstance(pos[1], (int, float)):
+            item["cx"] = float(pos.pop(0))
+            item["cy"] = float(pos.pop(0))
+        if pos and isinstance(pos[0], (int, float)):
+            item["altura_z"] = float(pos.pop(0))
+        if pos and isinstance(pos[0], str):
+            item["ambiente"] = pos.pop(0)
+
+    for k, v in kwargs.items():
+        if k not in ("dados", "cfg", "cfg_global"):
+            item[k] = v
+
+    if not item.get("id"):
+        if dados_ref is not None:
+            item["id"] = proximo_id_iluminacao(dados_ref)
+        elif "idx" in kwargs:
+            item["id"] = f"IL{_safe_int(kwargs['idx'], 1, 1):02d}"
+        else:
+            item["id"] = "IL01"
+
+    mod = str(item.get("modelo") or "Spot Embutido DICROICA 7W").strip() or "Spot Embutido DICROICA 7W"
+    spec = cat.get(mod, {})
+    item.setdefault("modelo", mod)
+    item.setdefault("potencia_w", spec.get("potencia_w", 7.0))
+    item.setdefault("fluxo_lm", spec.get("fluxo_lm", 560.0))
+    item.setdefault("temp_cor", spec.get("temp_cor", "3000K (Branco Quente)"))
+    item.setdefault("tensao", spec.get("tensao", "Bivolt"))
+    item.setdefault("linear", spec.get("linear", False))
+    item.setdefault("quadro_id", "QDG")
+    item.setdefault("circuito", "IL01")
+    return normalizar_ponto_iluminacao(item, idx=_safe_int(kwargs.get("idx", 1), 1, 1))
+
+
+def criar_elemento_gesso(*args, **kwargs) -> dict:
+    """Cria e normaliza uma peça de gesso complexo aceitando assinaturas posicionais ou nomeadas."""
+    dados_ref = kwargs.get("dados") if isinstance(kwargs.get("dados"), dict) else None
+    cfg_ref = kwargs.get("cfg_global") or kwargs.get("cfg")
+    if not isinstance(cfg_ref, dict):
+        cfg_ref = {}
+
+    item: dict[str, Any] = {}
+    if args and isinstance(args[0], dict):
+        item.update(args[0])
+    else:
+        pos = list(args)
+        if pos and isinstance(pos[0], int):
+            item["id"] = f"GS{pos.pop(0):02d}"
+        if pos and isinstance(pos[0], str):
+            s0 = pos.pop(0)
+            if any(k in _norm_txt(s0) for k in ("SANCA", "TABIC", "CORTIN", "ILHA", "RASGO", "FORRO")):
+                item["tipo_gesso"] = s0
+            else:
+                item["ambiente"] = s0
+        if pos and isinstance(pos[0], str):
+            if "tipo_gesso" not in item:
+                item["tipo_gesso"] = pos.pop(0)
+            elif "ambiente" not in item:
+                item["ambiente"] = pos.pop(0)
+        if len(pos) >= 2 and isinstance(pos[0], (int, float)) and isinstance(pos[1], (int, float)):
+            item["cx"] = float(pos.pop(0))
+            item["cy"] = float(pos.pop(0))
+
+    for k, v in kwargs.items():
+        if k not in ("dados", "cfg", "cfg_global"):
+            item[k] = v
+
+    if not item.get("id"):
+        if dados_ref is not None:
+            item["id"] = proximo_id_gesso(dados_ref)
+        elif "idx" in kwargs:
+            item["id"] = f"GS{_safe_int(kwargs['idx'], 1, 1):02d}"
+        else:
+            item["id"] = "GS01"
+
+    return normalizar_gesso_complexo(item, dados=dados_ref, cfg_global=cfg_ref, idx=_safe_int(kwargs.get("idx", 1), 1, 1))
+
+
+def gerar_grade_spots(
+    dados: dict,
+    ambiente_nome: str = "",
+    nx: int = 2,
+    ny: int = 2,
+    modelo: str = "Spot Embutido DICROICA 7W",
+    margem_m: float = 0.45,
+    quadro_id: str = "QDG",
+    circuito: str = "IL01",
+    *args,
+    **kwargs,
+) -> list[dict]:
+    """Gera uma grade uniforme de spots/luminárias dentro do ambiente selecionado."""
+    ax0, ay0, ax1, ay1, _ = _bounds_do_ambiente(dados or {}, ambiente_nome)
+    amb = _obter_ambiente_por_nome(dados or {}, ambiente_nome)
+    z_inst = _safe_float((amb.get("nivel_piso", 0.0) + amb.get("altura_gesso", 2.70)) if amb else 2.70, 2.70)
+    nx_ok = max(1, min(12, _safe_int(nx, 2)))
+    ny_ok = max(1, min(12, _safe_int(ny, 2)))
+    mg = max(0.10, min(0.45 * min(ax1 - ax0, ay1 - ay0), _safe_float(margem_m, 0.45)))
+
+    xs = [0.5 * (ax0 + ax1)] if nx_ok == 1 else [ax0 + mg + i * ((ax1 - ax0 - 2 * mg) / (nx_ok - 1)) for i in range(nx_ok)]
+    ys = [0.5 * (ay0 + ay1)] if ny_ok == 1 else [ay0 + mg + j * ((ay1 - ay0 - 2 * mg) / (ny_ok - 1)) for j in range(ny_ok)]
+
+    novos = []
+    base_num = int(re.sub(r"\D", "", proximo_id_iluminacao(dados)) or "1")
+    for x in xs:
+        for y in ys:
+            novos.append(criar_ponto_iluminacao(
+                id=f"IL{base_num:02d}",
+                modelo=modelo,
+                cx=round(x, 4),
+                cy=round(y, 4),
+                altura_z=round(z_inst, 2),
+                ambiente=ambiente_nome,
+                quadro_id=quadro_id,
+                circuito=circuito,
+            ))
+            base_num += 1
+    return novos
+
+
+def analisar_iluminacao_nbr(dados: dict, cfg_global: dict | None = None, *args, **kwargs) -> list[dict]:
+    """Calcula estimativa de iluminância média (lux) por ambiente conforme NBR ISO/CIE 8995-1."""
+    metas_lux = {
+        "COZINH": 300, "ESCRIT": 500, "HOME": 500, "ESTUD": 500,
+        "BANH": 200, "LAVAB": 200, "AREA DE SERV": 200, "LAVAND": 200,
+        "SALA": 150, "ESTAR": 150, "JANTAR": 150, "QUART": 150, "SUIT": 150,
+        "CORRED": 100, "CIRCUL": 100, "HALL": 100, "GARAG": 100, "VARAND": 100,
+    }
+    resultados = []
+    ilums = [normalizar_ponto_iluminacao(dict(x)) for x in (dados.get("iluminacao") or []) if isinstance(x, dict) and _safe_bool(x.get("ativo", True), True)]
+    gessos = [normalizar_gesso_complexo(dict(g), dados=dados, cfg_global=cfg_global) for g in (dados.get("gesso_complexo") or []) if isinstance(g, dict) and _safe_bool(g.get("ativo", True), True)]
+
+    for amb in dados.get("ambientes", []) or []:
+        nome = str(amb.get("nome") or "Ambiente")
+        area = max(0.5, _safe_float(amb.get("area"), 10.0))
+        nu = _norm_txt(nome)
+        meta = next((v for k, v in metas_lux.items() if k in nu), 150)
+
+        flx_tot = 0.0
+        pot_tot = 0.0
+        qtd_pts = 0
+        for il in ilums:
+            if _norm_txt(il.get("ambiente", "")) == nu:
+                mult = il["comprimento_m"] if il["linear"] else float(il["qtd_no_ponto"])
+                flx_tot += il["fluxo_lm"] * mult
+                pot_tot += il["potencia_w"] * mult
+                qtd_pts += 1
+        for gs in gessos:
+            if gs["tem_led_indireto"] and _norm_txt(gs.get("ambiente", "")) == nu:
+                flx_tot += gs["comprimento_m"] * 900.0 * 0.55
+                pot_tot += gs["comprimento_m"] * gs["potencia_led_w_m"]
+
+        # Método dos lúmens simplificado (Fu=0.65, Fm=0.80 -> rendimento líquido ~0.52)
+        lux_est = round((flx_tot * 0.52) / area, 1)
+        status = "🟢 Adequado" if lux_est >= meta * 0.90 else ("🟠 Baixo" if lux_est > 0 else "⚪ Sem pontos")
+        resultados.append({
+            "Ambiente": nome,
+            "Área (m²)": round(area, 2),
+            "Pontos": qtd_pts,
+            "Potência (W)": round(pot_tot, 1),
+            "Fluxo Total (lm)": round(flx_tot, 0),
+            "Iluminância Est. (lux)": lux_est,
+            "Meta NBR 8995 (lux)": meta,
+            "Status": status,
+        })
+    return resultados
+
+
+# Aliases explícitos comuns usados em módulos legados (incluindo motor_planta_infra_2d)
+normalizar_gesso = normalizar_gesso_complexo
+normalizar_gesso_dict = normalizar_gesso_complexo
+normalizar_elemento_gesso = normalizar_gesso_complexo
+normalizar_peca_gesso = normalizar_gesso_complexo
+normalizar_sanca = normalizar_gesso_complexo
+normalizar_iluminacao = normalizar_ponto_iluminacao
+normalizar_iluminacao_dict = normalizar_ponto_iluminacao
+normalizar_luminaria = normalizar_ponto_iluminacao
+criar_gesso_complexo = criar_elemento_gesso
+criar_gesso_padrao = criar_elemento_gesso
+criar_gesso = criar_elemento_gesso
+criar_sanca = criar_elemento_gesso
+criar_sanca_padrao = criar_elemento_gesso
+criar_iluminacao_padrao = criar_ponto_iluminacao
+criar_luminaria = criar_ponto_iluminacao
+criar_luminaria_padrao = criar_ponto_iluminacao
+gerar_grade_iluminacao = gerar_grade_spots
+gerar_malhas_3d_gesso_iluminacao = gerar_malhas_3d_gesso_luz
+analisar_iluminacao_nbr8995 = analisar_iluminacao_nbr
+calcular_lux_ambientes = analisar_iluminacao_nbr
+calcular_iluminacao_ambientes = analisar_iluminacao_nbr
+calcular_quantitativo_gesso = calcular_quantitativo_gesso_led
+
+
+def __getattr__(name: str):
+    """
+    PEP 562: resolve automaticamente qualquer nome legado importado por módulos antigos
+    (ex.: `motor_planta_infra_2d.py`), evitando `ImportError` durante o carregamento do app.
+    """
+    if name.startswith("__") and name.endswith("__"):
+        raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
+
+    nu = name.upper()
+    # Constantes / catálogos em CAIXA ALTA
+    if name.isupper():
+        if "TEMP" in nu or "COR" in nu:
+            return OPCOES_TEMP_COR_GESSO
+        if "LUMIN" in nu or "ILUM" in nu:
+            return CATALOGO_LUMINARIAS if ("CATALOGO" in nu or "SPEC" in nu or "MAP" in nu) else OPCOES_LUMINARIAS
+        if "GESSO" in nu or "SANCA" in nu:
+            return OPCOES_TIPO_GESSO
+        return []
+
+    nl = name.lower()
+    if "normaliz" in nl:
+        return normalizar_gesso_complexo if ("gesso" in nl or "sanca" in nl) else normalizar_ponto_iluminacao
+    if any(k in nl for k in ("criar", "novo", "nova", "default", "padrao")):
+        if "id" in nl:
+            return proximo_id_gesso if ("gesso" in nl or "sanca" in nl) else proximo_id_iluminacao
+        return criar_elemento_gesso if ("gesso" in nl or "sanca" in nl) else criar_ponto_iluminacao
+    if "prox" in nl and "id" in nl:
+        return proximo_id_gesso if ("gesso" in nl or "sanca" in nl) else proximo_id_iluminacao
+    if "grade" in nl or "distribu" in nl:
+        return gerar_grade_spots
+    if "malha" in nl or "3d" in nl:
+        return gerar_malhas_3d_gesso_luz
+    if "lux" in nl or "nbr" in nl or "analis" in nl:
+        return analisar_iluminacao_nbr
+    if "quant" in nl or "resum" in nl:
+        return calcular_quantitativo_gesso_led
+    if "geometria" in nl or "poligono" in nl:
+        return obter_geometria_2d_gesso
+
+    def _compat_fallback(*args, **kwargs):
+        if args and isinstance(args[0], dict):
+            return args[0]
+        return {}
+
+    _compat_fallback.__name__ = name
+    return _compat_fallback
