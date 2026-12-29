@@ -7,6 +7,11 @@ from catalogos import catalogo_eletrica as cele
 from motores import motor_eletrica_nbr5410 as mel
 from motores import motor_eletrica_cargas_circuitos as mcirc
 
+try:
+    from motores import motor_planta_refletida_teto as mrcp
+except Exception:
+    mrcp = None
+
 
 def _prox_num_qds(quadros: list[dict]) -> int:
     nums = []
@@ -24,6 +29,8 @@ def renderizar_aba_eletrica_nbr5410(
 ) -> None:
     """Aba completa de Circuitos, Dimensionamento Elétrico, Quadros de Luz e Checagem ABNT NBR 5410."""
     ce = mel._obter_cfg_eletrica(cfg)
+    if mrcp is not None:
+        mrcp.normalizar_campos_rcp_iluminacao(dados)
     mcirc.normalizar_pontos_eletricos_seguro(dados, cfg, mel, cele_mod=cele)
 
     st.subheader("⚡ Análise, Circuitos e Dimensionamento Elétrico (ABNT NBR 5410)")
@@ -314,9 +321,12 @@ def renderizar_aba_eletrica_nbr5410(
         sys_info = cele.INFO_SISTEMA_FORNECIMENTO[ce["sistema_fornecimento"]]
         tensoes_disp = sorted(set(list(sys_info["tensoes_disp"]) + [110]))
 
-        tp_tom, tp_luz, tp_ac, tp_cat = st.tabs(
+        caixas_int_disp = mrcp.obter_interruptores_planta(dados) if mrcp is not None else []
+        n_teclas_tot_el = sum(len(x.get("teclas_config") or []) for x in caixas_int_disp)
+        tp_tom, tp_int, tp_luz, tp_ac, tp_cat = st.tabs(
             [
-                f"🔌 Tomadas & Interruptores ({len(dados.get('eletrica', []))})",
+                f"🔌 Tomadas & Caixas 4x2/4x4 ({len(dados.get('eletrica', []))})",
+                f"🔘 Interruptores por Tecla ({len(caixas_int_disp)} cx • {n_teclas_tot_el} teclas)",
                 f"💡 Pontos de Iluminação ({len(dados.get('iluminacao', []))})",
                 f"❄️ Ares-Condicionados ({sum(1 for x in dados.get('hvac', []) if x.get('tipo') != 'condensadora')})",
                 f"📚 Catálogo de Equipamentos ({len(cele.OPCOES_EQUIPAMENTOS_ELETRICOS)} itens)",
@@ -361,6 +371,7 @@ def renderizar_aba_eletrica_nbr5410(
                             "equipamento": mcirc.EQUIP_SEM_CARGA if mcirc.eh_ponto_sem_carga(el) else el.get("equipamento", cele.OPCOES_EQUIPAMENTOS_ELETRICOS[0]),
                             "potencia_w": None if mcirc.eh_ponto_sem_carga(el) else float(el.get("potencia_w", 100.0)),
                             "tensao_str": _fmt_tensao_tab(el),
+                            "teclas_quadros": "—" if mcirc.eh_ponto_sem_carga(el) else mcirc.resumir_teclas_caixa_texto(dados, el, ids_q_ativos=ids_q_disp),
                             "comando_iluminacao": "" if mcirc.eh_ponto_sem_carga(el) else str(el.get("comando_iluminacao") or ""),
                             "comanda_exaustor": False if mcirc.eh_ponto_sem_carga(el) else bool(el.get("comanda_exaustor", False)),
                             "obs": str(el.get("obs") or ""),
@@ -387,6 +398,7 @@ def renderizar_aba_eletrica_nbr5410(
                         "equipamento": st.column_config.SelectboxColumn("Equipamento Conectado", options=op_equip_ele),
                         "potencia_w": st.column_config.NumberColumn("Carga Máx. (W)", min_value=0.0, max_value=20000.0, step=10.0, format="%.0f"),
                         "tensao_str": st.column_config.SelectboxColumn("Tensão (V)", options=op_tens_str),
+                        "teclas_quadros": st.column_config.TextColumn("Teclas Indiv. (Quadros/Circs.)", disabled=True, help="Configure quadro e tipo individual de cada tecla na aba '🔘 Interruptores por Tecla' ou na RCP."),
                         "comando_iluminacao": st.column_config.SelectboxColumn("Comanda Iluminação", options=op_ilum_proj),
                         "comanda_exaustor": st.column_config.CheckboxColumn("Exaustor?"),
                         "obs": st.column_config.TextColumn("Observação / Ponto de Apoio", help="Ex.: apoio bancada de estudos, TV sala, cabeceira..."),
@@ -488,12 +500,152 @@ def renderizar_aba_eletrica_nbr5410(
                             el_i["potencia_w"] = mcirc.potencia_padrao_ponto_por_tomada(el_i, criterio=crit_at, cele_mod=cele)
                         else:
                             el_i["potencia_w"] = round(pw_nv, 1)
+                    if mcirc.eh_caixa_somente_interruptor(el_i, cele_mod=cele) and isinstance(el_i.get("teclas_config"), list) and el_i["teclas_config"]:
+                        el_i["potencia_w"] = 0.0
 
                 if houve_troca_eq:
                     st.session_state["versao_editor_ele"] = st.session_state.get("versao_editor_ele", 0) + 1
                     st.rerun()
             else:
                 st.info("Nenhum ponto elétrico (4x2/4x4) encontrado na planta atual.")
+
+        with tp_int:
+            st.caption(
+                "Configure o **Quadro de Luz de origem**, o **Circuito**, a **Tecla** e o **Tipo de Ligação** "
+                "(**Simples**, **Simples em Série**, **Three-Way Simples / Série**, **Four-Way Simples / Série**) "
+                "de **cada interruptor individualmente** dentro das caixas 4x2 e 4x4. "
+                "Qualquer alteração aqui atualiza automaticamente as luminárias vinculadas, a Planta Refletida de Teto (RCP), "
+                "as tabelas de circuitos/quadros NBR 5410 e o dimensionamento dos conduítes (incluindo retornos 3-Way e 4-Way)."
+            )
+            if mrcp is not None and caixas_int_disp:
+                ilums_map_el = {il["id"]: il for il in dados.get("iluminacao", []) if il.get("ativo", True)}
+                linhas_tc = []
+                meta_tc = []
+                for sw in caixas_int_disp:
+                    el_sw = next((x for x in dados.get("eletrica", []) if x["id"] == sw["id"]), None)
+                    slots_sw = mrcp.obter_teclas_config_caixa(dados, el_sw) if el_sw else list(sw.get("teclas_config") or [])
+                    for sl in slots_sw:
+                        pot_g = 0.0
+                        for lid in (sl.get("luminarias_ids") or []):
+                            il_o = ilums_map_el.get(lid)
+                            if il_o:
+                                pot_g += float(il_o.get("potencia_w", 10.0) or 10.0) * (
+                                    float(il_o.get("comprimento_m", 1.5) or 1.5) if il_o.get("linear") else float(il_o.get("qtd_no_ponto", 1) or 1)
+                                )
+                        linhas_tc.append({
+                            "caixa_id": sw["id"],
+                            "slot": int(sl["slot"]),
+                            "ambiente": sw.get("ambiente", ""),
+                            "caixa": sw.get("caixa", "4x2"),
+                            "quadro_id": sl["quadro_id"] if sl["quadro_id"] in ids_q_disp else ids_q_disp[0],
+                            "circuito": sl.get("circuito", "IL01"),
+                            "tecla": sl.get("tecla", ""),
+                            "tipo_ligacao": mrcp.normalizar_tipo_ligacao_rcp(sl.get("tipo_ligacao", "")),
+                            "parceiros": ", ".join(sl.get("parceiros_ids") or []) or "—",
+                            "luminarias": ", ".join(sl.get("luminarias_ids") or []) or "—",
+                            "pot_w": round(pot_g, 1),
+                        })
+                        meta_tc.append((sw["id"], int(sl["slot"]), list(sl.get("parceiros_ids") or []), list(sl.get("luminarias_ids") or [])))
+
+                ver_tc_el = int(st.session_state.get("versao_editor_ele", 0)) + int(st.session_state.get("versao_editor_ilum", 0)) + int(st.session_state.get("versao_editor_quadros", 0))
+                df_tc_all = pd.DataFrame(linhas_tc)
+                ed_tc_all = st.data_editor(
+                    df_tc_all,
+                    use_container_width=True,
+                    hide_index=True,
+                    key=f"ed_ele_teclas_all_v{ver_tc_el}",
+                    column_config={
+                        "caixa_id": st.column_config.TextColumn("Caixa", disabled=True),
+                        "slot": st.column_config.NumberColumn("Int. #", disabled=True, format="%d"),
+                        "ambiente": st.column_config.TextColumn("Ambiente", disabled=True),
+                        "caixa": st.column_config.TextColumn("Tipo", disabled=True),
+                        "quadro_id": st.column_config.SelectboxColumn("Quadro de Luz (Origem)", options=ids_q_disp),
+                        "circuito": st.column_config.TextColumn("Circuito"),
+                        "tecla": st.column_config.TextColumn("Tecla"),
+                        "tipo_ligacao": st.column_config.SelectboxColumn("Tipo de Ligação (Individual)", options=mrcp.OPCOES_TIPO_LIGACAO_ILUM),
+                        "parceiros": st.column_config.TextColumn("Parceiros (3W/4W)", disabled=True),
+                        "luminarias": st.column_config.TextColumn("Luminárias", disabled=True),
+                        "pot_w": st.column_config.NumberColumn("Pot. (W)", disabled=True, format="%.1f"),
+                    },
+                )
+                if st.button("💾 Aplicar Alterações de Quadro / Circuito / Tipo de Todas as Teclas", type="primary", use_container_width=True, key="btn_apply_all_teclas_ele"):
+                    por_cx_upd: dict[str, list[dict]] = {}
+                    for r_idx, row in ed_tc_all.iterrows():
+                        cx_id_r, sl_num_r, parcs_r, lums_r = meta_tc[r_idx]
+                        por_cx_upd.setdefault(cx_id_r, []).append({
+                            "slot": sl_num_r,
+                            "quadro_id": str(row["quadro_id"] or ids_q_disp[0]).strip(),
+                            "circuito": str(row["circuito"] or "IL01").strip().upper() or "IL01",
+                            "tecla": str(row["tecla"] or "").strip(),
+                            "tipo_ligacao": str(row["tipo_ligacao"] or mrcp.OPCOES_TIPO_LIGACAO_ILUM[0]),
+                            "parceiros_ids": parcs_r,
+                            "luminarias_ids": lums_r,
+                        })
+                    for cx_id_u, slots_u in por_cx_upd.items():
+                        mrcp.salvar_teclas_caixa_interruptor(dados, cx_id_u, slots_u)
+                    mcirc.sincronizar_teclas_interruptores_com_eletrica(dados, cfg, cele_mod=cele)
+                    st.session_state["versao_editor_ele"] = st.session_state.get("versao_editor_ele", 0) + 1
+                    st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
+                    if callable(limpar_cache_fn):
+                        limpar_cache_fn()
+                    st.toast(f"⚡ {len(por_cx_upd)} caixa(s) de interruptores sincronizadas com os quadros e circuitos NBR 5410!", icon="⚡")
+                    st.rerun()
+
+                with st.expander("🎛️ Editor Completo de 1 Caixa (Adicionar/Remover Teclas, Escolher Parceiros 3W/4W e Luminárias)", expanded=False):
+                    op_cx_el = [f"{sw['id']} ({sw['caixa']} • {sw['n_teclas']}T) — {sw['ambiente'] or sw['funcao']}" for sw in caixas_int_disp]
+                    idx_cx_el = st.selectbox("Selecione a caixa elétrica:", range(len(caixas_int_disp)), format_func=lambda i: op_cx_el[i], key="ele_sel_cx_indiv")
+                    sw_e = caixas_int_disp[idx_cx_el]
+                    el_e_ref = next((x for x in dados.get("eletrica", []) if x["id"] == sw_e["id"]), None)
+                    slots_e = mrcp.obter_teclas_config_caixa(dados, el_e_ref) if el_e_ref else list(sw_e.get("teclas_config") or [])
+                    qtd_t_e = st.number_input("Qtd. de Interruptores nesta Caixa:", 1, 12, len(slots_e), 1, key=f"ele_nt_{sw_e['id']}_v{ver_tc_el}")
+                    while len(slots_e) < int(qtd_t_e):
+                        slots_e.append({
+                            "slot": len(slots_e) + 1, "quadro_id": ids_q_disp[0], "circuito": "IL01",
+                            "tecla": "", "tipo_ligacao": mrcp.OPCOES_TIPO_LIGACAO_ILUM[0], "parceiros_ids": [], "luminarias_ids": [],
+                        })
+                    slots_e = slots_e[: int(qtd_t_e)]
+
+                    outros_el_opts = {f"{o['id']} ({o['ambiente'] or o['funcao']})": o["id"] for o in caixas_int_disp if o["id"] != sw_e["id"]}
+                    id_to_outro_el = {v: k for k, v in outros_el_opts.items()}
+                    lums_el_opts = {f"{il['id']} ({il.get('quadro_id', 'QDG')}/{il.get('circuito', 'IL01')} • {il.get('ambiente') or 'Geral'})": il["id"] for il in dados.get("iluminacao", []) if il.get("ativo", True)}
+                    id_to_lum_el = {v: k for k, v in lums_el_opts.items()}
+
+                    tabs_e_sw = st.tabs([f"🔘 Int. {s['slot']}" + (f" [{s['tecla']}]" if s.get("tecla") else "") + f" ({s['quadro_id']}/{s['circuito']})" for s in slots_e])
+                    slots_e_out = []
+                    for i_se, t_se in enumerate(tabs_e_sw):
+                        sl = slots_e[i_se]
+                        ke = f"ele_cx_{sw_e['id']}_s{i_se + 1}_v{ver_tc_el}"
+                        with t_se:
+                            c1, c2, c3, c4 = st.columns([1.0, 0.8, 0.6, 1.8])
+                            q_opts_e = list(dict.fromkeys(ids_q_disp + ([sl["quadro_id"]] if sl.get("quadro_id") else [])))
+                            q_v = c1.selectbox("Quadro de Luz:", q_opts_e, index=q_opts_e.index(sl["quadro_id"]) if sl.get("quadro_id") in q_opts_e else 0, key=f"{ke}_q")
+                            c_v = c2.text_input("Circuito:", value=str(sl.get("circuito") or "IL01"), key=f"{ke}_c")
+                            t_v = c3.text_input("Tecla:", value=str(sl.get("tecla") or ""), placeholder="auto", key=f"{ke}_t")
+                            tl_n = mrcp.normalizar_tipo_ligacao_rcp(sl.get("tipo_ligacao", ""))
+                            tl_v = c4.selectbox("Tipo de Ligação:", mrcp.OPCOES_TIPO_LIGACAO_ILUM, index=mrcp.OPCOES_TIPO_LIGACAO_ILUM.index(tl_n) if tl_n in mrcp.OPCOES_TIPO_LIGACAO_ILUM else 0, key=f"{ke}_tl")
+                            c5, c6 = st.columns([1.0, 1.5])
+                            p_def = [id_to_outro_el[x] for x in (sl.get("parceiros_ids") or []) if x in id_to_outro_el]
+                            p_sel = c5.multiselect("Parceiros (3-Way / 4-Way):", list(outros_el_opts.keys()), default=p_def, key=f"{ke}_p")
+                            l_def = [id_to_lum_el[x] for x in (sl.get("luminarias_ids") or []) if x in id_to_lum_el]
+                            l_sel = c6.multiselect("Luminárias comandadas:", list(lums_el_opts.keys()), default=l_def, key=f"{ke}_l")
+                            slots_e_out.append({
+                                "slot": i_se + 1, "quadro_id": q_v, "circuito": c_v.strip().upper() or "IL01",
+                                "tecla": t_v.strip(), "tipo_ligacao": tl_v,
+                                "parceiros_ids": [outros_el_opts[x] for x in p_sel if x in outros_el_opts],
+                                "luminarias_ids": [lums_el_opts[x] for x in l_sel if x in lums_el_opts],
+                            })
+                    if st.button(f"💾 Salvar Caixa {sw_e['id']} ({len(slots_e_out)} tecla(s))", type="primary", use_container_width=True, key=f"btn_ele_save_cx_{sw_e['id']}"):
+                        ok_e, msg_e = mrcp.salvar_teclas_caixa_interruptor(dados, sw_e["id"], slots_e_out, n_teclas_manual=int(qtd_t_e))
+                        if ok_e:
+                            mcirc.sincronizar_teclas_interruptores_com_eletrica(dados, cfg, cele_mod=cele)
+                            st.session_state["versao_editor_ele"] = st.session_state.get("versao_editor_ele", 0) + 1
+                            st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
+                            if callable(limpar_cache_fn):
+                                limpar_cache_fn()
+                            st.toast(msg_e, icon="⚡")
+                            st.rerun()
+            else:
+                st.info("Nenhuma caixa elétrica com interruptor detectada na planta.")
 
         with tp_luz:
             if dados.get("iluminacao"):
@@ -507,6 +659,8 @@ def renderizar_aba_eletrica_nbr5410(
                             "quadro_id": il.get("quadro_id", ids_q_disp[0]),
                             "circuito": il.get("circuito", "IL01"),
                             "potencia_w": round(float(il.get("potencia_w", 10.0)) * (float(il.get("comprimento_m", 1.0)) if il.get("linear") else float(il.get("qtd_no_ponto", 1))), 1),
+                            "interruptores": ", ".join(il.get("interruptores_ids") or []) or "—",
+                            "ligacao": f"{('[' + il['tecla_comando'] + '] ') if il.get('tecla_comando') else ''}{il.get('tipo_ligacao', 'Simples')}",
                             "obs": str(il.get("obs") or ""),
                         }
                         for il in dados["iluminacao"]
@@ -525,14 +679,31 @@ def renderizar_aba_eletrica_nbr5410(
                         "quadro_id": st.column_config.SelectboxColumn("Quadro", options=ids_q_disp),
                         "circuito": st.column_config.TextColumn("Circuito"),
                         "potencia_w": st.column_config.NumberColumn("Pot. Total (W)", disabled=True, format="%.1f"),
+                        "interruptores": st.column_config.TextColumn("Interruptores", disabled=True),
+                        "ligacao": st.column_config.TextColumn("Tecla / Ligação", disabled=True),
                         "obs": st.column_config.TextColumn("Observação / Ponto de Apoio", help="Ex.: apoio bancada de estudos, leitura cabeceira..."),
                     },
                 )
+                mudou_il_q = False
                 for i, row in ed_il_c.iterrows():
-                    dados["iluminacao"][i]["ativo"] = bool(row["ativo"])
-                    dados["iluminacao"][i]["quadro_id"] = str(row["quadro_id"])
-                    dados["iluminacao"][i]["circuito"] = str(row["circuito"] or "IL01").strip().upper()
-                    dados["iluminacao"][i]["obs"] = str(row.get("obs") or "").strip()
+                    il_cur = dados["iluminacao"][i]
+                    q_ant_i, c_ant_i = str(il_cur.get("quadro_id") or ""), str(il_cur.get("circuito") or "")
+                    q_nv_i = str(row["quadro_id"])
+                    c_nv_i = str(row["circuito"] or "IL01").strip().upper()
+                    il_cur["ativo"] = bool(row["ativo"])
+                    il_cur["quadro_id"] = q_nv_i
+                    il_cur["circuito"] = c_nv_i
+                    il_cur["obs"] = str(row.get("obs") or "").strip()
+                    if (q_nv_i != q_ant_i) or (c_nv_i != c_ant_i):
+                        mcirc.sincronizar_edicao_luminaria_para_teclas(dados, il_cur["id"], q_nv_i, c_nv_i)
+                        mudou_il_q = True
+                if mudou_il_q:
+                    if mrcp is not None:
+                        mrcp.sincronizar_comandos_nos_interruptores(dados)
+                    mcirc.sincronizar_teclas_interruptores_com_eletrica(dados, cfg, cele_mod=cele)
+                    st.session_state["versao_editor_ele"] = st.session_state.get("versao_editor_ele", 0) + 1
+                    st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
+                    st.rerun()
             else:
                 st.info("Nenhum ponto de iluminação cadastrado na aba **💡 Gesso Complexo & Iluminação** ainda.")
 
@@ -613,7 +784,7 @@ def renderizar_aba_eletrica_nbr5410(
             df_t1 = pd.DataFrame(analise["tabela_circuitos"])
             cols_t1 = [
                 "quadro_id", "circuito", "tipo", "ambientes", "composicao_pontos", "tipo_tomada_cabo",
-                "pontos", "equipamentos", "obs_pontos",
+                "pontos", "interruptores_teclas", "fiacao_comandos", "equipamentos", "obs_pontos",
                 "potencia_w", "pot_simultanea_w", "cap_circuito_w", "uso_simultaneo_pct",
                 "tensao_v", "fase", "distancia_m", "corrente_ib_a",
                 "disjuntor", "cabo_mm2", "dv_pct", "conduite_mm", "ocupacao_conduite_pct",
@@ -632,6 +803,8 @@ def renderizar_aba_eletrica_nbr5410(
                     "composicao_pontos": "Tomadas / Luzes no Circ.",
                     "tipo_tomada_cabo": "Tomada × Cabo Mín.",
                     "pontos": "IDs Atendidos",
+                    "interruptores_teclas": "Interruptores / Teclas no Circ.",
+                    "fiacao_comandos": "Fiação / Retornos (NBR 5410)",
                     "equipamentos": "Equipamentos / Cargas",
                     "obs_pontos": "Obs. / Pontos de Apoio",
                     "potencia_w": st.column_config.NumberColumn("Pot. Proj. (W)", format="%.0f"),
