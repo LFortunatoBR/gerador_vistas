@@ -62,8 +62,12 @@ _TEMPLATE_HTML_RCP = r"""
       __OPTS_QUADROS_LINK__
     </select>
     <input id="rcp-link-circ-cod" type="text" placeholder="Circ. (manter)" title="Opcional: código do circuito para todo o conjunto (ex: IL02, C12)" style="width:86px;background:#020617;color:#fde047;border:1px solid #38bdf8;border-radius:5px;padding:3px 6px;text-align:center;font-weight:bold;font-size:11.5px;" />
-    <select id="rcp-link-modelo" title="Modelo de luminária aplicado a TODAS as luminárias selecionadas" style="background:#0f172a;color:#4ade80;border:1px solid #22c55e;border-radius:5px;padding:3px 6px;font-size:11.5px;font-weight:bold;max-width:240px;">
+    <select id="rcp-link-modelo" onchange="rcpOnModeloLinkChange()" title="Modelo de luminária aplicado a TODAS as luminárias selecionadas" style="background:#0f172a;color:#4ade80;border:1px solid #22c55e;border-radius:5px;padding:3px 6px;font-size:11.5px;font-weight:bold;max-width:230px;">
       __OPTS_MODELOS_LINK__
+    </select>
+    <input id="rcp-link-pot" type="number" min="0.5" max="5000" step="0.5" placeholder="Pot. W (manter)" title="Opcional: potência em Watts (ou W/m p/ LED linear) aplicada a todas as luminárias selecionadas" style="width:102px;background:#020617;color:#4ade80;border:1px solid #22c55e;border-radius:5px;padding:3px 6px;text-align:center;font-weight:bold;font-size:11.5px;" />
+    <select id="rcp-link-cor" title="Opcional: temperatura de cor (K) aplicada a todas as luminárias selecionadas" style="background:#0f172a;color:#fde68a;border:1px solid #f59e0b;border-radius:5px;padding:3px 6px;font-size:11.5px;font-weight:bold;max-width:175px;">
+      __OPTS_COR_LINK__
     </select>
     <select id="rcp-link-circ" onchange="rcpSelecionarCircuitoHud()" style="background:#0f172a;color:#93c5fd;border:1px solid #475569;border-radius:5px;padding:3px 6px;font-size:11.5px;">
       __OPTS_CIRCS__
@@ -328,12 +332,27 @@ _TEMPLATE_HTML_RCP = r"""
     }
   }
 
+  window.rcpOnModeloLinkChange = function() {
+    const selM = document.getElementById('rcp-link-modelo');
+    const inpP = document.getElementById('rcp-link-pot');
+    if (!selM || !inpP) return;
+    const mod = selM.value;
+    const sp = mod && DATA.catalogo_specs ? DATA.catalogo_specs[mod] : null;
+    if (sp && sp.potencia_w) {
+      inpP.placeholder = `${Number(sp.potencia_w).toFixed(1)}W (padrão)`;
+    } else {
+      inpP.placeholder = 'Pot. W (manter)';
+    }
+  };
+
   window.rcpLimparSelecaoLink = function() {
     linkInts = []; linkLums = [];
-    ['rcp-link-circ', 'rcp-link-quadro', 'rcp-link-circ-cod', 'rcp-link-modelo', 'rcp-link-tecla'].forEach(id => {
+    ['rcp-link-circ', 'rcp-link-quadro', 'rcp-link-circ-cod', 'rcp-link-modelo', 'rcp-link-pot', 'rcp-link-cor', 'rcp-link-tecla'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.value = '';
     });
+    const inpP = document.getElementById('rcp-link-pot');
+    if (inpP) inpP.placeholder = 'Pot. W (manter)';
     atualizarLinkRes();
     desenhar();
   };
@@ -348,6 +367,10 @@ _TEMPLATE_HTML_RCP = r"""
     const selQ = document.getElementById('rcp-link-quadro');
     const inpCC = document.getElementById('rcp-link-circ-cod');
     const selM = document.getElementById('rcp-link-modelo');
+    const inpP = document.getElementById('rcp-link-pot');
+    const selCor = document.getElementById('rcp-link-cor');
+    const potRaw = inpP && inpP.value !== '' ? parseFloat(inpP.value) : null;
+    const potEnviar = (potRaw !== null && Number.isFinite(potRaw) && potRaw > 0) ? potRaw : null;
     enviarBridge({
       action: 'LINK_RCP_GROUP',
       tipo_ligacao: document.getElementById('rcp-link-tipo').value,
@@ -355,6 +378,8 @@ _TEMPLATE_HTML_RCP = r"""
       quadro_id: selQ ? selQ.value : '',
       circuito: inpCC ? inpCC.value.trim().toUpperCase() : '',
       modelo_luminaria: selM ? selM.value : '',
+      potencia_w: potEnviar,
+      temp_cor: selCor ? selCor.value : '',
       interruptores_ids: linkInts.slice(),
       luminarias_ids: linkLums.slice(),
       circuitos: circVal,
@@ -1357,6 +1382,9 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
     opts_mods_link = '<option value="">💡 Luminária (manter modelo atual)</option>' + "".join(
         f'<option value="{m}">💡 {m}</option>' for m in modelos_disp
     )
+    opts_cor_link = '<option value="">🌡️ Cor K (manter)</option>' + "".join(
+        f'<option value="{c}">🌡️ {c}</option>' for c in mrcp.OPCOES_TEMP_COR_RCP
+    )
     mods_led = [m for m in modelos_disp if bool(cat_specs[m].get("linear", False)) or any(k in m.upper() for k in ("PERFIL", "FITA", "LED"))] or modelos_disp
     opts_mods_led = "".join(f'<option value="{m}">{m}</option>' for m in mods_led)
     opts_circs = '<option value="">+ Selecionar Circuito inteiro...</option>' + "".join(
@@ -1373,6 +1401,7 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
         .replace("__OPTS_MODELOS_LED__", opts_mods_led)
         .replace("__OPTS_QUADROS_LINK__", opts_quadros_link)
         .replace("__OPTS_MODELOS_LINK__", opts_mods_link)
+        .replace("__OPTS_COR_LINK__", opts_cor_link)
         .replace("__JSON_RCP__", _safe_json(payload_rcp))
     )
     components.html(html_rcp, height=730)
@@ -1645,22 +1674,36 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
         )
         tecla_ms = c_lk4.text_input("Tecla (ex: a)", value="", placeholder="auto", key="rcp_txt_tecla_ms")
 
-        c_lk5, c_lk6, c_lk7 = st.columns([1.0, 0.8, 1.8])
+        c_lk5, c_lk6, c_lk7, c_lk8, c_lk9 = st.columns([0.95, 0.70, 1.55, 0.80, 1.15])
         quadro_ms_sel = c_lk5.selectbox(
-            "Quadro de Luz do conjunto:",
+            "Quadro de Luz:",
             options=["(Manter quadro atual)"] + quadros_disp,
             key="rcp_sel_quadro_ms",
         )
         circ_ms_cod = c_lk6.text_input(
-            "Circuito (opcional):",
+            "Circuito:",
             value="",
             placeholder="manter",
             key="rcp_txt_circ_ms",
         )
         mod_ms_sel = c_lk7.selectbox(
-            "Modelo de Luminária para todo o conjunto:",
+            "Modelo de Luminária (lote):",
             options=["(Manter modelo atual)"] + modelos_disp,
             key="rcp_sel_modelo_ms",
+        )
+        pot_ms_val = c_lk8.number_input(
+            "Pot. W (0=manter):",
+            min_value=0.0,
+            max_value=5000.0,
+            value=0.0,
+            step=0.5,
+            format="%.1f",
+            key="rcp_num_pot_ms",
+        )
+        cor_ms_sel = c_lk9.selectbox(
+            "Temp. Cor (K):",
+            options=["(Manter cor atual)"] + mrcp.OPCOES_TEMP_COR_RCP,
+            key="rcp_sel_cor_ms",
         )
 
         if st.button("💾 Aplicar Ligação ao Circuito / Luminárias", type="primary", use_container_width=True, key="btn_rcp_apply_ms"):
@@ -1677,6 +1720,8 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
                 quadro_id=None if quadro_ms_sel.startswith("(") else quadro_ms_sel,
                 circuito=circ_ms_cod.strip().upper() or None,
                 modelo_luminaria=None if mod_ms_sel.startswith("(") else mod_ms_sel,
+                potencia_w=float(pot_ms_val) if float(pot_ms_val) > 0.0 else None,
+                temp_cor=None if cor_ms_sel.startswith("(") else cor_ms_sel,
             )
             if ok_lk:
                 st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
