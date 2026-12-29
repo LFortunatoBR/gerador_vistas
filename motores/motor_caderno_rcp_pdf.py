@@ -477,12 +477,26 @@ def desenhar_prancha_rcp_no_canvas(
                     if it_obj:
                         _desenhar_curva(tx(it_obj["x"]), ty(it_obj["y"]), x2, y2, tag)
 
-    # 4. Pontos de Iluminação em Destaque Vetorial
+    # 4. Pontos de Iluminação em Destaque Vetorial (respeitando perfis LED em L, U, Retangular ou inclinados!)
     for il in ilum_ativas:
         x_p, y_p = tx(il["cx"]), ty(il["cy"])
         sub = il.get("subtipo") or mrcp.classificar_subtipo_luminaria(il.get("modelo", ""), bool(il.get("linear", False)))
-        comp_pt = float(il.get("comprimento_m", 1.5)) * pt_por_m
-        _desenhar_simbolo_luminaria_pdf(c, sub, x_p, y_p, float(il.get("rotacao_graus", 0.0)), comp_pt=comp_pt)
+        if sub == "linear" and il.get("pontos_path") and len(il["pontos_path"]) >= 2:
+            segs_l = mrcp.obter_segmentos_perfil_led(il)
+            c.saveState()
+            c.setLineCap(1)
+            c.setLineJoin(1)
+            for (sx1, sy1), (sx2, sy2) in segs_l:
+                c.setStrokeColor(colors.HexColor("#d97706"))
+                c.setLineWidth(2.6)
+                c.line(tx(sx1), ty(sy1), tx(sx2), ty(sy2))
+                c.setStrokeColor(colors.HexColor("#fef08a"))
+                c.setLineWidth(1.0)
+                c.line(tx(sx1), ty(sy1), tx(sx2), ty(sy2))
+            c.restoreState()
+        else:
+            comp_pt = float(il.get("comprimento_m", 1.5)) * pt_por_m
+            _desenhar_simbolo_luminaria_pdf(c, sub, x_p, y_p, float(il.get("rotacao_graus", 0.0)), comp_pt=comp_pt)
         tecla_s = f" [{il['tecla_comando']}]" if str(il.get("tecla_comando") or "").strip() else ""
         c.setFillColor(colors.HexColor("#0f172a"))
         c.setFont("Helvetica-Bold", 5.6)

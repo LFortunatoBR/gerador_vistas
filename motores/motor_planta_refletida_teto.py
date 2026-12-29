@@ -163,6 +163,331 @@ def classificar_subtipo_luminaria(modelo: str, linear: bool = False) -> str:
     return "spot"
 
 
+OPCOES_FORMATO_PERFIL_LED = [
+    "Reto",
+    "Em L",
+    "Em U",
+    "Retangular",
+    "Traçado DXF / Livre",
+]
+
+
+def _limpar_pontos_path(pts_raw: list, fechar_tol: float = 0.025) -> tuple[list[list[float]], bool]:
+    """Remove vértices duplicados consecutivos e detecta se o traçado fecha sobre o ponto inicial."""
+    pts: list[list[float]] = []
+    for p in (pts_raw or []):
+        if isinstance(p, (list, tuple)) and len(p) >= 2:
+            x, y = float(p[0]), float(p[1])
+            if not (math.isfinite(x) and math.isfinite(y)):
+                continue
+            if not pts or math.hypot(x - pts[-1][0], y - pts[-1][1]) > 1e-4:
+                pts.append([round(x, 4), round(y, 4)])
+    fechado = False
+    if len(pts) >= 3 and math.hypot(pts[0][0] - pts[-1][0], pts[0][1] - pts[-1][1]) <= fechar_tol:
+        pts.pop()
+        fechado = True
+    if len(pts) >= 3:
+        simp = [pts[0]]
+        for k in range(1, len(pts) - 1):
+            a, b, c = simp[-1], pts[k], pts[k + 1]
+            v1x, v1y = b[0] - a[0], b[1] - a[1]
+            v2x, v2y = c[0] - b[0], c[1] - b[1]
+            l1, l2 = math.hypot(v1x, v1y), math.hypot(v2x, v2y)
+            if l1 < 1e-4 or l2 < 1e-4:
+                continue
+            cross = abs(v1x * v2y - v1y * v2x) / (l1 * l2)
+            dot = (v1x * v2x + v1y * v2y) / (l1 * l2)
+            if cross < 0.012 and dot > 0.99:
+                continue
+            simp.append(b)
+        simp.append(pts[-1])
+        pts = simp
+    return pts, fechado
+
+
+def _comprimento_e_ponto_medio_path(pts: list[list[float]], fechado: bool = False) -> tuple[float, float, float, float]:
+    """Retorna (comprimento_total_m, mid_x, mid_y, ang_dominante_deg) ao longo do traçado real."""
+    if not pts or len(pts) < 2:
+        if pts:
+            return 0.0, pts[0][0], pts[0][1], 0.0
+        return 0.0, 0.0, 0.0, 0.0
+    segs = []
+    tot = 0.0
+    n = len(pts)
+    n_seg = n if (fechado and n >= 3) else (n - 1)
+    for k in range(n_seg):
+        p1, p2 = pts[k], pts[(k + 1) % n]
+        L = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
+        if L > 1e-4:
+            segs.append((p1, p2, L))
+            tot += L
+    if not segs or tot <= 1e-4:
+        return 0.0, pts[0][0], pts[0][1], 0.0
+
+    if fechado:
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        mx, my = 0.5 * (min(xs) + max(xs)), 0.5 * (min(ys) + max(ys))
+    else:
+        alvo = tot * 0.5
+        acum = 0.0
+        mx, my = segs[0][0][0], segs[0][0][1]
+        for p1, p2, L in segs:
+            if acum + L >= alvo:
+                t = (alvo - acum) / max(1e-6, L)
+                mx = p1[0] + (p2[0] - p1[0]) * t
+                my = p1[1] + (p2[1] - p1[1]) * t
+                break
+            acum += L
+
+    seg_max = max(segs, key=lambda s: s[2])
+    ang = math.degrees(math.atan2(seg_max[1][1] - seg_max[0][1], seg_max[1][0] - seg_max[0][0])) % 360.0
+    return round(tot, 3), round(mx, 4), round(my, 4), round(ang, 1)
+
+
+def _classificar_formato_path(pts: list[list[float]], fechado: bool) -> str:
+    n = len(pts)
+    if fechado:
+        return "Retangular" if n == 4 else "Traçado DXF / Livre"
+    if n <= 2:
+        return "Reto"
+    if n == 3:
+        return "Em L"
+    if n == 4:
+        return "Em U"
+    return "Traçado DXF / Livre"
+
+
+def gerar_pontos_path_por_formato(
+    cx: float,
+    cy: float,
+    formato: str,
+    lado_a: float = 1.5,
+    lado_b: float = 1.0,
+    rot_deg: float = 0.0,
+    espelhar: bool = False,
+) -> tuple[list[list[float]], bool, float]:
+    """Gera vértices 2D exatos para perfis LED nos formatos Reto, Em L, Em U ou Retangular com qualquer inclinação."""
+    la = max(0.20, float(lado_a or 1.5))
+    lb = max(0.20, float(lado_b or 1.0))
+    sy = -1.0 if espelhar else 1.0
+
+    if formato == "Em L":
+        loc = [(-la * 0.5, -lb * 0.5 * sy), (la * 0.5, -lb * 0.5 * sy), (la * 0.5, lb * 0.5 * sy)]
+        fechado = False
+    elif formato == "Em U":
+        loc = [(-la * 0.5, lb * 0.5 * sy), (-la * 0.5, -lb * 0.5 * sy), (la * 0.5, -lb * 0.5 * sy), (la * 0.5, lb * 0.5 * sy)]
+        fechado = False
+    elif formato == "Retangular":
+        loc = [(-la * 0.5, -lb * 0.5), (la * 0.5, -lb * 0.5), (la * 0.5, lb * 0.5), (-la * 0.5, lb * 0.5)]
+        fechado = True
+    else:
+        loc = [(-la * 0.5, 0.0), (la * 0.5, 0.0)]
+        fechado = False
+
+    rad = math.radians(float(rot_deg or 0.0))
+    c_r, s_r = math.cos(rad), math.sin(rad)
+    pts = [[round(cx + ux * c_r - uy * s_r, 4), round(cy + ux * s_r + uy * c_r, 4)] for ux, uy in loc]
+    comp, _, _, _ = _comprimento_e_ponto_medio_path(pts, fechado=fechado)
+    return pts, fechado, round(comp, 2)
+
+
+def obter_segmentos_perfil_led(il: dict) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """
+    Retorna a lista de segmentos `((x1, y1), (x2, y2))` de um perfil/fita LED.
+    Respeita integralmente formatos em L, em U, retangulares, inclinados ou poligonais (`pontos_path`).
+    """
+    pts = il.get("pontos_path") or []
+    if isinstance(pts, list) and len(pts) >= 2:
+        fechado = bool(il.get("fechado", False))
+        n = len(pts)
+        n_seg = n if (fechado and n >= 3) else (n - 1)
+        segs = []
+        for k in range(n_seg):
+            p1, p2 = pts[k], pts[(k + 1) % n]
+            if len(p1) >= 2 and len(p2) >= 2:
+                x1, y1, x2, y2 = float(p1[0]), float(p1[1]), float(p2[0]), float(p2[1])
+                if math.hypot(x2 - x1, y2 - y1) > 1e-3:
+                    segs.append(((x1, y1), (x2, y2)))
+        if segs:
+            return segs
+
+    cx, cy = float(il.get("cx", 0.0)), float(il.get("cy", 0.0))
+    hl = max(0.15, float(il.get("comprimento_m", 1.5)) * 0.5)
+    rad = math.radians(float(il.get("rotacao_graus", 0.0)))
+    dx, dy = hl * math.cos(rad), hl * math.sin(rad)
+    return [((cx - dx, cy - dy), (cx + dx, cy + dy))]
+
+
+def _extrair_centerline_fita_fina(pts_ring: list[list[float]]) -> tuple[list[list[float]], bool] | None:
+    """
+    Dado um polígono fechado fino (ex.: HATCH ou LWPOLYLINE fechada de 1–26 cm de largura representando
+    um perfil LED reto inclinado, em L ou em U), extrai a linha de eixo (centerline) sem duplicar o perímetro!
+    """
+    if len(pts_ring) < 3:
+        return None
+    try:
+        from shapely.geometry import Polygon
+        poly = Polygon(pts_ring)
+        if not poly.is_valid:
+            poly = poly.buffer(0)
+            if poly.geom_type == "MultiPolygon":
+                poly = max(poly.geoms, key=lambda g: g.area)
+        area = float(poly.area)
+        perim = float(poly.length)
+        if perim < 0.30:
+            return None
+        esp_eq = (2.0 * area / perim) if perim > 1e-5 else 99.0
+
+        # Caso 1: Retângulo fino (qualquer inclinação!) via Minimum Rotated Rectangle (OBB)
+        mrr = poly.minimum_rotated_rectangle
+        mrr_coords = list(mrr.exterior.coords)[:4]
+        if len(mrr_coords) == 4:
+            e01 = math.hypot(mrr_coords[1][0] - mrr_coords[0][0], mrr_coords[1][1] - mrr_coords[0][1])
+            e12 = math.hypot(mrr_coords[2][0] - mrr_coords[1][0], mrr_coords[2][1] - mrr_coords[1][1])
+            w_min, l_max = min(e01, e12), max(e01, e12)
+            if w_min <= 0.26 and l_max >= 0.32 and (l_max / max(1e-4, w_min)) >= 2.4 and (area / max(1e-6, mrr.area)) >= 0.76:
+                if e01 >= e12:
+                    p_ini = [round(0.5 * (mrr_coords[0][0] + mrr_coords[3][0]), 4), round(0.5 * (mrr_coords[0][1] + mrr_coords[3][1]), 4)]
+                    p_fim = [round(0.5 * (mrr_coords[1][0] + mrr_coords[2][0]), 4), round(0.5 * (mrr_coords[1][1] + mrr_coords[2][1]), 4)]
+                else:
+                    p_ini = [round(0.5 * (mrr_coords[0][0] + mrr_coords[1][0]), 4), round(0.5 * (mrr_coords[0][1] + mrr_coords[1][1]), 4)]
+                    p_fim = [round(0.5 * (mrr_coords[2][0] + mrr_coords[3][0]), 4), round(0.5 * (mrr_coords[2][1] + mrr_coords[3][1]), 4)]
+                return [p_ini, p_fim], False
+
+        # Caso 2: Fita fina em L / U / Zig-zag (espessura equivalente <= 0.26 m)
+        if esp_eq <= 0.26 and perim >= 0.80:
+            coords = list(poly.exterior.coords)
+            if len(coords) >= 5:
+                lim_seg = max(0.16, min(0.32, esp_eq * 1.35))
+                segs = []
+                for k in range(len(coords) - 1):
+                    a, b = coords[k], coords[k + 1]
+                    L = math.hypot(b[0] - a[0], b[1] - a[1])
+                    if L >= lim_seg:
+                        ux, uy = (b[0] - a[0]) / L, (b[1] - a[1]) / L
+                        segs.append({"a": a, "b": b, "L": L, "ux": ux, "uy": uy, "mx": 0.5 * (a[0] + b[0]), "my": 0.5 * (a[1] + b[1]), "used": False})
+                eixos = []
+                for i_s in range(len(segs)):
+                    if segs[i_s]["used"]:
+                        continue
+                    s1 = segs[i_s]
+                    melhor_j = None
+                    melhor_d = 0.32
+                    for j_s in range(i_s + 1, len(segs)):
+                        if segs[j_s]["used"]:
+                            continue
+                        s2 = segs[j_s]
+                        dot = abs(s1["ux"] * s2["ux"] + s1["uy"] * s2["uy"])
+                        if dot < 0.96:
+                            continue
+                        dxm, dym = s2["mx"] - s1["mx"], s2["my"] - s1["my"]
+                        d_perp = abs(dxm * (-s1["uy"]) + dym * s1["ux"])
+                        proj_a = (s2["a"][0] - s1["a"][0]) * s1["ux"] + (s2["a"][1] - s1["a"][1]) * s1["uy"]
+                        proj_b = (s2["b"][0] - s1["a"][0]) * s1["ux"] + (s2["b"][1] - s1["a"][1]) * s1["uy"]
+                        lo, hi = min(proj_a, proj_b), max(proj_a, proj_b)
+                        ov = min(s1["L"], hi) - max(0.0, lo)
+                        if d_perp <= melhor_d and ov >= 0.15:
+                            melhor_d = d_perp
+                            melhor_j = j_s
+                    if melhor_j is not None:
+                        s2 = segs[melhor_j]
+                        s1["used"] = True
+                        s2["used"] = True
+                        dxm, dym = s2["mx"] - s1["mx"], s2["my"] - s1["my"]
+                        nx, ny = -s1["uy"], s1["ux"]
+                        off_n = 0.5 * (dxm * nx + dym * ny)
+                        pa2 = (s2["a"][0] - s1["a"][0]) * s1["ux"] + (s2["a"][1] - s1["a"][1]) * s1["uy"]
+                        pb2 = (s2["b"][0] - s1["a"][0]) * s1["ux"] + (s2["b"][1] - s1["a"][1]) * s1["uy"]
+                        t0 = 0.5 * (0.0 + min(pa2, pb2))
+                        t1 = 0.5 * (s1["L"] + max(pa2, pb2))
+                        p0 = [round(s1["a"][0] + s1["ux"] * t0 + nx * off_n, 4), round(s1["a"][1] + s1["uy"] * t0 + ny * off_n, 4)]
+                        p1 = [round(s1["a"][0] + s1["ux"] * t1 + nx * off_n, 4), round(s1["a"][1] + s1["uy"] * t1 + ny * off_n, 4)]
+                        eixos.append([p0, p1])
+
+                if eixos:
+                    if len(eixos) == 1:
+                        return eixos[0], False
+                    cadeia = list(eixos.pop(0))
+                    mudou = True
+                    while eixos and mudou:
+                        mudou = False
+                        melhor_idx = None
+                        melhor_cfg = None
+                        melhor_dist = 0.38
+                        for idx_e, eg in enumerate(eixos):
+                            for modo_c, dist_c in (
+                                ("fim_p0", math.hypot(cadeia[-1][0] - eg[0][0], cadeia[-1][1] - eg[0][1])),
+                                ("fim_p1", math.hypot(cadeia[-1][0] - eg[1][0], cadeia[-1][1] - eg[1][1])),
+                                ("ini_p0", math.hypot(cadeia[0][0] - eg[0][0], cadeia[0][1] - eg[0][1])),
+                                ("ini_p1", math.hypot(cadeia[0][0] - eg[1][0], cadeia[0][1] - eg[1][1])),
+                            ):
+                                if dist_c < melhor_dist:
+                                    melhor_dist = dist_c
+                                    melhor_idx = idx_e
+                                    melhor_cfg = modo_c
+                        if melhor_idx is not None:
+                            eg = eixos.pop(melhor_idx)
+                            if melhor_cfg == "fim_p0":
+                                canto = [round(0.5 * (cadeia[-1][0] + eg[0][0]), 4), round(0.5 * (cadeia[-1][1] + eg[0][1]), 4)]
+                                cadeia[-1] = canto
+                                cadeia.append(eg[1])
+                            elif melhor_cfg == "fim_p1":
+                                canto = [round(0.5 * (cadeia[-1][0] + eg[1][0]), 4), round(0.5 * (cadeia[-1][1] + eg[1][1]), 4)]
+                                cadeia[-1] = canto
+                                cadeia.append(eg[0])
+                            elif melhor_cfg == "ini_p0":
+                                canto = [round(0.5 * (cadeia[0][0] + eg[0][0]), 4), round(0.5 * (cadeia[0][1] + eg[0][1]), 4)]
+                                cadeia[0] = canto
+                                cadeia.insert(0, eg[1])
+                            else:
+                                canto = [round(0.5 * (cadeia[0][0] + eg[1][0]), 4), round(0.5 * (cadeia[0][1] + eg[1][1]), 4)]
+                                cadeia[0] = canto
+                                cadeia.insert(0, eg[0])
+                            mudou = True
+                    pts_c, fech_c = _limpar_pontos_path(cadeia, fechar_tol=0.35)
+                    if len(pts_c) >= 2:
+                        return pts_c, fech_c
+    except Exception:
+        pass
+    return None
+
+
+def _extrair_aneis_hatch(ent, escala: float) -> list[list[list[float]]]:
+    """Extrai polígonos de contorno (em metros) de uma entidade HATCH do AutoCAD."""
+    aneis = []
+    try:
+        for path in ent.paths:
+            pts_p = []
+            if hasattr(path, "vertices") and path.vertices:
+                for v in path.vertices:
+                    pts_p.append([round(float(v[0]) * escala, 4), round(float(v[1]) * escala, 4)])
+            elif hasattr(path, "edges") and path.edges:
+                for ed in path.edges:
+                    t_ed = getattr(ed, "EDGE_TYPE", type(ed).__name__)
+                    if "Line" in str(t_ed):
+                        s = ed.start
+                        e = ed.end
+                        pts_p.append([round(float(s[0]) * escala, 4), round(float(s[1]) * escala, 4)])
+                        pts_p.append([round(float(e[0]) * escala, 4), round(float(e[1]) * escala, 4)])
+                    elif "Arc" in str(t_ed):
+                        c = ed.center
+                        r = float(ed.radius) * escala
+                        a0 = math.radians(float(ed.start_angle))
+                        a1 = math.radians(float(ed.end_angle))
+                        if a1 < a0:
+                            a1 += 2 * math.pi
+                        for step in range(9):
+                            a = a0 + (a1 - a0) * (step / 8.0)
+                            pts_p.append([round(float(c[0]) * escala + r * math.cos(a), 4), round(float(c[1]) * escala + r * math.sin(a), 4)])
+            pts_limp, _ = _limpar_pontos_path(pts_p, fechar_tol=0.03)
+            if len(pts_limp) >= 3:
+                aneis.append(pts_limp)
+    except Exception:
+        pass
+    return aneis
+
+
 def normalizar_campos_rcp_iluminacao(dados: dict) -> None:
     """Garante campos de comando/ligação RCP em todos os pontos de `dados['iluminacao']`."""
     injetar_modelos_em_catalogo_infra()
@@ -197,6 +522,28 @@ def normalizar_campos_rcp_iluminacao(dados: dict) -> None:
         il["interruptores_ids"] = [str(x).strip() for x in ints if str(x).strip()]
         il["serie_anterior_id"] = str(il.get("serie_anterior_id") or "").strip()
         il["subtipo"] = classificar_subtipo_luminaria(il["modelo"], bool(il.get("linear", False)))
+        if il["subtipo"] == "linear":
+            pts_ex = il.get("pontos_path")
+            if isinstance(pts_ex, list) and len(pts_ex) >= 2:
+                pts_ok, fech_auto = _limpar_pontos_path(pts_ex)
+                fech_ok = bool(il.get("fechado", fech_auto))
+                comp_p, _, _, _ = _comprimento_e_ponto_medio_path(pts_ok, fechado=fech_ok)
+                il["pontos_path"] = pts_ok
+                il["fechado"] = fech_ok
+                if comp_p > 0.05:
+                    il["comprimento_m"] = round(comp_p, 2)
+                il.setdefault("formato_perfil", _classificar_formato_path(pts_ok, fech_ok))
+            else:
+                il.setdefault("pontos_path", [])
+                il.setdefault("fechado", False)
+                il.setdefault("formato_perfil", "Reto")
+            il.setdefault("lado_a_m", round(float(il.get("comprimento_m", 1.5)), 2))
+            il.setdefault("lado_b_m", 1.0)
+            il.setdefault("espelhar_perfil", False)
+        else:
+            il["pontos_path"] = []
+            il["fechado"] = False
+            il["formato_perfil"] = ""
 
 
 def obter_interruptores_planta(dados: dict) -> list[dict]:
@@ -352,40 +699,168 @@ def extrair_iluminacao_dxf(
         elif tp == "POINT":
             loc = ent.dxf.location
             candidatos.append({"cx": float(loc.x) * escala, "cy": float(loc.y) * escala, "rot": 0.0, "nome": "POINT", "layer": ly_raw, "linear": False, "comp": 1.5})
-        elif tp == "LWPOLYLINE":
-            pts = [(float(p[0]) * escala, float(p[1]) * escala) for p in ent.get_points("xy")]
-            if len(pts) < 2:
+        elif tp in ("LWPOLYLINE", "POLYLINE", "SOLID"):
+            if tp == "LWPOLYLINE":
+                pts_raw = [[float(p[0]) * escala, float(p[1]) * escala] for p in ent.get_points("xy")]
+                eh_fech_ent = bool(ent.closed)
+            elif tp == "POLYLINE":
+                pts_raw = [[float(v.dxf.location.x) * escala, float(v.dxf.location.y) * escala] for v in ent.vertices]
+                eh_fech_ent = bool(ent.is_closed)
+            else:
+                pts_raw = []
+                for attr_v in ("vtx0", "vtx1", "vtx2", "vtx3"):
+                    vv = getattr(ent.dxf, attr_v, None)
+                    if vv is not None:
+                        pts_raw.append([float(vv.x) * escala, float(vv.y) * escala])
+                eh_fech_ent = True
+
+            pts_ok, fech_auto = _limpar_pontos_path(pts_raw, fechar_tol=0.03)
+            if len(pts_ok) < 2:
                 continue
-            xs = [p[0] for p in pts]
-            ys = [p[1] for p in pts]
+            fechado_real = eh_fech_ent or fech_auto
+            xs = [p[0] for p in pts_ok]
+            ys = [p[1] for p in pts_ok]
             dx_b, dy_b = max(xs) - min(xs), max(ys) - min(ys)
-            if ent.closed and max(dx_b, dy_b) <= 1.40 and max(dx_b, dy_b) >= 0.06:
-                candidatos.append({
-                    "cx": 0.5 * (min(xs) + max(xs)),
-                    "cy": 0.5 * (min(ys) + max(ys)),
-                    "rot": 0.0, "nome": "PLAFON_POLY", "layer": ly_raw, "linear": False, "comp": 1.5,
-                })
-            elif not ent.closed:
-                comp = sum(math.hypot(pts[k + 1][0] - pts[k][0], pts[k + 1][1] - pts[k][1]) for k in range(len(pts) - 1))
-                if 0.35 <= comp <= 12.0:
-                    ang = math.degrees(math.atan2(pts[-1][1] - pts[0][1], pts[-1][0] - pts[0][0])) % 360.0
+            ly_n = _norm(ly_raw)
+            ly_eh_led = any(k in ly_n for k in ("PERFIL", "FITA", "LED", "SANCA", "RASGO", "LIN", "TRILHO"))
+
+            if fechado_real and len(pts_ok) >= 3:
+                cl_fita = _extrair_centerline_fita_fina(pts_ok)
+                if cl_fita is not None:
+                    c_pts, c_fech = cl_fita
+                    comp, mx, my, ang = _comprimento_e_ponto_medio_path(c_pts, fechado=c_fech)
+                    if 0.30 <= comp <= 35.0:
+                        candidatos.append({
+                            "cx": mx, "cy": my, "rot": ang, "nome": "PERFIL_LED", "layer": ly_raw,
+                            "linear": True, "comp": round(comp, 2),
+                            "pontos_path": c_pts, "fechado": c_fech,
+                            "formato_perfil": _classificar_formato_path(c_pts, c_fech),
+                        })
+                elif max(dx_b, dy_b) <= 1.25 and max(dx_b, dy_b) >= 0.06 and (max(dx_b, dy_b) / max(1e-4, min(dx_b, dy_b))) < 2.5 and not ly_eh_led:
                     candidatos.append({
-                        "cx": 0.5 * (pts[0][0] + pts[-1][0]),
-                        "cy": 0.5 * (pts[0][1] + pts[-1][1]),
-                        "rot": round(ang, 1), "nome": "PERFIL_LED", "layer": ly_raw, "linear": True, "comp": round(comp, 2),
+                        "cx": 0.5 * (min(xs) + max(xs)),
+                        "cy": 0.5 * (min(ys) + max(ys)),
+                        "rot": 0.0, "nome": "PLAFON_POLY", "layer": ly_raw, "linear": False, "comp": 1.5,
                     })
+                else:
+                    comp, mx, my, ang = _comprimento_e_ponto_medio_path(pts_ok, fechado=True)
+                    if 0.80 <= comp <= 35.0:
+                        candidatos.append({
+                            "cx": mx, "cy": my, "rot": ang, "nome": "PERFIL_LED_RET", "layer": ly_raw,
+                            "linear": True, "comp": round(comp, 2),
+                            "pontos_path": pts_ok, "fechado": True,
+                            "formato_perfil": _classificar_formato_path(pts_ok, True),
+                        })
+            else:
+                comp, mx, my, ang = _comprimento_e_ponto_medio_path(pts_ok, fechado=False)
+                if 0.30 <= comp <= 35.0:
+                    candidatos.append({
+                        "cx": mx, "cy": my, "rot": ang, "nome": "PERFIL_LED", "layer": ly_raw,
+                        "linear": True, "comp": round(comp, 2),
+                        "pontos_path": pts_ok, "fechado": False,
+                        "formato_perfil": _classificar_formato_path(pts_ok, False),
+                    })
+        elif tp == "HATCH":
+            aneis = _extrair_aneis_hatch(ent, escala)
+            if not aneis:
+                continue
+            if len(aneis) == 2:
+                try:
+                    from shapely.geometry import Polygon
+                    p0, p1 = Polygon(aneis[0]), Polygon(aneis[1])
+                    ext_p, int_p = (p0, p1) if p0.area >= p1.area else (p1, p0)
+                    if ext_p.contains(int_p.representative_point()):
+                        ext_pts = aneis[0] if p0.area >= p1.area else aneis[1]
+                        int_pts = aneis[1] if p0.area >= p1.area else aneis[0]
+                        if len(ext_pts) == len(int_pts):
+                            med_pts = []
+                            for ep in ext_pts:
+                                best_ip = min(int_pts, key=lambda ip: math.hypot(ep[0] - ip[0], ep[1] - ip[1]))
+                                med_pts.append([round(0.5 * (ep[0] + best_ip[0]), 4), round(0.5 * (ep[1] + best_ip[1]), 4)])
+                            aneis = [med_pts]
+                        else:
+                            aneis = [ext_pts]
+                except Exception:
+                    pass
+            for anel in aneis:
+                xs = [p[0] for p in anel]
+                ys = [p[1] for p in anel]
+                dx_b, dy_b = max(xs) - min(xs), max(ys) - min(ys)
+                if max(dx_b, dy_b) < 0.06:
+                    continue
+                cl_h = _extrair_centerline_fita_fina(anel)
+                if cl_h is not None:
+                    c_pts, c_fech = cl_h
+                    comp, mx, my, ang = _comprimento_e_ponto_medio_path(c_pts, fechado=c_fech)
+                    if 0.30 <= comp <= 35.0:
+                        candidatos.append({
+                            "cx": mx, "cy": my, "rot": ang, "nome": "PERFIL_LED_HATCH", "layer": ly_raw,
+                            "linear": True, "comp": round(comp, 2),
+                            "pontos_path": c_pts, "fechado": c_fech,
+                            "formato_perfil": _classificar_formato_path(c_pts, c_fech),
+                        })
+                elif max(dx_b, dy_b) <= 1.25 and (max(dx_b, dy_b) / max(1e-4, min(dx_b, dy_b))) < 2.5:
+                    candidatos.append({
+                        "cx": 0.5 * (min(xs) + max(xs)), "cy": 0.5 * (min(ys) + max(ys)),
+                        "rot": 0.0, "nome": "PLAFON_HATCH", "layer": ly_raw, "linear": False, "comp": 1.5,
+                    })
+                else:
+                    comp, mx, my, ang = _comprimento_e_ponto_medio_path(anel, fechado=True)
+                    if 0.80 <= comp <= 35.0:
+                        candidatos.append({
+                            "cx": mx, "cy": my, "rot": ang, "nome": "PERFIL_LED_HATCH", "layer": ly_raw,
+                            "linear": True, "comp": round(comp, 2),
+                            "pontos_path": anel, "fechado": True,
+                            "formato_perfil": _classificar_formato_path(anel, True),
+                        })
         elif tp == "LINE":
             s, e = ent.dxf.start, ent.dxf.end
-            p1 = (float(s.x) * escala, float(s.y) * escala)
-            p2 = (float(e.x) * escala, float(e.y) * escala)
+            p1 = [round(float(s.x) * escala, 4), round(float(s.y) * escala, 4)]
+            p2 = [round(float(e.x) * escala, 4), round(float(e.y) * escala, 4)]
             comp = math.hypot(p2[0] - p1[0], p2[1] - p1[1])
-            if 0.45 <= comp <= 10.0 and any(k in _norm(ly_raw) for k in ("PERFIL", "FITA", "LED", "LIN", "TRILHO")):
+            if 0.35 <= comp <= 15.0 and any(k in _norm(ly_raw) for k in ("PERFIL", "FITA", "LED", "SANCA", "RASGO", "LIN", "TRILHO")):
                 ang = math.degrees(math.atan2(p2[1] - p1[1], p2[0] - p1[0])) % 360.0
                 candidatos.append({
-                    "cx": 0.5 * (p1[0] + p2[0]),
-                    "cy": 0.5 * (p1[1] + p2[1]),
+                    "cx": round(0.5 * (p1[0] + p2[0]), 4),
+                    "cy": round(0.5 * (p1[1] + p2[1]), 4),
                     "rot": round(ang, 1), "nome": "PERFIL_LED", "layer": ly_raw, "linear": True, "comp": round(comp, 2),
+                    "pontos_path": [p1, p2], "fechado": False, "formato_perfil": "Reto",
                 })
+
+    # Encadeia segmentos LINE soltos na mesma layer de perfil LED que se tocam nas pontas (formando L, U ou Retângulo!)
+    linhas_soltas = [c for c in candidatos if c.get("linear") and len(c.get("pontos_path") or []) == 2 and not c.get("fechado")]
+    outros_cand = [c for c in candidatos if c not in linhas_soltas]
+    if len(linhas_soltas) >= 2:
+        por_ly: dict[str, list[dict]] = {}
+        for lc in linhas_soltas:
+            por_ly.setdefault(_norm(lc["layer"]), []).append(lc)
+        for ly_k, grupo_l in por_ly.items():
+            rest = [list(x["pontos_path"]) for x in grupo_l]
+            ly_orig = grupo_l[0]["layer"]
+            while rest:
+                cad = rest.pop(0)
+                mud = True
+                while rest and mud:
+                    mud = False
+                    for idx_r, seg in enumerate(rest):
+                        if math.hypot(cad[-1][0] - seg[0][0], cad[-1][1] - seg[0][1]) <= 0.08:
+                            cad.append(seg[1]); rest.pop(idx_r); mud = True; break
+                        if math.hypot(cad[-1][0] - seg[1][0], cad[-1][1] - seg[1][1]) <= 0.08:
+                            cad.append(seg[0]); rest.pop(idx_r); mud = True; break
+                        if math.hypot(cad[0][0] - seg[1][0], cad[0][1] - seg[1][1]) <= 0.08:
+                            cad.insert(0, seg[0]); rest.pop(idx_r); mud = True; break
+                        if math.hypot(cad[0][0] - seg[0][0], cad[0][1] - seg[0][1]) <= 0.08:
+                            cad.insert(0, seg[1]); rest.pop(idx_r); mud = True; break
+                pts_c, fech_c = _limpar_pontos_path(cad, fechar_tol=0.08)
+                comp, mx, my, ang = _comprimento_e_ponto_medio_path(pts_c, fechado=fech_c)
+                if 0.30 <= comp <= 35.0:
+                    outros_cand.append({
+                        "cx": mx, "cy": my, "rot": ang, "nome": "PERFIL_LED", "layer": ly_orig,
+                        "linear": True, "comp": round(comp, 2),
+                        "pontos_path": pts_c, "fechado": fech_c,
+                        "formato_perfil": _classificar_formato_path(pts_c, fech_c),
+                    })
+        candidatos = outros_cand
 
     # Deduplica pontos muito próximos (< 0,18 m)
     unicos = []
@@ -443,6 +918,12 @@ def extrair_iluminacao_dxf(
             "rotacao_graus": round(c["rot"], 1),
             "linear": eh_lin,
             "comprimento_m": round(c["comp"], 2),
+            "pontos_path": list(c.get("pontos_path") or []),
+            "fechado": bool(c.get("fechado", False)),
+            "formato_perfil": str(c.get("formato_perfil") or ("Reto" if eh_lin else "")),
+            "lado_a_m": round(c["comp"], 2) if eh_lin else 1.5,
+            "lado_b_m": 1.0,
+            "espelhar_perfil": False,
             "qtd_no_ponto": 1,
             "potencia_w": float(spec.get("potencia_w", 10.0)),
             "fluxo_lm": float(spec.get("fluxo_lm", 800.0)),
@@ -481,11 +962,21 @@ def mesclar_iluminacao_extraida_no_projeto(dados: dict, ilum_extraidas: list[dic
         for j, cur in enumerate(existentes):
             if j in usados_idx:
                 continue
-            if math.hypot(float(ext["cx"]) - float(cur.get("cx", 0)), float(ext["cy"]) - float(cur.get("cy", 0))) <= 0.35:
+            tol_m = 1.25 if (ext.get("linear") and cur.get("linear")) else 0.35
+            if math.hypot(float(ext["cx"]) - float(cur.get("cx", 0)), float(ext["cy"]) - float(cur.get("cy", 0))) <= tol_m:
                 achou = j
                 break
         if achou is not None:
             usados_idx.add(achou)
+            if ext.get("linear") and ext.get("pontos_path"):
+                cur_e = existentes[achou]
+                cur_e["cx"] = ext["cx"]
+                cur_e["cy"] = ext["cy"]
+                cur_e["rotacao_graus"] = ext["rotacao_graus"]
+                cur_e["comprimento_m"] = ext["comprimento_m"]
+                cur_e["pontos_path"] = list(ext["pontos_path"])
+                cur_e["fechado"] = bool(ext.get("fechado", False))
+                cur_e["formato_perfil"] = str(ext.get("formato_perfil") or "Traçado DXF / Livre")
             mantidas += 1
         else:
             novo_item = dict(ext)
@@ -627,12 +1118,44 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
         alvo["temp_cor"] = str(cmd.get("temp_cor") or alvo.get("temp_cor", "3000K (Branco Quente)"))
         alvo["tensao"] = str(cmd.get("tensao") or alvo.get("tensao", "Bivolt"))
         alvo["linear"] = eh_lin
-        alvo["comprimento_m"] = round(max(0.2, float(cmd.get("comprimento_m", alvo.get("comprimento_m", 1.50)))), 2)
+        cx_ant = float(alvo.get("cx", 2.0))
+        cy_ant = float(alvo.get("cy", 2.0))
+        rot_ant = float(alvo.get("rotacao_graus", 0.0))
+        fmt_ant = str(alvo.get("formato_perfil") or "Reto")
+        alvo["comprimento_m"] = round(max(0.2, min(35.0, float(cmd.get("comprimento_m", alvo.get("comprimento_m", 1.50))))), 2)
         alvo["qtd_no_ponto"] = max(1, int(cmd.get("qtd_no_ponto", alvo.get("qtd_no_ponto", 1))))
-        alvo["cx"] = round(float(cmd.get("cx", alvo["cx"])), 4)
-        alvo["cy"] = round(float(cmd.get("cy", alvo["cy"])), 4)
+        alvo["cx"] = round(float(cmd.get("cx", cx_ant)), 4)
+        alvo["cy"] = round(float(cmd.get("cy", cy_ant)), 4)
         alvo["altura_z"] = round(max(0.2, float(cmd.get("altura_z", alvo["altura_z"]))), 2)
-        alvo["rotacao_graus"] = round(float(cmd.get("rotacao_graus", alvo.get("rotacao_graus", 0.0))) % 360.0, 1)
+        alvo["rotacao_graus"] = round(float(cmd.get("rotacao_graus", rot_ant)) % 360.0, 1)
+        if eh_lin:
+            fmt_n = str(cmd.get("formato_perfil") or fmt_ant)
+            lado_a_n = round(max(0.2, min(25.0, float(cmd.get("lado_a_m", alvo.get("lado_a_m", alvo["comprimento_m"]))))), 2)
+            lado_b_n = round(max(0.2, min(25.0, float(cmd.get("lado_b_m", alvo.get("lado_b_m", 1.0))))), 2)
+            esp_n = bool(cmd.get("espelhar_perfil", alvo.get("espelhar_perfil", False)))
+            alvo["formato_perfil"] = fmt_n
+            alvo["lado_a_m"] = lado_a_n
+            alvo["lado_b_m"] = lado_b_n
+            alvo["espelhar_perfil"] = esp_n
+            if fmt_n in ("Reto", "Em L", "Em U", "Retangular"):
+                pts_g, fech_g, comp_g = gerar_pontos_path_por_formato(
+                    alvo["cx"], alvo["cy"], fmt_n, lado_a=lado_a_n, lado_b=lado_b_n, rot_deg=alvo["rotacao_graus"], espelhar=esp_n
+                )
+                alvo["pontos_path"] = pts_g
+                alvo["fechado"] = fech_g
+                alvo["comprimento_m"] = comp_g
+            elif alvo.get("pontos_path") and (abs(alvo["cx"] - cx_ant) > 1e-4 or abs(alvo["cy"] - cy_ant) > 1e-4 or abs(alvo["rotacao_graus"] - rot_ant) > 0.1):
+                d_rad = math.radians(alvo["rotacao_graus"] - rot_ant)
+                cd, sd = math.cos(d_rad), math.sin(d_rad)
+                novos_pts = []
+                for p in alvo["pontos_path"]:
+                    ux, uy = float(p[0]) - cx_ant, float(p[1]) - cy_ant
+                    novos_pts.append([round(alvo["cx"] + ux * cd - uy * sd, 4), round(alvo["cy"] + ux * sd + uy * cd, 4)])
+                alvo["pontos_path"] = novos_pts
+        else:
+            alvo["pontos_path"] = []
+            alvo["fechado"] = False
+            alvo["formato_perfil"] = ""
         alvo["ambiente"] = str(cmd.get("ambiente") or "").strip()
         alvo["obs"] = str(cmd.get("obs") or "").strip()
         alvo["tecla_comando"] = str(cmd.get("tecla_comando") or "").strip()[:8]
@@ -880,6 +1403,15 @@ def gerar_malhas_3d_iluminacao_extra(dados: dict) -> list:
             v, q = _prisma_rot_z(cx, cy, 0.24, 0.10, z - 0.09, z + 0.09, rot)
             if v:
                 malhas_extra.append((v, q))
+        elif sub == "linear" and il.get("pontos_path"):
+            for (x1, y1), (x2, y2) in obter_segmentos_perfil_led(il):
+                L_seg = math.hypot(x2 - x1, y2 - y1)
+                if L_seg < 0.04:
+                    continue
+                ang_s = math.degrees(math.atan2(y2 - y1, x2 - x1))
+                v, q = _prisma_rot_z(0.5 * (x1 + x2), 0.5 * (y1 + y2), L_seg, 0.045, z - 0.025, z + 0.010, ang_s)
+                if v:
+                    malhas_extra.append((v, q))
     return malhas_extra
 
 
@@ -977,8 +1509,15 @@ def exportar_planta_refletida_teto_dxf(dados: dict) -> bytes:
             msp.add_line((x, y), (x + 0.45 * math.cos(rot - 0.35), y + 0.45 * math.sin(rot - 0.35)), dxfattribs={"layer": "ARQ_RCP_LUMINARIAS"})
             msp.add_line((x, y), (x + 0.45 * math.cos(rot + 0.35), y + 0.45 * math.sin(rot + 0.35)), dxfattribs={"layer": "ARQ_RCP_LUMINARIAS"})
         elif sub == "linear":
-            hl = float(il.get("comprimento_m", 1.5)) * 0.5
-            msp.add_line((x - hl * math.cos(rot), y - hl * math.sin(rot)), (x + hl * math.cos(rot), y + hl * math.sin(rot)), dxfattribs={"layer": "ARQ_RCP_LUMINARIAS"})
+            pts_p = il.get("pontos_path") or []
+            if len(pts_p) >= 2:
+                pts_dxf = [(float(pt[0]), float(pt[1])) for pt in pts_p]
+                if bool(il.get("fechado", False)) and len(pts_dxf) >= 3:
+                    pts_dxf.append(pts_dxf[0])
+                msp.add_lwpolyline(pts_dxf, dxfattribs={"layer": "ARQ_RCP_LUMINARIAS"})
+            else:
+                hl = float(il.get("comprimento_m", 1.5)) * 0.5
+                msp.add_line((x - hl * math.cos(rot), y - hl * math.sin(rot)), (x + hl * math.cos(rot), y + hl * math.sin(rot)), dxfattribs={"layer": "ARQ_RCP_LUMINARIAS"})
         else:
             r_l = 0.14 if sub == "plafon" else 0.09
             msp.add_circle((x, y), radius=r_l, dxfattribs={"layer": "ARQ_RCP_LUMINARIAS"})

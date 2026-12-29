@@ -514,13 +514,34 @@ def calcular_mapa_iluminacao(
             a_idx = _achar_amb_idx(ix, iy, il.get("ambiente", ""))
 
             if eh_lin:
-                flx_tot = flx_unit * comp
-                pot_tot = pot_unit * comp
-                n_sub = max(3, min(8, int(round(comp / 0.45))))
-                ang_r = math.radians(float(il.get("rotacao_graus", 0.0)))
-                for k in range(n_sub):
-                    off = (-0.5 + (k + 0.5) / n_sub) * comp
-                    _somar_fonte_pontual(ix + off * math.cos(ang_r), iy + off * math.sin(ang_r), iz, flx_tot / n_sub, exp_n, a_idx)
+                pts_path = il.get("pontos_path") or []
+                segs_lin = []
+                if isinstance(pts_path, list) and len(pts_path) >= 2:
+                    n_p = len(pts_path)
+                    n_s = n_p if (bool(il.get("fechado", False)) and n_p >= 3) else (n_p - 1)
+                    for ks in range(n_s):
+                        pa, pb = pts_path[ks], pts_path[(ks + 1) % n_p]
+                        ls = math.hypot(float(pb[0]) - float(pa[0]), float(pb[1]) - float(pa[1]))
+                        if ls > 0.04:
+                            segs_lin.append(((float(pa[0]), float(pa[1])), (float(pb[0]), float(pb[1])), ls))
+                if segs_lin:
+                    comp_real = sum(s[2] for s in segs_lin)
+                    flx_tot = flx_unit * comp_real
+                    pot_tot = pot_unit * comp_real
+                    for (x1s, y1s), (x2s, y2s), ls in segs_lin:
+                        flx_seg = flx_tot * (ls / max(1e-5, comp_real))
+                        n_sub = max(2, min(8, int(round(ls / 0.45))))
+                        for k in range(n_sub):
+                            t = (k + 0.5) / n_sub
+                            _somar_fonte_pontual(x1s + (x2s - x1s) * t, y1s + (y2s - y1s) * t, iz, flx_seg / n_sub, exp_n, a_idx)
+                else:
+                    flx_tot = flx_unit * comp
+                    pot_tot = pot_unit * comp
+                    n_sub = max(3, min(8, int(round(comp / 0.45))))
+                    ang_r = math.radians(float(il.get("rotacao_graus", 0.0)))
+                    for k in range(n_sub):
+                        off = (-0.5 + (k + 0.5) / n_sub) * comp
+                        _somar_fonte_pontual(ix + off * math.cos(ang_r), iy + off * math.sin(ang_r), iz, flx_tot / n_sub, exp_n, a_idx)
             elif tipo_fot == "refletor":
                 flx_tot = flx_unit * qtd
                 pot_tot = pot_unit * qtd
