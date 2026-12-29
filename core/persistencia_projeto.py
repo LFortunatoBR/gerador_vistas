@@ -63,6 +63,7 @@ PREFIXOS_WIDGETS_LIMPAR = (
     "rcp_",
     "cftv_",
     "cad_rcp_",
+    "bridge_",
 )
 
 
@@ -118,6 +119,54 @@ def sincronizar_estado_ui_para_cfg(st_state, cfg_global: dict) -> None:
         cfg_global["nome_projeto_neon"] = str(st_state["nome_projeto_neon"]).strip()
 
 
+def sanitizar_json_nativo(obj):
+    """
+    Converte recursivamente o payload para tipos nativos puros do Python (dict, list, str, int, float, bool, None),
+    convertendo escalares NumPy/Pandas e substituindo NaN/Infinity por None — evitando falhas silenciosas
+    no PostgreSQL JSONB (Neon) e gerando .bim.json válido pela RFC 8259.
+    """
+    if obj is None or isinstance(obj, (str, bool, int)):
+        return obj
+    if isinstance(obj, float):
+        return obj if (obj == obj and abs(obj) != float("inf")) else None
+    if isinstance(obj, dict):
+        return {str(k): sanitizar_json_nativo(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple, set)):
+        return [sanitizar_json_nativo(v) for v in obj]
+    if hasattr(obj, "item") and callable(getattr(obj, "item")):
+        try:
+            return sanitizar_json_nativo(obj.item())
+        except Exception:
+            pass
+    return str(obj)
+
+
+def resumir_persistencia_projeto(payload: dict) -> dict:
+    """Retorna contagens reais de luminárias, ligações e teclas de interruptores gravadas no payload."""
+    dp = (payload or {}).get("dados_planta") or {}
+    ilums = [x for x in (dp.get("iluminacao") or []) if isinstance(x, dict) and x.get("ativo", True)]
+    lum_vinc = sum(1 for x in ilums if (x.get("interruptores_ids") or []))
+    perfis_path = sum(1 for x in ilums if x.get("linear") and len(x.get("pontos_path") or []) >= 2)
+    ele = [x for x in (dp.get("eletrica") or []) if isinstance(x, dict) and x.get("ativa", True)]
+    caixas_int = 0
+    teclas_cfg = 0
+    for el in ele:
+        fu = str(el.get("funcao") or "").upper()
+        eq = str(el.get("equipamento") or "").upper()
+        if any(k in fu for k in ("INTERR", "DIMMER", "PULSAD", "PARALEL", "THREE", "FOUR", "INTERMED", "SENSOR", "TECLA")) or ("INTERR" in eq):
+            caixas_int += 1
+            tc = el.get("teclas_config")
+            if isinstance(tc, list):
+                teclas_cfg += len(tc)
+    return {
+        "luminarias": len(ilums),
+        "lum_vinculadas": lum_vinc,
+        "perfis_led_traco": perfis_path,
+        "caixas_interruptor": caixas_int,
+        "teclas_configuradas": teclas_cfg,
+    }
+
+
 def montar_payload_projeto_completo(st_state) -> dict:
     """Gera payload unificado (Neon DB e .bim.json) com 100% dos dados e painéis."""
     dados = st_state.get("dados_planta")
@@ -129,7 +178,7 @@ def montar_payload_projeto_completo(st_state) -> dict:
     sincronizar_estado_ui_para_cfg(st_state, cfg)
     ecfg.normalizar_cfg_escritorio(cfg)
 
-    return {
+    raw_pay = {
         "schema_version": 2,
         "dados_planta": dados,
         "cfg_global": cfg,
@@ -141,6 +190,7 @@ def montar_payload_projeto_completo(st_state) -> dict:
             "usar_atual_como_nova": bool(st_state.get("ref_usar_atual_como_nova", False)),
         },
     }
+    return sanitizar_json_nativo(raw_pay)
 
 
 def serializar_payload_json_bytes(payload: dict) -> bytes:
@@ -193,6 +243,9 @@ def aplicar_payload_projeto_completo(
     st_state["operacoes_ambientes"] = list(payload.get("operacoes_ambientes") or [])
     st_state["historico_ambientes"] = []
     st_state["resumo_sync_dxf"] = ""
+    for ch_cmd in ("ultimo_cmd_3d_proc", "ultimo_cmd_hum_proc", "ultimo_cmd_rcp_proc", "ultimo_cmd_cftv_proc"):
+        st_state[ch_cmd] = ""
+    st_state["_autosave_erro_neon"] = ""
 
     # Restaura dados da aba Reforma (Demolir / Construir)
     ref_ex = payload.get("reforma_existente") or {}
@@ -262,15 +315,18 @@ def executar_autosave_pos_edicao(st_state, db_mod) -> dict:
         ).strip()
         if nome_proj:
             try:
-                ok, _ = db_mod.salvar_projeto_neon(nome_proj, payload)
-                st_state["_autosave_status"] = (
-                    f"🟢 Auto-save Neon ({nome_proj}) às {hora}"
-                    if ok
-                    else f"⚠️ Salvo na sessão ({hora}); falha ao gravar no Neon"
-                )
-                return {"alterou": True, "json_bytes": json_b, "status": st_state["_autosave_status"]}
-            except Exception:
-                pass
+                ok, msg_n = db_mod.salvar_projeto_neon(nome_proj, payload)
+                if ok:
+                    st_state["_autosave_erro_neon"] = ""
+                    st_state["_autosave_status"] = f"🟢 Auto-save Neon ({nome_proj}) às {hora}"
+                else:
+                    st_state["_autosave_erro_neon"] = str(msg_n or "Falha desconhecida ao salvar no Neon.")
+                    st_state["_autosave_status"] = f"⚠️ Salvo na sessão ({hora}); Neon falhou: {st_state['_autosave_erro_neon']}"
+                return {"alterou": True, "json_bytes": json_b, "status": st_state["_autosave_status"], "erro_neon": st_state.get("_autosave_erro_neon", "")}
+            except Exception as exc_n:
+                st_state["_autosave_erro_neon"] = f"{type(exc_n).__name__}: {exc_n}"
+                st_state["_autosave_status"] = f"🔴 Erro Auto-save Neon ({hora}): {st_state['_autosave_erro_neon']}"
+                return {"alterou": True, "json_bytes": json_b, "status": st_state["_autosave_status"], "erro_neon": st_state["_autosave_erro_neon"]}
 
     st_state["_autosave_status"] = f"💾 Alterações salvas na sessão às {hora}"
     return {"alterou": True, "json_bytes": json_b, "status": st_state["_autosave_status"]}
