@@ -1742,6 +1742,16 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
         if not ilums_sel:
             return False, "", raw_json
 
+        pot_raw = cmd.get("potencia_w")
+        pot_val = None
+        if pot_raw is not None and str(pot_raw).strip() != "":
+            try:
+                p_f = float(pot_raw)
+                if math.isfinite(p_f) and p_f > 0.0:
+                    pot_val = p_f
+            except Exception:
+                pot_val = None
+
         ok_g, msg_g = aplicar_ligacao_grupo_luminarias(
             dados,
             luminarias_ids=ilums_sel,
@@ -1751,6 +1761,8 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
             quadro_id=str(cmd.get("quadro_id") or "").strip() or None,
             circuito=str(cmd.get("circuito") or "").strip().upper() or None,
             modelo_luminaria=str(cmd.get("modelo_luminaria") or "").strip() or None,
+            potencia_w=pot_val,
+            temp_cor=str(cmd.get("temp_cor") or "").strip() or None,
         )
         return ok_g, msg_g, raw_json
 
@@ -2168,6 +2180,8 @@ def aplicar_ligacao_grupo_luminarias(
     quadro_id: str | None = None,
     circuito: str | None = None,
     modelo_luminaria: str | None = None,
+    potencia_w: float | None = None,
+    temp_cor: str | None = None,
 ) -> tuple[bool, str]:
     """
     Aplica ligação (Simples, Simples em Série, Three-Way/Four-Way Simples ou Série),
@@ -2198,6 +2212,15 @@ def aplicar_ligacao_grupo_luminarias(
     q_novo = str(quadro_id or "").strip()
     c_novo = str(circuito or "").strip().upper()
     mod_novo = str(modelo_luminaria or "").strip()
+    pot_novo = None
+    if potencia_w is not None:
+        try:
+            pf = float(potencia_w)
+            if math.isfinite(pf) and pf > 0.0:
+                pot_novo = round(max(0.5, min(5000.0, pf)), 1)
+        except Exception:
+            pot_novo = None
+    cor_nova = str(temp_cor or "").strip()
     cat = injetar_modelos_em_catalogo_infra() if mod_novo else {}
 
     por_id = {x["id"]: x for x in dados.get("iluminacao", [])}
@@ -2221,6 +2244,17 @@ def aplicar_ligacao_grupo_luminarias(
             il["circuito"] = c_novo
         if mod_novo:
             _aplicar_modelo_em_luminaria(il, mod_novo, cat)
+        if pot_novo is not None:
+            pot_ref = float(il.get("potencia_w") or 0.0)
+            flx_ref = float(il.get("fluxo_lm") or 0.0)
+            if pot_ref > 0.1 and flx_ref > 0.0 and abs(pot_novo - pot_ref) > 0.05:
+                eff = max(60.0, min(130.0, flx_ref / pot_ref))
+                il["fluxo_lm"] = round(pot_novo * eff, 0)
+            elif flx_ref <= 0.0:
+                il["fluxo_lm"] = round(pot_novo * 85.0, 0)
+            il["potencia_w"] = pot_novo
+        if cor_nova:
+            il["temp_cor"] = cor_nova
         if not quadro_ef:
             quadro_ef = str(il.get("quadro_id") or "QDG").strip() or "QDG"
         if not circuito_ef:
@@ -2239,6 +2273,10 @@ def aplicar_ligacao_grupo_luminarias(
         extras_msg.append(f"Quadro {quadro_ef}/{circuito_ef}")
     if mod_novo:
         extras_msg.append(f"Modelo: {mod_novo}")
+    if pot_novo is not None:
+        extras_msg.append(f"Pot: {pot_novo:.1f}W")
+    if cor_nova:
+        extras_msg.append(f"Cor: {cor_nova.split(' ')[0]}")
     suf = f" • {' | '.join(extras_msg)}" if extras_msg else ""
     return alterados > 0, f"🔗 Ligação [{tecla or 'Auto'}] ({tl}): {', '.join(ints_ok) or 'Sem interruptor'} ➔ {', '.join(lums_ok)}{suf} gravada!"
 
