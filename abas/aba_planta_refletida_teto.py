@@ -69,6 +69,7 @@ _TEMPLATE_HTML_RCP = r"""
     <select id="rcp-link-cor" title="Opcional: temperatura de cor (K) aplicada a todas as luminárias selecionadas" style="background:#0f172a;color:#fde68a;border:1px solid #f59e0b;border-radius:5px;padding:3px 6px;font-size:11.5px;font-weight:bold;max-width:175px;">
       __OPTS_COR_LINK__
     </select>
+    <input id="rcp-link-z" type="number" min="0.20" max="30.00" step="0.05" placeholder="Alt. Z (manter)" title="Opcional: altura de instalação Z (m) aplicada a todas as luminárias selecionadas" style="width:104px;background:#020617;color:#c084fc;border:1px solid #a855f7;border-radius:5px;padding:3px 6px;text-align:center;font-weight:bold;font-size:11.5px;" />
     <select id="rcp-link-circ" onchange="rcpSelecionarCircuitoHud()" style="background:#0f172a;color:#93c5fd;border:1px solid #475569;border-radius:5px;padding:3px 6px;font-size:11.5px;">
       __OPTS_CIRCS__
     </select>
@@ -347,7 +348,7 @@ _TEMPLATE_HTML_RCP = r"""
 
   window.rcpLimparSelecaoLink = function() {
     linkInts = []; linkLums = [];
-    ['rcp-link-circ', 'rcp-link-quadro', 'rcp-link-circ-cod', 'rcp-link-modelo', 'rcp-link-pot', 'rcp-link-cor', 'rcp-link-tecla'].forEach(id => {
+    ['rcp-link-circ', 'rcp-link-quadro', 'rcp-link-circ-cod', 'rcp-link-modelo', 'rcp-link-pot', 'rcp-link-cor', 'rcp-link-z', 'rcp-link-tecla'].forEach(id => {
       const el = document.getElementById(id);
       if (el) el.value = '';
     });
@@ -369,8 +370,11 @@ _TEMPLATE_HTML_RCP = r"""
     const selM = document.getElementById('rcp-link-modelo');
     const inpP = document.getElementById('rcp-link-pot');
     const selCor = document.getElementById('rcp-link-cor');
+    const inpZ = document.getElementById('rcp-link-z');
     const potRaw = inpP && inpP.value !== '' ? parseFloat(inpP.value) : null;
     const potEnviar = (potRaw !== null && Number.isFinite(potRaw) && potRaw > 0) ? potRaw : null;
+    const zRaw = inpZ && inpZ.value !== '' ? parseFloat(inpZ.value) : null;
+    const zEnviar = (zRaw !== null && Number.isFinite(zRaw) && zRaw > 0) ? zRaw : null;
     enviarBridge({
       action: 'LINK_RCP_GROUP',
       tipo_ligacao: document.getElementById('rcp-link-tipo').value,
@@ -380,6 +384,7 @@ _TEMPLATE_HTML_RCP = r"""
       modelo_luminaria: selM ? selM.value : '',
       potencia_w: potEnviar,
       temp_cor: selCor ? selCor.value : '',
+      altura_z: zEnviar,
       interruptores_ids: linkInts.slice(),
       luminarias_ids: linkLums.slice(),
       circuitos: circVal,
@@ -1674,7 +1679,7 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
         )
         tecla_ms = c_lk4.text_input("Tecla (ex: a)", value="", placeholder="auto", key="rcp_txt_tecla_ms")
 
-        c_lk5, c_lk6, c_lk7, c_lk8, c_lk9 = st.columns([0.95, 0.70, 1.55, 0.80, 1.15])
+        c_lk5, c_lk6, c_lk7, c_lk8, c_lk9, c_lk10 = st.columns([0.90, 0.65, 1.40, 0.78, 1.05, 0.82])
         quadro_ms_sel = c_lk5.selectbox(
             "Quadro de Luz:",
             options=["(Manter quadro atual)"] + quadros_disp,
@@ -1705,6 +1710,15 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
             options=["(Manter cor atual)"] + mrcp.OPCOES_TEMP_COR_RCP,
             key="rcp_sel_cor_ms",
         )
+        z_ms_val = c_lk10.number_input(
+            "Alt. Z m (0=manter):",
+            min_value=0.0,
+            max_value=30.0,
+            value=0.0,
+            step=0.05,
+            format="%.2f",
+            key="rcp_num_z_ms",
+        )
 
         if st.button("💾 Aplicar Ligação ao Circuito / Luminárias", type="primary", use_container_width=True, key="btn_rcp_apply_ms"):
             lums_dest = []
@@ -1722,6 +1736,7 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
                 modelo_luminaria=None if mod_ms_sel.startswith("(") else mod_ms_sel,
                 potencia_w=float(pot_ms_val) if float(pot_ms_val) > 0.0 else None,
                 temp_cor=None if cor_ms_sel.startswith("(") else cor_ms_sel,
+                altura_z=float(z_ms_val) if float(z_ms_val) > 0.0 else None,
             )
             if ok_lk:
                 st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
