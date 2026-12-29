@@ -1739,36 +1739,20 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
                     if ch_c in circs_sel and il_c["id"] not in ilums_sel:
                         ilums_sel.append(il_c["id"])
 
-        tipo_l = str(cmd.get("tipo_ligacao") or "").strip()
-        if tipo_l not in OPCOES_TIPO_LIGACAO_ILUM:
-            tipo_l = OPCOES_TIPO_LIGACAO_ILUM[0]
-        # Se o usuário selecionou 2+ interruptores e deixou em Simples, promove automaticamente para Three-Way / Four-Way
-        if tipo_l == OPCOES_TIPO_LIGACAO_ILUM[0]:
-            if len(ints_sel) >= 3:
-                tipo_l = "Four-Way em Série / Grupo (3+ Interruptores • Múltiplas Luminárias)"
-            elif len(ints_sel) == 2:
-                tipo_l = "Three-Way em Série / Grupo (2 Interruptores • Múltiplas Luminárias)"
-
-        tecla = str(cmd.get("tecla_comando") or "").strip()[:8] or _proxima_tecla_comando(dados)
-
         if not ilums_sel:
             return False, "", raw_json
 
-        por_id = {x["id"]: x for x in dados["iluminacao"]}
-        eh_serie = ("Série" in tipo_l) or len(ilums_sel) > 1
-        ant_id = ""
-        for idx_i, iid in enumerate(ilums_sel):
-            il = por_id.get(iid)
-            if not il:
-                continue
-            il["tecla_comando"] = tecla
-            il["tipo_ligacao"] = tipo_l
-            il["interruptores_ids"] = list(ints_sel)
-            il["serie_anterior_id"] = ant_id if (eh_serie and idx_i > 0) else ""
-            ant_id = iid
-
-        sincronizar_comandos_nos_interruptores(dados)
-        return True, f"🔗 Ligação [{tecla}] ({tipo_l}): {', '.join(ints_sel) or 'Auto'} ➔ {', '.join(ilums_sel)} gravada!", raw_json
+        ok_g, msg_g = aplicar_ligacao_grupo_luminarias(
+            dados,
+            luminarias_ids=ilums_sel,
+            interruptores_ids=ints_sel,
+            tipo_ligacao=str(cmd.get("tipo_ligacao") or OPCOES_TIPO_LIGACAO_ILUM[0]),
+            tecla_comando=str(cmd.get("tecla_comando") or ""),
+            quadro_id=str(cmd.get("quadro_id") or "").strip() or None,
+            circuito=str(cmd.get("circuito") or "").strip().upper() or None,
+            modelo_luminaria=str(cmd.get("modelo_luminaria") or "").strip() or None,
+        )
+        return ok_g, msg_g, raw_json
 
     if acao == "SAVE_SWITCH_BOX_RCP":
         el_id = str(cmd.get("interruptor_id") or "").strip()
@@ -2082,6 +2066,99 @@ def listar_circuitos_iluminacao(dados: dict) -> list[dict]:
     return out
 
 
+def _aplicar_modelo_em_luminaria(il: dict, modelo_novo: str, cat: dict) -> None:
+    """Aplica o modelo de luminária escolhido e suas especificações de catálogo a um ponto de iluminação."""
+    mod_s = str(modelo_novo or "").strip()
+    if not mod_s:
+        return
+    spec = cat.get(mod_s) or {}
+    eh_lin = bool(spec.get("linear", False)) or classificar_subtipo_luminaria(mod_s, False) == "linear"
+    il["modelo"] = mod_s
+    il["linear"] = eh_lin
+    il["subtipo"] = classificar_subtipo_luminaria(mod_s, eh_lin)
+    if spec:
+        il["potencia_w"] = round(float(spec.get("potencia_w", il.get("potencia_w", 10.0))), 1)
+        il["fluxo_lm"] = round(float(spec.get("fluxo_lm", il.get("fluxo_lm", 800.0))), 0)
+        il["temp_cor"] = str(spec.get("temp_cor", il.get("temp_cor", "3000K (Branco Quente)")))
+        il["tensao"] = str(spec.get("tensao", il.get("tensao", "Bivolt")))
+    if eh_lin:
+        if not (isinstance(il.get("pontos_path"), list) and len(il.get("pontos_path") or []) >= 2):
+            il["pontos_path"] = obter_vertices_perfil_led(il)
+            il["fechado"] = False
+            il.setdefault("formato_perfil", "Reto")
+    else:
+        il["pontos_path"] = []
+        il["fechado"] = False
+        il["formato_perfil"] = ""
+
+
+def _sincronizar_teclas_config_por_grupo(
+    dados: dict,
+    ints_ok: list[str],
+    lums_ok: list[str],
+    tecla: str,
+    tl: str,
+    quadro_ef: str,
+    circuito_ef: str,
+) -> None:
+    """
+    Atualiza `el['teclas_config']` em cada caixa de interruptor envolvida no grupo sem apagar
+    outras teclas independentes que já existam na mesma caixa 4x2 ou 4x4.
+    """
+    if not ints_ok or not lums_ok:
+        return
+    lums_set = set(lums_ok)
+    ele_map = {str(e.get("id") or ""): e for e in dados.get("eletrica", [])}
+    for iid in ints_ok:
+        el = ele_map.get(iid)
+        if not el:
+            continue
+        slots = obter_teclas_config_caixa(dados, el)
+        parcs = [x for x in ints_ok if x != iid]
+
+        # Encontra slot existente pela mesma tecla ou sobreposição de luminárias
+        idx_alvo = None
+        for i_s, sl in enumerate(slots):
+            tk_s = str(sl.get("tecla") or "").strip()
+            if tecla and tk_s and tk_s.lower() == tecla.lower():
+                idx_alvo = i_s
+                break
+        if idx_alvo is None:
+            for i_s, sl in enumerate(slots):
+                if any(lid in lums_set for lid in (sl.get("luminarias_ids") or [])):
+                    idx_alvo = i_s
+                    break
+        if idx_alvo is None:
+            for i_s, sl in enumerate(slots):
+                if not (sl.get("luminarias_ids") or []) and not str(sl.get("tecla") or "").strip():
+                    idx_alvo = i_s
+                    break
+
+        novo_slot = {
+            "slot": (idx_alvo + 1) if idx_alvo is not None else (len(slots) + 1),
+            "quadro_id": quadro_ef,
+            "circuito": circuito_ef,
+            "tecla": tecla,
+            "tipo_ligacao": tl,
+            "parceiros_ids": parcs,
+            "luminarias_ids": list(lums_ok),
+        }
+        if idx_alvo is not None:
+            slots[idx_alvo] = novo_slot
+        else:
+            slots.append(novo_slot)
+
+        # Garante que nenhuma outra tecla desta mesma caixa fique apontando para as mesmas luminárias
+        alvo_final_idx = idx_alvo if idx_alvo is not None else (len(slots) - 1)
+        for i_s, sl in enumerate(slots):
+            sl["slot"] = i_s + 1
+            if i_s != alvo_final_idx and sl.get("luminarias_ids"):
+                sl["luminarias_ids"] = [x for x in sl["luminarias_ids"] if x not in lums_set]
+
+        el["teclas_config"] = slots
+        el["n_teclas_manual"] = max(int(el.get("n_teclas_manual") or 0), len(slots))
+
+
 def aplicar_ligacao_grupo_luminarias(
     dados: dict,
     luminarias_ids: list[str],
@@ -2090,31 +2167,46 @@ def aplicar_ligacao_grupo_luminarias(
     tecla_comando: str = "",
     quadro_id: str | None = None,
     circuito: str | None = None,
+    modelo_luminaria: str | None = None,
 ) -> tuple[bool, str]:
-    """Aplica uma ligação (Simples, Série, Three-Way, Four-Way...) a um conjunto ou circuito de luminárias."""
+    """
+    Aplica ligação (Simples, Simples em Série, Three-Way/Four-Way Simples ou Série),
+    Quadro de Luz, Circuito e Modelo de Luminária a todo o conjunto selecionado,
+    mantendo `teclas_config` das caixas de interruptores e a aba Elétrica NBR 5410 sincronizadas.
+    """
     normalizar_campos_rcp_iluminacao(dados)
     ints_ok = list(dict.fromkeys(str(x).strip() for x in (interruptores_ids or []) if str(x).strip()))
     lums_ok = list(dict.fromkeys(str(x).strip() for x in (luminarias_ids or []) if str(x).strip()))
     if not lums_ok:
         return False, "Nenhuma luminária selecionada."
 
-    tl = str(tipo_ligacao or OPCOES_TIPO_LIGACAO_ILUM[0])
-    if tl not in OPCOES_TIPO_LIGACAO_ILUM:
-        tl = OPCOES_TIPO_LIGACAO_ILUM[0]
+    tl = normalizar_tipo_ligacao_rcp(
+        tipo_ligacao,
+        n_lums=len(lums_ok),
+        n_ints=len(ints_ok) if ints_ok else 1,
+    )
     if tl == OPCOES_TIPO_LIGACAO_ILUM[0]:
         if len(ints_ok) >= 3:
-            tl = "Four-Way em Série / Grupo (3+ Interruptores • Múltiplas Luminárias)"
+            tl = OPCOES_TIPO_LIGACAO_ILUM[5] if len(lums_ok) > 1 else OPCOES_TIPO_LIGACAO_ILUM[4]
         elif len(ints_ok) == 2:
-            tl = "Three-Way em Série / Grupo (2 Interruptores • Múltiplas Luminárias)"
+            tl = OPCOES_TIPO_LIGACAO_ILUM[3] if len(lums_ok) > 1 else OPCOES_TIPO_LIGACAO_ILUM[2]
 
     tecla = str(tecla_comando or "").strip()[:8]
     if not tecla or (tecla.startswith("(") and tecla.endswith(")")):
         tecla = _proxima_tecla_comando(dados) if (ints_ok or len(lums_ok) > 1) else ""
 
+    q_novo = str(quadro_id or "").strip()
+    c_novo = str(circuito or "").strip().upper()
+    mod_novo = str(modelo_luminaria or "").strip()
+    cat = injetar_modelos_em_catalogo_infra() if mod_novo else {}
+
     por_id = {x["id"]: x for x in dados.get("iluminacao", [])}
-    eh_serie = ("Série" in tl) or len(lums_ok) > 1
+    eh_serie = ("Série" in tl) or ("Grupo" in tl) or len(lums_ok) > 1
     ant_id = ""
     alterados = 0
+    quadro_ef = q_novo
+    circuito_ef = c_novo
+
     for idx_l, lid in enumerate(lums_ok):
         il = por_id.get(lid)
         if not il:
@@ -2123,15 +2215,32 @@ def aplicar_ligacao_grupo_luminarias(
         il["tipo_ligacao"] = tl
         il["interruptores_ids"] = list(ints_ok)
         il["serie_anterior_id"] = ant_id if (eh_serie and idx_l > 0) else ""
-        if quadro_id is not None and str(quadro_id).strip():
-            il["quadro_id"] = str(quadro_id).strip()
-        if circuito is not None and str(circuito).strip():
-            il["circuito"] = str(circuito).strip().upper()
+        if q_novo:
+            il["quadro_id"] = q_novo
+        if c_novo:
+            il["circuito"] = c_novo
+        if mod_novo:
+            _aplicar_modelo_em_luminaria(il, mod_novo, cat)
+        if not quadro_ef:
+            quadro_ef = str(il.get("quadro_id") or "QDG").strip() or "QDG"
+        if not circuito_ef:
+            circuito_ef = str(il.get("circuito") or "IL01").strip().upper() or "IL01"
         ant_id = lid
         alterados += 1
 
-    sincronizar_comandos_nos_interruptores(dados)
-    return alterados > 0, f"Ligação atualizada: {', '.join(ints_ok) or 'Sem interruptor'} ➔ {', '.join(lums_ok)} ({tl})."
+    if alterados > 0:
+        _sincronizar_teclas_config_por_grupo(
+            dados, ints_ok, lums_ok, tecla, tl, quadro_ef or "QDG", circuito_ef or "IL01"
+        )
+        sincronizar_comandos_nos_interruptores(dados)
+
+    extras_msg = []
+    if q_novo or c_novo:
+        extras_msg.append(f"Quadro {quadro_ef}/{circuito_ef}")
+    if mod_novo:
+        extras_msg.append(f"Modelo: {mod_novo}")
+    suf = f" • {' | '.join(extras_msg)}" if extras_msg else ""
+    return alterados > 0, f"🔗 Ligação [{tecla or 'Auto'}] ({tl}): {', '.join(ints_ok) or 'Sem interruptor'} ➔ {', '.join(lums_ok)}{suf} gravada!"
 
 
 # ==============================================================================
