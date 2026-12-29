@@ -1093,6 +1093,7 @@ const CENA_DATA = __CENA_JSON__;
 
 function iniciarPasseio() {
   const loadingEl = document.getElementById('vp-loading');
+  try {
   const toastEl = document.getElementById('vp-toast');
   const root = document.getElementById('vp-root');
   const canvas = document.getElementById('vp-canvas');
@@ -1276,6 +1277,18 @@ function iniciarPasseio() {
   const cxB = 0.5 * (bnds[0] + bnds[2]);
   const cyB = 0.5 * (bnds[1] + bnds[3]);
   const spanB = Math.max(26, Math.hypot(bnds[2] - bnds[0], bnds[3] - bnds[1]) * 3.0);
+
+  const st = {
+    x: CENA_DATA.start ? Number(CENA_DATA.start.x) : cxB,
+    y: CENA_DATA.start ? Number(CENA_DATA.start.y) : cyB,
+    zPiso: CENA_DATA.start ? Number(CENA_DATA.start.z_piso) : 0.0,
+    eyeH: CENA_DATA.start ? Number(CENA_DATA.start.eye_h) : 1.70,
+    yaw: 0.0,
+    pitch: 0.0,
+    speed: 2.4,
+    colisao: true,
+    xray: false
+  };
 
   const hemi = new THREE.HemisphereLight('#f0f9ff', '#b8b0a4', 0.88);
   scene.add(hemi);
@@ -3066,7 +3079,7 @@ function iniciarPasseio() {
     if (!mapaLuxAtivo) return;
     garantirMeshMapaLux();
 
-    const zPisoRef = (typeof st !== 'undefined') ? st.zPiso : (CENA_DATA.start ? Number(CENA_DATA.start.z_piso) : 0.0);
+    const zPisoRef = st.zPiso;
     const zTrab = zPisoRef + 0.75; // Plano de trabalho NBR ISO/CIE 8995-1
     meshMapaLux.position.y = zPisoRef + 0.024;
 
@@ -3179,7 +3192,7 @@ function iniciarPasseio() {
   }
 
   function atualizarLeituraLuxPes() {
-    if (!mapaLuxAtivo || !luxGridVals || typeof st === 'undefined') return;
+    if (!mapaLuxAtivo || !luxGridVals) return;
     const lbl = document.getElementById('luxmap-pos-lbl');
     if (!lbl) return;
     const gx = Math.floor(((st.x - luxMinX) / Math.max(0.1, luxMaxX - luxMinX)) * luxGridW);
@@ -3270,8 +3283,8 @@ function iniciarPasseio() {
     if (qualidadeAtual === 'leve') maxLuzes = 6;
     else if (qualidadeAtual === 'medio') maxLuzes = 12;
 
-    const cxCam = (typeof st !== 'undefined') ? st.x : cxB;
-    const czCam = (typeof st !== 'undefined') ? -st.y : -cyB;
+    const cxCam = st.x;
+    const czCam = -st.y;
 
     const acesasLista = [];
     fontesLuzLista.forEach(function(f) {
@@ -3512,17 +3525,7 @@ function iniciarPasseio() {
   // ============================================================================
   // 8. NAVEGAÇÃO 1ª PESSOA, COLISÃO, MINIMAPA & CONTROLES
   // ============================================================================
-  const st = {
-    x: CENA_DATA.start ? Number(CENA_DATA.start.x) : cxB,
-    y: CENA_DATA.start ? Number(CENA_DATA.start.y) : cyB,
-    zPiso: CENA_DATA.start ? Number(CENA_DATA.start.z_piso) : 0.0,
-    eyeH: CENA_DATA.start ? Number(CENA_DATA.start.eye_h) : 1.70,
-    yaw: 0.0,
-    pitch: 0.0,
-    speed: 2.4,
-    colisao: true,
-    xray: false
-  };
+  // Estado `st` já inicializado no topo de iniciarPasseio() (evita ReferenceError TDZ)
 
   const selAmb = document.getElementById('sel-amb-tp');
   const ambs = CENA_DATA.ambientes || [];
@@ -3906,6 +3909,14 @@ function iniciarPasseio() {
     desenharMinimapa();
   }
   requestAnimationFrame(tick);
+  } catch (errInit) {
+    console.error('Erro ao inicializar Passeio 3D:', errInit);
+    if (loadingEl) {
+      loadingEl.style.display = 'flex';
+      loadingEl.style.color = '#fca5a5';
+      loadingEl.textContent = '⚠️ Erro ao iniciar WebGL/Three.js: ' + (errInit && errInit.message ? errInit.message : String(errInit));
+    }
+  }
 }
 </script>
 </body>
