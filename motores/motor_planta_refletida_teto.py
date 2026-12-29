@@ -319,6 +319,85 @@ def obter_segmentos_perfil_led(il: dict) -> list[tuple[tuple[float, float], tupl
     return [((cx - dx, cy - dy), (cx + dx, cy + dy))]
 
 
+def obter_vertices_perfil_led(il: dict) -> list[list[float]]:
+    """
+    Retorna os vértices exatos `[[x0, y0], [x1, y1], ...]` de um perfil/fita LED.
+    Caso o perfil reto antigo ainda não tenha `pontos_path`, gera automaticamente `[P1_inicial, P2_final]`
+    a partir de `(cx, cy, comprimento_m, rotacao_graus)` com 4 casas decimais.
+    """
+    pts = il.get("pontos_path") or []
+    if isinstance(pts, list) and len(pts) >= 2:
+        out = []
+        for p in pts:
+            if isinstance(p, (list, tuple)) and len(p) >= 2:
+                out.append([round(float(p[0]), 4), round(float(p[1]), 4)])
+        if len(out) >= 2:
+            return out
+
+    cx, cy = float(il.get("cx", 0.0)), float(il.get("cy", 0.0))
+    hl = max(0.15, float(il.get("comprimento_m", 1.5)) * 0.5)
+    rad = math.radians(float(il.get("rotacao_graus", 0.0)))
+    dx, dy = hl * math.cos(rad), hl * math.sin(rad)
+    return [
+        [round(cx - dx, 4), round(cy - dy, 4)],
+        [round(cx + dx, 4), round(cy + dy, 4)],
+    ]
+
+
+def _normalizar_vertices_exatos_usuario(pts_raw: list) -> list[list[float]]:
+    """Mantém todos os vértices informados pelo usuário com 4 casas decimais, removendo apenas duplicados consecutivos."""
+    out: list[list[float]] = []
+    for p in (pts_raw or []):
+        if isinstance(p, (list, tuple)) and len(p) >= 2:
+            try:
+                x, y = float(p[0]), float(p[1])
+            except Exception:
+                continue
+            if not (math.isfinite(x) and math.isfinite(y)):
+                continue
+            if not out or math.hypot(x - out[-1][0], y - out[-1][1]) > 1e-4:
+                out.append([round(x, 4), round(y, 4)])
+    return out
+
+
+def atualizar_vertices_perfil_led(
+    dados: dict,
+    il_id: str,
+    pontos_path: list,
+    fechado: bool = False,
+) -> tuple[bool, str]:
+    """Atualiza diretamente os eixos (X, Y) de cada ponta/vértice de um perfil LED preservando ligações e circuito."""
+    normalizar_campos_rcp_iluminacao(dados)
+    alvo = next((x for x in dados.get("iluminacao", []) if x["id"] == il_id), None)
+    if not alvo:
+        return False, f"Perfil {il_id} não encontrado."
+
+    pts_ok = _normalizar_vertices_exatos_usuario(pontos_path)
+    if len(pts_ok) < 2:
+        return False, "Informe pelo menos 2 pontas distintas (Inicial e Final) com coordenadas X e Y."
+
+    fech_ok = bool(fechado) and len(pts_ok) >= 3
+    comp_p, mx_p, my_p, ang_p = _comprimento_e_ponto_medio_path(pts_ok, fechado=fech_ok)
+    if comp_p < 0.05:
+        return False, "O comprimento total entre as pontas deve ser de pelo menos 5 cm."
+
+    alvo["linear"] = True
+    alvo["subtipo"] = "linear"
+    alvo["pontos_path"] = pts_ok
+    alvo["fechado"] = fech_ok
+    alvo["cx"] = mx_p
+    alvo["cy"] = my_p
+    alvo["rotacao_graus"] = ang_p
+    alvo["comprimento_m"] = round(comp_p, 2)
+    alvo["formato_perfil"] = _classificar_formato_path(pts_ok, fech_ok)
+    l1 = math.hypot(pts_ok[1][0] - pts_ok[0][0], pts_ok[1][1] - pts_ok[0][1])
+    alvo["lado_a_m"] = round(l1, 2)
+    if len(pts_ok) >= 3:
+        l2 = math.hypot(pts_ok[2][0] - pts_ok[1][0], pts_ok[2][1] - pts_ok[1][1])
+        alvo["lado_b_m"] = round(l2, 2)
+    return True, f"📐 {il_id} atualizado com {len(pts_ok)} vértices exatos ({alvo['formato_perfil']} • {alvo['comprimento_m']:.2f} m)!"
+
+
 def _extrair_centerline_fita_fina(pts_ring: list[list[float]]) -> tuple[list[list[float]], bool] | None:
     """
     Dado um polígono fechado fino (ex.: HATCH ou LWPOLYLINE fechada de 1–26 cm de largura representando
@@ -534,8 +613,8 @@ def normalizar_campos_rcp_iluminacao(dados: dict) -> None:
                     il["comprimento_m"] = round(comp_p, 2)
                 il.setdefault("formato_perfil", _classificar_formato_path(pts_ok, fech_ok))
             else:
-                il.setdefault("pontos_path", [])
-                il.setdefault("fechado", False)
+                il["pontos_path"] = obter_vertices_perfil_led(il)
+                il["fechado"] = False
                 il.setdefault("formato_perfil", "Reto")
             il.setdefault("lado_a_m", round(float(il.get("comprimento_m", 1.5)), 2))
             il.setdefault("lado_b_m", 1.0)
@@ -1129,29 +1208,47 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
         alvo["altura_z"] = round(max(0.2, float(cmd.get("altura_z", alvo["altura_z"]))), 2)
         alvo["rotacao_graus"] = round(float(cmd.get("rotacao_graus", rot_ant)) % 360.0, 1)
         if eh_lin:
-            fmt_n = str(cmd.get("formato_perfil") or fmt_ant)
-            lado_a_n = round(max(0.2, min(25.0, float(cmd.get("lado_a_m", alvo.get("lado_a_m", alvo["comprimento_m"]))))), 2)
-            lado_b_n = round(max(0.2, min(25.0, float(cmd.get("lado_b_m", alvo.get("lado_b_m", 1.0))))), 2)
-            esp_n = bool(cmd.get("espelhar_perfil", alvo.get("espelhar_perfil", False)))
-            alvo["formato_perfil"] = fmt_n
-            alvo["lado_a_m"] = lado_a_n
-            alvo["lado_b_m"] = lado_b_n
-            alvo["espelhar_perfil"] = esp_n
-            if fmt_n in ("Reto", "Em L", "Em U", "Retangular"):
-                pts_g, fech_g, comp_g = gerar_pontos_path_por_formato(
-                    alvo["cx"], alvo["cy"], fmt_n, lado_a=lado_a_n, lado_b=lado_b_n, rot_deg=alvo["rotacao_graus"], espelhar=esp_n
-                )
-                alvo["pontos_path"] = pts_g
-                alvo["fechado"] = fech_g
-                alvo["comprimento_m"] = comp_g
-            elif alvo.get("pontos_path") and (abs(alvo["cx"] - cx_ant) > 1e-4 or abs(alvo["cy"] - cy_ant) > 1e-4 or abs(alvo["rotacao_graus"] - rot_ant) > 0.1):
-                d_rad = math.radians(alvo["rotacao_graus"] - rot_ant)
-                cd, sd = math.cos(d_rad), math.sin(d_rad)
-                novos_pts = []
-                for p in alvo["pontos_path"]:
-                    ux, uy = float(p[0]) - cx_ant, float(p[1]) - cy_ant
-                    novos_pts.append([round(alvo["cx"] + ux * cd - uy * sd, 4), round(alvo["cy"] + ux * sd + uy * cd, 4)])
-                alvo["pontos_path"] = novos_pts
+            pts_cmd_raw = cmd.get("pontos_path")
+            pts_cmd_ok = _normalizar_vertices_exatos_usuario(pts_cmd_raw) if isinstance(pts_cmd_raw, list) else []
+            if len(pts_cmd_ok) >= 2:
+                fech_cmd = bool(cmd.get("fechado", alvo.get("fechado", False))) and len(pts_cmd_ok) >= 3
+                comp_p, mx_p, my_p, ang_p = _comprimento_e_ponto_medio_path(pts_cmd_ok, fechado=fech_cmd)
+                alvo["pontos_path"] = pts_cmd_ok
+                alvo["fechado"] = fech_cmd
+                alvo["cx"] = mx_p
+                alvo["cy"] = my_p
+                alvo["rotacao_graus"] = ang_p
+                if comp_p >= 0.05:
+                    alvo["comprimento_m"] = round(comp_p, 2)
+                alvo["formato_perfil"] = _classificar_formato_path(pts_cmd_ok, fech_cmd)
+                alvo["lado_a_m"] = round(math.hypot(pts_cmd_ok[1][0] - pts_cmd_ok[0][0], pts_cmd_ok[1][1] - pts_cmd_ok[0][1]), 2)
+                if len(pts_cmd_ok) >= 3:
+                    alvo["lado_b_m"] = round(math.hypot(pts_cmd_ok[2][0] - pts_cmd_ok[1][0], pts_cmd_ok[2][1] - pts_cmd_ok[1][1]), 2)
+                alvo["espelhar_perfil"] = bool(cmd.get("espelhar_perfil", alvo.get("espelhar_perfil", False)))
+            else:
+                fmt_n = str(cmd.get("formato_perfil") or fmt_ant)
+                lado_a_n = round(max(0.2, min(25.0, float(cmd.get("lado_a_m", alvo.get("lado_a_m", alvo["comprimento_m"]))))), 2)
+                lado_b_n = round(max(0.2, min(25.0, float(cmd.get("lado_b_m", alvo.get("lado_b_m", 1.0))))), 2)
+                esp_n = bool(cmd.get("espelhar_perfil", alvo.get("espelhar_perfil", False)))
+                alvo["formato_perfil"] = fmt_n
+                alvo["lado_a_m"] = lado_a_n
+                alvo["lado_b_m"] = lado_b_n
+                alvo["espelhar_perfil"] = esp_n
+                if fmt_n in ("Reto", "Em L", "Em U", "Retangular"):
+                    pts_g, fech_g, comp_g = gerar_pontos_path_por_formato(
+                        alvo["cx"], alvo["cy"], fmt_n, lado_a=lado_a_n, lado_b=lado_b_n, rot_deg=alvo["rotacao_graus"], espelhar=esp_n
+                    )
+                    alvo["pontos_path"] = pts_g
+                    alvo["fechado"] = fech_g
+                    alvo["comprimento_m"] = comp_g
+                elif alvo.get("pontos_path") and (abs(alvo["cx"] - cx_ant) > 1e-4 or abs(alvo["cy"] - cy_ant) > 1e-4 or abs(alvo["rotacao_graus"] - rot_ant) > 0.1):
+                    d_rad = math.radians(alvo["rotacao_graus"] - rot_ant)
+                    cd, sd = math.cos(d_rad), math.sin(d_rad)
+                    novos_pts = []
+                    for p in alvo["pontos_path"]:
+                        ux, uy = float(p[0]) - cx_ant, float(p[1]) - cy_ant
+                        novos_pts.append([round(alvo["cx"] + ux * cd - uy * sd, 4), round(alvo["cy"] + ux * sd + uy * cd, 4)])
+                    alvo["pontos_path"] = novos_pts
         else:
             alvo["pontos_path"] = []
             alvo["fechado"] = False
@@ -1237,6 +1334,74 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
             "obs": "",
         })
         return True, f"💡 {novo_id} ({mod_n}) inserida em ({cx:.2f}, {cy:.2f})!", raw_json
+
+    if acao == "ADD_LED_PATH_RCP":
+        pts_ok = _normalizar_vertices_exatos_usuario(cmd.get("pontos_path") or [])
+        if len(pts_ok) < 2:
+            return False, "Trace ou digite pelo menos 2 pontas (Inicial e Final) para criar o perfil LED.", raw_json
+        fech_ok = bool(cmd.get("fechado", False)) and len(pts_ok) >= 3
+        comp_p, cx, cy, ang_p = _comprimento_e_ponto_medio_path(pts_ok, fechado=fech_ok)
+        if comp_p < 0.05:
+            return False, "Comprimento mínimo do perfil LED é 0,05 m.", raw_json
+
+        cat = injetar_modelos_em_catalogo_infra()
+        mod_n = str(cmd.get("modelo") or "Perfil LED Embutido 24V 18W/m")
+        spec_n = cat.get(mod_n, {"potencia_w": 18.0, "fluxo_lm": 1600.0, "temp_cor": "3000K (Branco Quente)", "tensao": "24V", "linear": True})
+        nums = []
+        for x in dados["iluminacao"]:
+            m = re.match(r"^IL(\d+)$", str(x.get("id", "")), flags=re.I)
+            if m:
+                nums.append(int(m.group(1)))
+        novo_id = f"IL{max(nums + [0]) + 1:02d}"
+
+        amb_nome = ""
+        alt_z = round(float((cfg_global or {}).get("nivel_laje_sup", 2.90)) - 0.15, 2)
+        try:
+            from shapely.geometry import Point, Polygon
+            pt = Point(cx, cy)
+            for a in dados.get("ambientes", []):
+                if a.get("poligono") and len(a["poligono"]) >= 4 and Polygon(a["poligono"]).buffer(0.15).contains(pt):
+                    amb_nome = a["nome"]
+                    alt_z = round(float(a.get("nivel_piso", 0.0)) + float(a.get("altura_gesso", 2.70)), 2) if a.get("tem_gesso", True) else alt_z
+                    break
+        except Exception:
+            pass
+
+        fmt_p = _classificar_formato_path(pts_ok, fech_ok)
+        l1 = round(math.hypot(pts_ok[1][0] - pts_ok[0][0], pts_ok[1][1] - pts_ok[0][1]), 2)
+        l2 = round(math.hypot(pts_ok[2][0] - pts_ok[1][0], pts_ok[2][1] - pts_ok[1][1]), 2) if len(pts_ok) >= 3 else 1.0
+        dados["iluminacao"].append({
+            "id": novo_id,
+            "ativo": True,
+            "modelo": mod_n,
+            "subtipo": "linear",
+            "ambiente": amb_nome,
+            "quadro_id": str(cmd.get("quadro_id") or "QDG").strip() or "QDG",
+            "circuito": str(cmd.get("circuito") or "IL01").strip().upper() or "IL01",
+            "cx": cx,
+            "cy": cy,
+            "altura_z": alt_z,
+            "rotacao_graus": ang_p,
+            "linear": True,
+            "comprimento_m": round(comp_p, 2),
+            "pontos_path": pts_ok,
+            "fechado": fech_ok,
+            "formato_perfil": fmt_p,
+            "lado_a_m": l1,
+            "lado_b_m": l2,
+            "espelhar_perfil": False,
+            "qtd_no_ponto": 1,
+            "potencia_w": float(spec_n.get("potencia_w", 18.0)),
+            "fluxo_lm": float(spec_n.get("fluxo_lm", 1600.0)),
+            "tensao": str(spec_n.get("tensao", "24V")),
+            "temp_cor": str(spec_n.get("temp_cor", "3000K (Branco Quente)")),
+            "tecla_comando": "",
+            "tipo_ligacao": OPCOES_TIPO_LIGACAO_ILUM[0],
+            "interruptores_ids": [],
+            "serie_anterior_id": "",
+            "obs": "",
+        })
+        return True, f"📐 Perfil LED {novo_id} ({fmt_p} • {comp_p:.2f} m • {len(pts_ok)} pontas) criado na RCP!", raw_json
 
     if acao == "DEL_ILU_RCP":
         iid = str(cmd.get("id") or "")
