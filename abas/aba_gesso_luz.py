@@ -1,323 +1,617 @@
+"""
+Aba: 💡 Gesso Complexo & Iluminação
+- 100% blindada contra NaN / None (evita travamentos do app).
+- Edição flexível de sancas/rasgos/cortineiros/tabicas/ilhas:
+  * 1, 2 (em L como no CAD), 3 (em U) ou 4 paredes com offsets iguais ou diferentes por parede;
+  * Por Coordenadas Exatas (X, Y) sem precisar colar na parede;
+  * Polígono Real do Ambiente (4, 5, 6+ paredes) com offset/largura individual por aresta;
+  * Traçado Livre por Vértices (X, Y);
+- Visualização ao vivo lado a lado: Planta do Forro do Ambiente + Detalhamento em Corte do Gesso
+  (Ampliação 1:5 ou Corte Completo parede a parede) com todas as larguras e alturas editáveis!
+"""
+
 import re
 import pandas as pd
 import streamlit as st
-import streamlit.components.v1 as components
 
-from catalogos import catalogo_infra as cinfra
 from motores import motor_gesso_iluminacao as mgl
-from motores import motor_planta_infra_2d as mpi2d
+
+try:
+    from motores import motor_planta_refletida_teto as mrcp
+except Exception:
+    mrcp = None
 
 
-def _prox_num(lista: list[dict], pref: str) -> int:
+def _proximo_id_gesso(dados: dict) -> str:
     nums = []
-    for it in lista or []:
-        m = re.match(rf"^{pref}(\d+)$", str(it.get("id", "")), flags=re.I)
+    for g in dados.get("gesso_complexo", []) or []:
+        m = re.match(r"^GS(\d+)$", str(g.get("id", "")), flags=re.I)
         if m:
             nums.append(int(m.group(1)))
-    return max(nums + [0]) + 1
+    return f"GS{max(nums + [0]) + 1:02d}"
+
+
+def _proximo_id_ilum(dados: dict) -> str:
+    nums = []
+    for il in dados.get("iluminacao", []) or []:
+        m = re.match(r"^IL(\d+)$", str(il.get("id", "")), flags=re.I)
+        if m:
+            nums.append(int(m.group(1)))
+    return f"IL{max(nums + [0]) + 1:02d}"
+
+
+def _criar_gesso_preset(dados: dict, cfg: dict, ambiente_nome: str, preset: str) -> dict:
+    gid = _proximo_id_gesso(dados)
+    amb = mgl._obter_ambiente_por_nome(dados, ambiente_nome)
+    z_piso = mgl._safe_float(amb.get("nivel_piso") if amb else cfg.get("nivel_piso_base"), 0.0)
+    z_laje = mgl._safe_float(cfg.get("nivel_laje_sup"), 2.90)
+    z_forro = z_piso + mgl._safe_float(amb.get("altura_gesso") if amb else 2.65, 2.65)
+    if z_forro >= z_laje - 0.05:
+        z_forro = max(z_piso + 2.00, z_laje - 0.15)
+    ax0, ay0, ax1, ay1, pts_amb = mgl._bounds_do_ambiente(dados, ambiente_nome)
+
+    base = {
+        "id": gid,
+        "ativo": True,
+        "nome": f"{preset} ({ambiente_nome or 'Geral'})",
+        "ambiente": ambiente_nome,
+        "altura_laje": round(z_laje, 3),
+        "altura_forro_principal": round(z_forro, 3),
+        "espessura_placa": 0.015,
+        "altura_z": round(max(z_piso + 1.80, z_forro - 0.12), 3),
+        "altura_abertura_luz": 0.08,
+        "altura_testeira": 0.05,
+        "largura_sanca": 0.25,
+        "largura_rasgo_luz": 0.12,
+        "largura_aba_led": 0.07,
+        "tem_led_indireto": True,
+        "potencia_led_w_m": 12.0,
+        "temp_cor_led": "3000K (Branco Quente)",
+        "quadro_id": "QDG",
+        "circuito": "IL01",
+    }
+
+    if preset == "Sanca em L (2 Laterais — estilo CAD)":
+        base.update({
+            "tipo_gesso": mgl.OPCOES_TIPO_GESSO[0],
+            "modo_geometria": mgl.OPCOES_MODO_GEOMETRIA_GESSO[0],
+            "lado_norte": True, "lado_leste": True, "lado_sul": False, "lado_oeste": False,
+            "offset_norte": 0.15, "offset_leste": 0.15, "offset_sul": 0.0, "offset_oeste": 0.0,
+            "largura_sanca": 0.20, "largura_rasgo_luz": 0.10, "altura_z": round(z_forro, 3),
+        })
+    elif preset == "Sanca em U (3 Paredes)":
+        base.update({
+            "tipo_gesso": mgl.OPCOES_TIPO_GESSO[0],
+            "modo_geometria": mgl.OPCOES_MODO_GEOMETRIA_GESSO[0],
+            "lado_norte": True, "lado_leste": True, "lado_oeste": True, "lado_sul": False,
+            "offset_norte": 0.15, "offset_leste": 0.15, "offset_oeste": 0.15, "offset_sul": 0.0,
+        })
+    elif preset == "Sanca Perimetral (4 Paredes)":
+        base.update({
+            "tipo_gesso": mgl.OPCOES_TIPO_GESSO[1],
+            "modo_geometria": mgl.OPCOES_MODO_GEOMETRIA_GESSO[0],
+            "lado_norte": True, "lado_sul": True, "lado_leste": True, "lado_oeste": True,
+            "offset_norte": 0.0, "offset_sul": 0.0, "offset_leste": 0.0, "offset_oeste": 0.0,
+            "largura_sanca": 0.35,
+        })
+    elif preset == "Polígono Real (4+ Paredes)":
+        arestas = mgl._extrair_arestas_poligono_ambiente(pts_amb)
+        base.update({
+            "tipo_gesso": mgl.OPCOES_TIPO_GESSO[0],
+            "modo_geometria": mgl.OPCOES_MODO_GEOMETRIA_GESSO[2],
+            "offset_poligono_m": 0.15,
+            "arestas_config": [
+                {"nome": a["nome"], "ativo": True, "offset_m": 0.15, "largura_m": 0.20}
+                for a in arestas
+            ],
+        })
+    elif preset == "Cortineiro Iluminado":
+        base.update({
+            "tipo_gesso": mgl.OPCOES_TIPO_GESSO[4],
+            "modo_geometria": mgl.OPCOES_MODO_GEOMETRIA_GESSO[0],
+            "lado_norte": True, "lado_sul": False, "lado_leste": False, "lado_oeste": False,
+            "offset_norte": 0.0, "largura_sanca": 0.18, "largura_rasgo_luz": 0.18,
+            "altura_z": round(z_forro, 3),
+        })
+    elif preset == "Ilha Flutuante (Eixos X/Y)":
+        dx, dy = max(0.6, ax1 - ax0), max(0.6, ay1 - ay0)
+        base.update({
+            "tipo_gesso": mgl.OPCOES_TIPO_GESSO[5],
+            "modo_geometria": mgl.OPCOES_MODO_GEOMETRIA_GESSO[1],
+            "x_inicio": round(ax0 + dx * 0.20, 4),
+            "x_fim": round(ax1 - dx * 0.20, 4),
+            "y_inicio": round(ay0 + dy * 0.20, 4),
+            "y_fim": round(ay1 - dy * 0.20, 4),
+            "altura_z": round(max(z_piso + 1.80, z_forro - 0.15), 3),
+        })
+    else:
+        base.update({
+            "tipo_gesso": mgl.OPCOES_TIPO_GESSO[6],
+            "modo_geometria": mgl.OPCOES_MODO_GEOMETRIA_GESSO[3],
+            "largura_sanca": 0.10, "largura_rasgo_luz": 0.10, "altura_z": round(z_forro, 3),
+            "pontos_poligono": [
+                [round(ax0 + 0.25, 4), round(ay1 - 0.25, 4)],
+                [round(ax1 - 0.25, 4), round(ay1 - 0.25, 4)],
+                [round(ax1 - 0.25, 4), round(ay0 + 0.25, 4)],
+            ],
+            "fechado_poligono": False,
+        })
+
+    return mgl.normalizar_gesso_complexo(base, dados=dados, cfg_global=cfg)
 
 
 def renderizar_aba_gesso_luz(dados: dict, cfg: dict, limpar_cache_fn=None) -> None:
-    """Aba completa de Forro de Gesso Complexo (sancas, cortineiros, rasgos, nuvens) e Iluminação (LED, spots, plafons)."""
+    """Aba completa de Gesso Complexo (Sancas, Rasgos, Detalhamento em Corte) e Iluminação."""
     dados.setdefault("gesso_complexo", [])
     dados.setdefault("iluminacao", [])
-    for i, g in enumerate(dados["gesso_complexo"], start=1):
-        mgl.normalizar_gesso_complexo(g, idx=i)
-    for i, il in enumerate(dados["iluminacao"], start=1):
-        mgl.normalizar_ponto_iluminacao(il, idx=i)
 
-    nomes_amb = [a["nome"] for a in dados.get("ambientes", [])]
-    mapa_amb = {a["nome"]: a for a in dados.get("ambientes", [])}
-    z_laje = float(cfg.get("nivel_laje_sup", 2.90))
-    z_piso_base = float(cfg.get("nivel_piso_base", 0.0))
+    for i_g, gs_i in enumerate(dados["gesso_complexo"], start=1):
+        if isinstance(gs_i, dict):
+            mgl.normalizar_gesso_complexo(gs_i, dados=dados, cfg_global=cfg, idx=i_g)
+    for i_l, il_i in enumerate(dados["iluminacao"], start=1):
+        if isinstance(il_i, dict):
+            mgl.normalizar_ponto_iluminacao(il_i, idx=i_l)
 
-    st.subheader("💡 Gesso Complexo, Iluminação Indireta (LED) e Pontos de Luz")
+    st.subheader("💡 Gesso Complexo, Sancas, Detalhamento em Corte & Iluminação")
     st.caption(
-        "Configure **sancas abertas/fechadas, tabicas, cortineiros iluminados, rasgos de luz, spots, plafons e fitas de LED**. "
-        "Arraste os pontos direto na planta 2D abaixo e exporte a **Planta de Forro & Luminotécnico em DXF 1:1**."
+        "Modele sancas abertas/invertidas, rasgos laterais em **L**, **U**, **4 ou mais paredes** (com offsets iguais ou individuais por parede) "
+        "ou iniciando em **eixos X e Y exatos**, e visualize ao vivo o **Corte / Detalhamento Construtivo do Gesso** por ambiente."
     )
 
-    # --------------------------------------------------------------------------
-    # 1. GESSO COMPLEXO
-    # --------------------------------------------------------------------------
-    with st.expander("🏛️ 1. Forros de Gesso Complexos (Sancas, Cortineiros, Rasgos e Ilhas)", expanded=True):
-        if nomes_amb:
-            cg1, cg2, cg3, cg4 = st.columns([1.2, 1.4, 0.9, 1.0])
-            amb_g_sel = cg1.selectbox("Ambiente", nomes_amb, key="sel_amb_novo_gesso")
-            tipo_g_sel = cg2.selectbox("Tipo de Detalhe em Gesso", cinfra.OPCOES_TIPO_GESSO, key="sel_tipo_novo_gesso")
-            a_ref = mapa_amb[amb_g_sel]
-            z_p_ref = float(a_ref.get("nivel_piso", z_piso_base))
-            alt_forro_sug = round(float(a_ref.get("altura_gesso", max(2.2, z_laje - z_p_ref - 0.22))), 2)
-            alt_g_novo = cg3.number_input("Altura Forro (m)", 1.90, 5.50, alt_forro_sug, 0.05, key="num_alt_novo_gesso")
-            lado_cort = cg4.selectbox(
-                "Lado (Cortineiro)",
-                ["Norte (+Y)", "Sul (-Y)", "Leste (+X)", "Oeste (-X)"],
-                key="sel_lado_cort_gesso",
+    ambs_lista = [a["nome"] for a in dados.get("ambientes", []) if a.get("nome")]
+    quadros_disp = [
+        q["id"] for q in (dados.get("quadros_eletricos") or [])
+        if q.get("ativo", True) and str(q.get("tipo") or "").upper() != "ENTRADA"
+    ] or ["QDG"]
+
+    t_gesso, t_ilum, t_quant = st.tabs([
+        f"📐 Sancas, Rasgos & Corte Detalhado ({len(dados['gesso_complexo'])})",
+        f"💡 Pontos de Iluminação ({len(dados['iluminacao'])})",
+        "📊 Quantitativo de Gesso & Fitas LED",
+    ])
+
+    with t_gesso:
+        c_amb1, c_amb2, c_amb3 = st.columns([1.2, 1.4, 0.9])
+        op_amb_sel = ambs_lista if ambs_lista else ["Geral"]
+        amb_sel = c_amb1.selectbox(
+            "🏠 Ambiente para editar / detalhar o gesso:",
+            options=op_amb_sel,
+            key="gesso_sel_ambiente_ativo",
+        )
+        preset_sel = c_amb2.selectbox(
+            "Modelo rápido para adicionar neste ambiente:",
+            options=[
+                "Sanca em L (2 Laterais — estilo CAD)",
+                "Sanca em U (3 Paredes)",
+                "Sanca Perimetral (4 Paredes)",
+                "Polígono Real (4+ Paredes)",
+                "Cortineiro Iluminado",
+                "Ilha Flutuante (Eixos X/Y)",
+                "Rasgo / Canaleta Livre (X, Y)",
+            ],
+            key="gesso_sel_preset_novo",
+        )
+        if c_amb3.button("➕ Adicionar Peça de Gesso", type="primary", use_container_width=True, key="btn_add_gesso_novo"):
+            nova_p = _criar_gesso_preset(dados, cfg, amb_sel, preset_sel)
+            dados["gesso_complexo"].append(nova_p)
+            st.session_state["gesso_peca_sel_id"] = nova_p["id"]
+            st.session_state["versao_editor_gesso"] = int(st.session_state.get("versao_editor_gesso", 0)) + 1
+            if callable(limpar_cache_fn):
+                limpar_cache_fn()
+            st.toast(f"📐 {nova_p['id']} ({preset_sel}) criado em {amb_sel}!", icon="📐")
+            st.rerun()
+
+        ax0, ay0, ax1, ay1, pts_amb = mgl._bounds_do_ambiente(dados, amb_sel)
+        amb_obj = mgl._obter_ambiente_por_nome(dados, amb_sel)
+        z_piso_a = mgl._safe_float(amb_obj.get("nivel_piso") if amb_obj else cfg.get("nivel_piso_base"), 0.0)
+        alt_g_a = mgl._safe_float(amb_obj.get("altura_gesso") if amb_obj else 2.65, 2.65)
+        n_paredes_amb = max(4, len(mgl._extrair_arestas_poligono_ambiente(pts_amb)))
+        st.info(
+            f"📏 **{amb_sel}** ({n_paredes_amb} paredes) — "
+            f"**X ∈ `[{ax0:.4f}, {ax1:.4f}] m`** (Larg `{ax1 - ax0:.3f}m`) • "
+            f"**Y ∈ `[{ay0:.4f}, {ay1:.4f}] m`** (Comp `{ay1 - ay0:.3f}m`) • "
+            f"Piso `{z_piso_a:+.2f}m` • Forro Padrão `+{z_piso_a + alt_g_a:.2f}m` • Laje `+{mgl._safe_float(cfg.get('nivel_laje_sup'), 2.90):.2f}m`"
+        )
+
+        pecas_do_amb = [g for g in dados["gesso_complexo"] if str(g.get("ambiente") or "") == amb_sel]
+        pecas_exibir = pecas_do_amb if pecas_do_amb else list(dados["gesso_complexo"])
+
+        gs_sel = None
+        if pecas_exibir:
+            op_gs_ids = [g["id"] for g in pecas_exibir]
+            op_gs_lbl = {g["id"]: f"{g['id']} — {g.get('nome', g['id'])} ({g.get('tipo_gesso', '')[:26]})" for g in pecas_exibir}
+            id_pref = st.session_state.get("gesso_peca_sel_id")
+            idx_gs = op_gs_ids.index(id_pref) if id_pref in op_gs_ids else 0
+            c_ps1, c_ps2 = st.columns([2.4, 0.7])
+            gs_id_sel = c_ps1.selectbox(
+                "Peça de Gesso em edição (reflete ao vivo na Planta, no Corte e no 3D):",
+                options=op_gs_ids,
+                index=idx_gs,
+                format_func=lambda gid: op_gs_lbl[gid],
+                key="gesso_sel_peca_ativa",
             )
-            if st.button("➕ Adicionar Detalhe de Gesso no Ambiente", type="primary", use_container_width=True, key="btn_add_gesso_comp"):
-                pidx = _prox_num(dados["gesso_complexo"], "GS")
-                novo_g = mgl.criar_gesso_complexo(amb_g_sel, tipo_g_sel, idx=pidx, z_laje_sup=z_laje, z_piso_amb=z_p_ref)
-                novo_g["altura_forro_m"] = round(float(alt_g_novo), 3)
-                novo_g["lado_cortineiro"] = lado_cort
-                dados["gesso_complexo"].append(novo_g)
-                st.session_state["versao_editor_gesso"] = st.session_state.get("versao_editor_gesso", 0) + 1
+            st.session_state["gesso_peca_sel_id"] = gs_id_sel
+            gs_sel = next((g for g in dados["gesso_complexo"] if g["id"] == gs_id_sel), None)
+            if c_ps2.button("🗑️ Excluir Peça", use_container_width=True, key=f"btn_del_gs_{gs_id_sel}"):
+                dados["gesso_complexo"] = [g for g in dados["gesso_complexo"] if g["id"] != gs_id_sel]
+                st.session_state["versao_editor_gesso"] = int(st.session_state.get("versao_editor_gesso", 0)) + 1
                 if callable(limpar_cache_fn):
                     limpar_cache_fn()
-                st.toast(f"{novo_g['id']} ({tipo_g_sel}) criado em {amb_g_sel}!", icon="🏛️")
+                st.toast(f"Peça {gs_id_sel} removida!", icon="🗑️")
                 st.rerun()
-        else:
-            st.info("Carregue uma planta com ambientes reconhecidos para adicionar detalhes de gesso.")
+
+        cc_v1, cc_v2, cc_v3, cc_v4 = st.columns([1.15, 1.35, 1.35, 0.75])
+        eixo_corte = cc_v1.radio(
+            "Direção do Corte A-A':",
+            ["Horizontal (Eixo X)", "Vertical (Eixo Y)"],
+            horizontal=True,
+            key="gesso_radio_eixo_corte",
+        )
+        eh_h_c = "Horizontal" in eixo_corte
+        lim_lo, lim_hi = (ay0, ay1) if eh_h_c else (ax0, ax1)
+        if lim_hi <= lim_lo + 0.05:
+            lim_hi = lim_lo + 1.0
+        pos_corte = cc_v2.slider(
+            f"Posição do Corte ({'Y' if eh_h_c else 'X'} em m):",
+            min_value=float(round(lim_lo, 2)),
+            max_value=float(round(lim_hi, 2)),
+            value=float(round(0.5 * (lim_lo + lim_hi), 2)),
+            step=0.05,
+            key=f"gesso_sld_corte_{amb_sel}_{'H' if eh_h_c else 'V'}",
+        )
+        modo_zoom = cc_v3.radio(
+            "Escala do Detalhamento:",
+            ["Ampliação 1:5 (Detalhe da Sanca)", "Corte Completo do Ambiente"],
+            horizontal=True,
+            key="gesso_radio_zoom_corte",
+        )
+        fundo_esc_g = cc_v4.toggle("CAD Escuro", value=True, key="gesso_tog_cad_escuro")
+
+        if gs_sel is not None:
+            vg = int(st.session_state.get("versao_editor_gesso", 0))
+            gid = gs_sel["id"]
+            st.markdown(f"#### ⚙️ Parâmetros Editáveis — `{gid}` ({gs_sel.get('ambiente') or amb_sel})")
+
+            with st.container(border=True):
+                r1a, r1b, r1c, r1d = st.columns([1.1, 1.45, 1.55, 0.55])
+                gs_sel["nome"] = r1a.text_input("Nome da Peça:", value=str(gs_sel["nome"]), key=f"gs_nm_{gid}_{vg}")
+                gs_sel["tipo_gesso"] = r1b.selectbox(
+                    "Tipo de Gesso / Sanca:",
+                    options=mgl.OPCOES_TIPO_GESSO,
+                    index=mgl.OPCOES_TIPO_GESSO.index(gs_sel["tipo_gesso"]) if gs_sel["tipo_gesso"] in mgl.OPCOES_TIPO_GESSO else 0,
+                    key=f"gs_tp_{gid}_{vg}",
+                )
+                gs_sel["modo_geometria"] = r1c.selectbox(
+                    "Modo de Posicionamento em Planta:",
+                    options=mgl.OPCOES_MODO_GEOMETRIA_GESSO,
+                    index=mgl.OPCOES_MODO_GEOMETRIA_GESSO.index(gs_sel["modo_geometria"]) if gs_sel["modo_geometria"] in mgl.OPCOES_MODO_GEOMETRIA_GESSO else 0,
+                    key=f"gs_mg_{gid}_{vg}",
+                )
+                gs_sel["ativo"] = r1d.checkbox("Ativo", value=bool(gs_sel["ativo"]), key=f"gs_at_{gid}_{vg}")
+
+                modo_cur = gs_sel["modo_geometria"]
+                if modo_cur == mgl.OPCOES_MODO_GEOMETRIA_GESSO[0]:
+                    st.markdown("**1️⃣ Paredes Ativas & Offsets Individuais (0,00 m = colada na parede | > 0 = afastada da parede):**")
+                    cln, cls, cll, clo, cl_eq = st.columns([0.85, 0.85, 0.85, 0.85, 0.95])
+                    gs_sel["lado_norte"] = cln.checkbox("Norte (+Y)", value=bool(gs_sel["lado_norte"]), key=f"gs_ln_{gid}_{vg}")
+                    gs_sel["lado_sul"] = cls.checkbox("Sul (-Y)", value=bool(gs_sel["lado_sul"]), key=f"gs_ls_{gid}_{vg}")
+                    gs_sel["lado_leste"] = cll.checkbox("Leste (+X)", value=bool(gs_sel["lado_leste"]), key=f"gs_ll_{gid}_{vg}")
+                    gs_sel["lado_oeste"] = clo.checkbox("Oeste (-X)", value=bool(gs_sel["lado_oeste"]), key=f"gs_lo_{gid}_{vg}")
+                    if cl_eq.button("⚖️ Igualar Offsets", use_container_width=True, key=f"gs_eq_off_{gid}_{vg}", help="Copia o Offset Norte para os 4 lados"):
+                        v_eq = float(gs_sel["offset_norte"])
+                        gs_sel["offset_sul"] = v_eq
+                        gs_sel["offset_leste"] = v_eq
+                        gs_sel["offset_oeste"] = v_eq
+                        st.session_state["versao_editor_gesso"] = vg + 1
+                        st.rerun()
+
+                    co1, co2, co3, co4 = st.columns(4)
+                    gs_sel["offset_norte"] = co1.number_input("Offset Parede Norte (m)", 0.0, 8.0, float(gs_sel["offset_norte"]), 0.01, format="%.3f", key=f"gs_on_{gid}_{vg}")
+                    gs_sel["offset_sul"] = co2.number_input("Offset Parede Sul (m)", 0.0, 8.0, float(gs_sel["offset_sul"]), 0.01, format="%.3f", key=f"gs_os_{gid}_{vg}")
+                    gs_sel["offset_leste"] = co3.number_input("Offset Parede Leste (m)", 0.0, 8.0, float(gs_sel["offset_leste"]), 0.01, format="%.3f", key=f"gs_ol_{gid}_{vg}")
+                    gs_sel["offset_oeste"] = co4.number_input("Offset Parede Oeste (m)", 0.0, 8.0, float(gs_sel["offset_oeste"]), 0.01, format="%.3f", key=f"gs_oo_{gid}_{vg}")
+
+                    gs_sel["usar_larguras_individuais"] = st.checkbox(
+                        "Definir larguras de sanca diferentes em cada parede (Norte / Sul / Leste / Oeste)",
+                        value=bool(gs_sel.get("usar_larguras_individuais", False)),
+                        key=f"gs_uli_{gid}_{vg}",
+                    )
+                    if gs_sel["usar_larguras_individuais"]:
+                        cw1, cw2, cw3, cw4 = st.columns(4)
+                        gs_sel["largura_norte"] = cw1.number_input("Larg. Norte (m)", 0.02, 3.0, float(gs_sel["largura_norte"]), 0.01, format="%.3f", key=f"gs_wn_{gid}_{vg}")
+                        gs_sel["largura_sul"] = cw2.number_input("Larg. Sul (m)", 0.02, 3.0, float(gs_sel["largura_sul"]), 0.01, format="%.3f", key=f"gs_ws_{gid}_{vg}")
+                        gs_sel["largura_leste"] = cw3.number_input("Larg. Leste (m)", 0.02, 3.0, float(gs_sel["largura_leste"]), 0.01, format="%.3f", key=f"gs_wl_{gid}_{vg}")
+                        gs_sel["largura_oeste"] = cw4.number_input("Larg. Oeste (m)", 0.02, 3.0, float(gs_sel["largura_oeste"]), 0.01, format="%.3f", key=f"gs_wo_{gid}_{vg}")
+
+                elif modo_cur == mgl.OPCOES_MODO_GEOMETRIA_GESSO[1]:
+                    st.markdown("**1️⃣ Coordenadas Exatas nos Eixos X e Y do Projeto (inicia em qualquer posição sem precisar colar na parede):**")
+                    cx1, cx2, cx3, cx4 = st.columns(4)
+                    gs_sel["x_inicio"] = cx1.number_input("Eixo X Início (m)", value=float(gs_sel["x_inicio"]), step=0.05, format="%.4f", key=f"gs_xi_{gid}_{vg}")
+                    gs_sel["x_fim"] = cx2.number_input("Eixo X Fim (m)", value=float(gs_sel["x_fim"]), step=0.05, format="%.4f", key=f"gs_xf_{gid}_{vg}")
+                    gs_sel["y_inicio"] = cx3.number_input("Eixo Y Início (m)", value=float(gs_sel["y_inicio"]), step=0.05, format="%.4f", key=f"gs_yi_{gid}_{vg}")
+                    gs_sel["y_fim"] = cx4.number_input("Eixo Y Fim (m)", value=float(gs_sel["y_fim"]), step=0.05, format="%.4f", key=f"gs_yf_{gid}_{vg}")
+                    if "Ilha" not in gs_sel["tipo_gesso"]:
+                        cl1, cl2, cl3, cl4 = st.columns(4)
+                        gs_sel["lado_norte"] = cl1.checkbox("Lado Norte (+Y)", value=bool(gs_sel["lado_norte"]), key=f"gs_xln_{gid}_{vg}")
+                        gs_sel["lado_sul"] = cl2.checkbox("Lado Sul (-Y)", value=bool(gs_sel["lado_sul"]), key=f"gs_xls_{gid}_{vg}")
+                        gs_sel["lado_leste"] = cl3.checkbox("Lado Leste (+X)", value=bool(gs_sel["lado_leste"]), key=f"gs_xll_{gid}_{vg}")
+                        gs_sel["lado_oeste"] = cl4.checkbox("Lado Oeste (-X)", value=bool(gs_sel["lado_oeste"]), key=f"gs_xlo_{gid}_{vg}")
+
+                elif modo_cur == mgl.OPCOES_MODO_GEOMETRIA_GESSO[2]:
+                    st.markdown("**1️⃣ Polígono Real do Ambiente (4, 5, 6+ Paredes) — Ative e ajuste Offset/Largura por Parede:**")
+                    arestas_amb = mgl._extrair_arestas_poligono_ambiente(pts_amb)
+                    gs_sel["offset_poligono_m"] = st.number_input(
+                        "Offset padrão das paredes (m):", 0.0, 4.0, float(gs_sel["offset_poligono_m"]), 0.01, format="%.3f", key=f"gs_opm_{gid}_{vg}"
+                    )
+                    cfg_ex = gs_sel.get("arestas_config") or []
+                    linhas_ar = []
+                    for idx_a, ar in enumerate(arestas_amb):
+                        cf = cfg_ex[idx_a] if (idx_a < len(cfg_ex) and isinstance(cfg_ex[idx_a], dict)) else {}
+                        linhas_ar.append({
+                            "Parede": ar["nome"],
+                            "Comp. (m)": ar["comprimento"],
+                            "Ativa": mgl._safe_bool(cf.get("ativo", True), True),
+                            "Offset (m)": mgl._safe_float(cf.get("offset_m"), float(gs_sel["offset_poligono_m"]), 0.0, 5.0),
+                            "Largura (m)": mgl._safe_float(cf.get("largura_m"), float(gs_sel["largura_sanca"]), 0.02, 3.0),
+                        })
+                    if linhas_ar:
+                        ed_ar = st.data_editor(
+                            pd.DataFrame(linhas_ar),
+                            use_container_width=True,
+                            hide_index=True,
+                            key=f"gs_ed_arestas_{gid}_{vg}",
+                            column_config={
+                                "Parede": st.column_config.TextColumn("Parede", disabled=True),
+                                "Comp. (m)": st.column_config.NumberColumn("Comp. (m)", disabled=True, format="%.2f"),
+                                "Ativa": st.column_config.CheckboxColumn("Tem Sanca?"),
+                                "Offset (m)": st.column_config.NumberColumn("Offset Parede (m)", min_value=0.0, max_value=5.0, step=0.01, format="%.3f"),
+                                "Largura (m)": st.column_config.NumberColumn("Largura Sanca (m)", min_value=0.02, max_value=3.0, step=0.01, format="%.3f"),
+                            },
+                        )
+                        gs_sel["arestas_config"] = [
+                            {
+                                "nome": str(row["Parede"]),
+                                "ativo": mgl._safe_bool(row["Ativa"], True),
+                                "offset_m": mgl._safe_float(row["Offset (m)"], 0.0, 0.0, 5.0),
+                                "largura_m": mgl._safe_float(row["Largura (m)"], float(gs_sel["largura_sanca"]), 0.02, 3.0),
+                            }
+                            for _, row in ed_ar.iterrows()
+                        ]
+
+                else:
+                    st.markdown("**1️⃣ Traçado Livre por Vértices Exatos `(X, Y)` (L, U, Diagonal, Polígono 4+ lados):**")
+                    pts_liv = gs_sel.get("pontos_poligono") or [
+                        [round(ax0 + 0.15, 4), round(ay1 - 0.15, 4)],
+                        [round(ax1 - 0.15, 4), round(ay1 - 0.15, 4)],
+                        [round(ax1 - 0.15, 4), round(ay0 + 0.15, 4)],
+                    ]
+                    df_pv = pd.DataFrame([
+                        {"Ponta": f"P{i+1}", "X (m)": float(p[0]), "Y (m)": float(p[1])}
+                        for i, p in enumerate(pts_liv)
+                    ])
+                    ed_pv = st.data_editor(
+                        df_pv,
+                        num_rows="dynamic",
+                        use_container_width=True,
+                        hide_index=True,
+                        key=f"gs_ed_verts_{gid}_{vg}",
+                        column_config={
+                            "Ponta": st.column_config.TextColumn("Vértice", disabled=True),
+                            "X (m)": st.column_config.NumberColumn("Eixo X (m)", step=0.01, format="%.4f"),
+                            "Y (m)": st.column_config.NumberColumn("Eixo Y (m)", step=0.01, format="%.4f"),
+                        },
+                    )
+                    novos_v = []
+                    for _, rv in ed_pv.iterrows():
+                        if pd.notna(rv.get("X (m)")) and pd.notna(rv.get("Y (m)")):
+                            novos_v.append([round(mgl._safe_float(rv["X (m)"], ax0), 4), round(mgl._safe_float(rv["Y (m)"], ay0), 4)])
+                    if len(novos_v) >= 2:
+                        gs_sel["pontos_poligono"] = novos_v
+                    gs_sel["fechado_poligono"] = st.checkbox("Fechar polígono (liga última ponta à P1)", value=bool(gs_sel["fechado_poligono"]), key=f"gs_fpol_{gid}_{vg}")
+
+                st.markdown("**2️⃣ Alturas & Larguras Construtivas (Ajuste no Corte / Detalhamento do Gesso):**")
+                h1, h2, h3, h4, h5 = st.columns(5)
+                gs_sel["altura_laje"] = h1.number_input("Fundo Laje Z (m)", 1.80, 30.0, float(gs_sel["altura_laje"]), 0.05, format="%.3f", key=f"gs_hlj_{gid}_{vg}")
+                gs_sel["altura_forro_principal"] = h2.number_input("Forro Principal Z (m)", 1.50, float(gs_sel["altura_laje"]) - 0.02, min(float(gs_sel["altura_forro_principal"]), float(gs_sel["altura_laje"]) - 0.02), 0.01, format="%.3f", key=f"gs_hfp_{gid}_{vg}")
+                gs_sel["altura_z"] = h3.number_input("Fundo Sanca / Rebaixo Z (m)", 1.20, float(gs_sel["altura_laje"]) - 0.02, min(float(gs_sel["altura_z"]), float(gs_sel["altura_laje"]) - 0.02), 0.01, format="%.3f", key=f"gs_hz_{gid}_{vg}")
+                esp_cm = h4.number_input("Espessura Chapa (cm)", 0.8, 8.0, round(float(gs_sel["espessura_placa"]) * 100.0, 2), 0.1, format="%.1f", key=f"gs_esp_{gid}_{vg}")
+                gs_sel["espessura_placa"] = round(esp_cm / 100.0, 4)
+                ab_cm = h5.number_input("Abertura Luz Vertical (cm)", 1.0, 60.0, round(float(gs_sel["altura_abertura_luz"]) * 100.0, 1), 0.5, format="%.1f", key=f"gs_hab_{gid}_{vg}")
+                gs_sel["altura_abertura_luz"] = round(ab_cm / 100.0, 3)
+
+                w1, w2, w3, w4, w5 = st.columns(5)
+                tst_cm = w1.number_input("Altura Testeira / Aba (cm)", 1.0, 50.0, round(float(gs_sel["altura_testeira"]) * 100.0, 1), 0.5, format="%.1f", key=f"gs_hts_{gid}_{vg}")
+                gs_sel["altura_testeira"] = round(tst_cm / 100.0, 3)
+                ls_cm = w2.number_input("Largura Sanca / Rebaixo (cm)", 1.5, 300.0, round(float(gs_sel["largura_sanca"]) * 100.0, 1), 1.0, format="%.1f", key=f"gs_lgs_{gid}_{vg}")
+                gs_sel["largura_sanca"] = round(ls_cm / 100.0, 4)
+                lr_cm = w3.number_input("Largura Rasgo / Recuo (cm)", 1.5, 150.0, round(float(gs_sel["largura_rasgo_luz"]) * 100.0, 1), 0.5, format="%.1f", key=f"gs_lgr_{gid}_{vg}")
+                gs_sel["largura_rasgo_luz"] = round(lr_cm / 100.0, 4)
+                ab_led_cm = w4.number_input("Aba / Berço LED (cm)", 1.5, 50.0, round(float(gs_sel["largura_aba_led"]) * 100.0, 1), 0.5, format="%.1f", key=f"gs_lled_{gid}_{vg}")
+                gs_sel["largura_aba_led"] = round(ab_led_cm / 100.0, 4)
+                w5.metric("Rebaixo ΔZ", f"{max(0.0, gs_sel['altura_forro_principal'] - gs_sel['altura_z'])*100:.1f} cm")
+
+                l1, l2, l3, l4, l5 = st.columns([0.85, 0.85, 1.25, 0.85, 0.85])
+                gs_sel["tem_led_indireto"] = l1.checkbox("💡 Fita LED Interna", value=bool(gs_sel["tem_led_indireto"]), key=f"gs_tled_{gid}_{vg}")
+                gs_sel["potencia_led_w_m"] = l2.number_input("Pot. LED (W/m)", 1.0, 60.0, float(gs_sel["potencia_led_w_m"]), 1.0, format="%.1f", key=f"gs_pled_{gid}_{vg}")
+                gs_sel["temp_cor_led"] = l3.selectbox(
+                    "Temp. Cor LED:",
+                    options=mgl.OPCOES_TEMP_COR_GESSO,
+                    index=mgl.OPCOES_TEMP_COR_GESSO.index(gs_sel["temp_cor_led"]) if gs_sel["temp_cor_led"] in mgl.OPCOES_TEMP_COR_GESSO else 1,
+                    key=f"gs_cled_{gid}_{vg}",
+                )
+                q_opts = list(dict.fromkeys(quadros_disp + [gs_sel["quadro_id"]]))
+                gs_sel["quadro_id"] = l4.selectbox("Quadro:", q_opts, index=q_opts.index(gs_sel["quadro_id"]), key=f"gs_qdr_{gid}_{vg}")
+                gs_sel["circuito"] = l5.text_input("Circuito:", value=str(gs_sel["circuito"]), key=f"gs_cir_{gid}_{vg}").strip().upper() or "IL01"
+
+                mgl.normalizar_gesso_complexo(gs_sel, dados=dados, cfg_global=cfg)
+
+                b_sync1, b_sync2 = st.columns([1.2, 1.0])
+                if amb_obj and b_sync1.button(f"🔄 Aplicar Forro +{gs_sel['altura_forro_principal']:.2f}m no Ambiente '{amb_sel}'", use_container_width=True, key=f"gs_sync_amb_{gid}"):
+                    amb_obj["tem_gesso"] = True
+                    amb_obj["altura_gesso"] = round(max(1.50, gs_sel["altura_forro_principal"] - z_piso_a), 3)
+                    amb_obj["espessura_gesso"] = float(gs_sel["espessura_placa"])
+                    st.session_state["versao_editor_amb"] = int(st.session_state.get("versao_editor_amb", 0)) + 1
+                    if callable(limpar_cache_fn):
+                        limpar_cache_fn()
+                    st.toast(f"Altura do forro de '{amb_sel}' sincronizada para +{gs_sel['altura_forro_principal']:.2f}m!", icon="✅")
+                    st.rerun()
+                dxf_det = mgl.exportar_detalhamento_gesso_dxf(dados, cfg, amb_sel, gs_sel)
+                b_sync2.download_button(
+                    f"⬇️ Baixar Detalhamento do Gesso ({gid}.dxf)",
+                    data=dxf_det,
+                    file_name=f"DETALHE_GESSO_{gid}_{amb_sel.replace(' ', '_')}.dxf",
+                    mime="application/dxf",
+                    use_container_width=True,
+                    key=f"dl_dxf_gs_{gid}",
+                )
+
+        col_pl, col_ct = st.columns([1.05, 1.15])
+        with col_pl:
+            fig_pl = mgl.criar_figura_planta_gesso_ambiente(
+                dados, cfg, amb_sel,
+                gs_destaque_id=gs_sel["id"] if gs_sel else "",
+                eixo_corte=eixo_corte,
+                pos_corte=pos_corte,
+                fundo_escuro=fundo_esc_g,
+            )
+            st.plotly_chart(fig_pl, use_container_width=True)
+        with col_ct:
+            fig_ct = mgl.criar_figura_corte_detalhamento_gesso(
+                dados, cfg, amb_sel,
+                gs_alvo=gs_sel,
+                eixo_corte=eixo_corte,
+                pos_corte=pos_corte,
+                modo_zoom=modo_zoom,
+                fundo_escuro=fundo_esc_g,
+            )
+            st.plotly_chart(fig_ct, use_container_width=True)
 
         if dados["gesso_complexo"]:
-            df_g = pd.DataFrame(
-                [
+            with st.expander(f"📋 Todas as Peças de Gesso Complexo do Projeto ({len(dados['gesso_complexo'])})", expanded=False):
+                df_all_gs = pd.DataFrame([
                     {
-                        "ativo": g["ativo"],
-                        "id": g["id"],
-                        "ambiente": g["ambiente"],
-                        "tipo_gesso": g["tipo_gesso"],
-                        "altura_forro_m": g["altura_forro_m"],
-                        "largura_faixa": g["largura_faixa"],
-                        "altura_testeira": g["altura_testeira"],
-                        "tem_led_indireto": g["tem_led_indireto"],
-                        "potencia_led_wm": g["potencia_led_wm"],
-                        "fluxo_led_lmm": g["fluxo_led_lmm"],
-                        "tensao_led": g["tensao_led"],
-                        "lado_cortineiro": g["lado_cortineiro"],
-                        "led_m": mgl.calcular_perimetro_led_gesso(g, mapa_amb.get(g["ambiente"]))[0],
-                        "acabamento": g.get("acabamento", "Chapa ST 12,5/15mm + Perfil F530 + Pintura PVA Branco Neve"),
-                        "obs": g.get("obs", ""),
+                        "Ativo": bool(g.get("ativo", True)),
+                        "ID": g["id"],
+                        "Ambiente": g.get("ambiente", ""),
+                        "Tipo": g.get("tipo_gesso", ""),
+                        "Modo": g.get("modo_geometria", "").split("(")[0].strip(),
+                        "Forro Z (m)": float(g.get("altura_forro_principal", 2.65)),
+                        "Sanca Z (m)": float(g.get("altura_z", 2.55)),
+                        "Larg. (cm)": round(float(g.get("largura_sanca", 0.25)) * 100.0, 1),
+                        "LED": "Sim" if g.get("tem_led_indireto") else "Não",
+                        "LED (m)": float(g.get("comprimento_m", 0.0)),
                     }
                     for g in dados["gesso_complexo"]
-                ]
-            )
-            ed_g = st.data_editor(
-                df_g,
+                ])
+                st.dataframe(df_all_gs, use_container_width=True, hide_index=True)
+
+    with t_ilum:
+        st.caption(
+            "Edite rapidamente os pontos de iluminação (Spots, Plafons, Pendentes, Perfis LED). "
+            "Para ligações de interruptores, edição em lote na planta e desenho de perfis LED em L/U, use a aba **🌟 Planta Refletida de Teto (RCP)**."
+        )
+        cat_l = mrcp.injetar_modelos_em_catalogo_infra() if mrcp is not None else {
+            "Spot Embutido DICROICA 7W": {"potencia_w": 7.0, "fluxo_lm": 560.0, "temp_cor": "3000K (Branco Quente)", "tensao": "Bivolt", "linear": False},
+            "Plafon LED Sobrepor 24W": {"potencia_w": 24.0, "fluxo_lm": 2100.0, "temp_cor": "4000K (Branco Neutro)", "tensao": "Bivolt", "linear": False},
+            "Perfil LED Embutido 24V 18W/m": {"potencia_w": 18.0, "fluxo_lm": 1600.0, "temp_cor": "3000K (Branco Quente)", "tensao": "24V", "linear": True},
+        }
+        modelos_disp = list(cat_l.keys())
+
+        ci1, ci2, ci3 = st.columns([1.1, 1.5, 0.9])
+        amb_il_add = ci1.selectbox("Ambiente:", options=ambs_lista if ambs_lista else ["Geral"], key="gesso_il_amb_add")
+        mod_il_add = ci2.selectbox("Modelo da Luminária:", options=modelos_disp, key="gesso_il_mod_add")
+        if ci3.button("➕ Inserir Luminária no Centro", use_container_width=True, key="btn_gesso_add_il"):
+            a_o = mgl._obter_ambiente_por_nome(dados, amb_il_add)
+            sp_i = cat_l.get(mod_il_add, {})
+            novo_il = mgl.normalizar_ponto_iluminacao({
+                "id": _proximo_id_ilum(dados),
+                "ativo": True,
+                "modelo": mod_il_add,
+                "ambiente": amb_il_add,
+                "quadro_id": quadros_disp[0],
+                "circuito": "IL01",
+                "cx": mgl._safe_float(a_o.get("cx") if a_o else 2.0, 2.0),
+                "cy": mgl._safe_float(a_o.get("cy") if a_o else 2.0, 2.0),
+                "altura_z": mgl._safe_float(a_o.get("nivel_piso", 0.0) + a_o.get("altura_gesso", 2.70) if a_o else 2.70, 2.70),
+                "potencia_w": mgl._safe_float(sp_i.get("potencia_w"), 10.0),
+                "fluxo_lm": mgl._safe_float(sp_i.get("fluxo_lm"), 800.0),
+                "temp_cor": str(sp_i.get("temp_cor", "3000K (Branco Quente)")),
+                "tensao": str(sp_i.get("tensao", "Bivolt")),
+                "linear": mgl._safe_bool(sp_i.get("linear", False), False),
+            })
+            dados["iluminacao"].append(novo_il)
+            st.session_state["versao_editor_ilum"] = int(st.session_state.get("versao_editor_ilum", 0)) + 1
+            if callable(limpar_cache_fn):
+                limpar_cache_fn()
+            st.toast(f"💡 {novo_il['id']} adicionada em {amb_il_add}!", icon="💡")
+            st.rerun()
+
+        if dados["iluminacao"]:
+            ver_il = int(st.session_state.get("versao_editor_ilum", 0))
+            op_mods_tab = list(dict.fromkeys(modelos_disp + [str(il.get("modelo") or "") for il in dados["iluminacao"] if il.get("modelo")]))
+            df_il = pd.DataFrame([
+                {
+                    "ativo": bool(il.get("ativo", True)),
+                    "id": il["id"],
+                    "ambiente": str(il.get("ambiente") or ""),
+                    "modelo": str(il.get("modelo") or modelos_disp[0]),
+                    "quadro_id": str(il.get("quadro_id") or quadros_disp[0]),
+                    "circuito": str(il.get("circuito") or "IL01"),
+                    "potencia_w": float(il.get("potencia_w", 7.0)),
+                    "altura_z": float(il.get("altura_z", 2.70)),
+                    "temp_cor": str(il.get("temp_cor") or "3000K (Branco Quente)"),
+                }
+                for il in dados["iluminacao"]
+            ])
+            ed_il = st.data_editor(
+                df_il,
                 use_container_width=True,
                 hide_index=True,
-                key=f"ed_gesso_comp_v{st.session_state.get('versao_editor_gesso', 0)}",
+                key=f"ed_gesso_ilum_safe_v{ver_il}",
                 column_config={
                     "ativo": st.column_config.CheckboxColumn("Ativo"),
                     "id": st.column_config.TextColumn("ID", disabled=True),
                     "ambiente": st.column_config.TextColumn("Ambiente"),
-                    "tipo_gesso": st.column_config.SelectboxColumn("Tipo de Gesso", options=cinfra.OPCOES_TIPO_GESSO),
-                    "altura_forro_m": st.column_config.NumberColumn("Alt. Forro (m)", min_value=1.80, max_value=6.0, step=0.05, format="%.2f"),
-                    "largura_faixa": st.column_config.NumberColumn("Larg. Sanca (m)", min_value=0.0, max_value=2.0, step=0.05, format="%.2f"),
-                    "altura_testeira": st.column_config.NumberColumn("Testeira (m)", min_value=0.04, max_value=0.60, step=0.02, format="%.2f"),
-                    "tem_led_indireto": st.column_config.CheckboxColumn("LED Indireto?"),
-                    "potencia_led_wm": st.column_config.NumberColumn("LED (W/m)", min_value=0.0, max_value=60.0, step=1.0, format="%.1f"),
-                    "fluxo_led_lmm": st.column_config.NumberColumn("LED (lm/m)", min_value=0.0, max_value=5000.0, step=50.0, format="%.0f"),
-                    "tensao_led": st.column_config.SelectboxColumn("Tensão", options=["12V", "24V"]),
-                    "lado_cortineiro": st.column_config.SelectboxColumn("Lado Cort.", options=["Norte (+Y)", "Sul (-Y)", "Leste (+X)", "Oeste (-X)"]),
-                    "led_m": st.column_config.NumberColumn("Perím. LED (m)", disabled=True, format="%.2f"),
-                    "acabamento": st.column_config.TextColumn("Acabamento / Cor"),
-                    "obs": st.column_config.TextColumn("Obs. p/ Gesseiro"),
+                    "modelo": st.column_config.SelectboxColumn("Modelo", options=op_mods_tab),
+                    "quadro_id": st.column_config.SelectboxColumn("Quadro", options=list(dict.fromkeys(quadros_disp + [str(x.get("quadro_id") or "") for x in dados["iluminacao"] if x.get("quadro_id")]))),
+                    "circuito": st.column_config.TextColumn("Circuito"),
+                    "potencia_w": st.column_config.NumberColumn("Pot. (W)", min_value=0.0, max_value=5000.0, step=0.5, format="%.1f"),
+                    "altura_z": st.column_config.NumberColumn("Alt. Z (m)", min_value=0.2, max_value=30.0, step=0.05, format="%.2f"),
+                    "temp_cor": st.column_config.SelectboxColumn("Temp. Cor", options=mgl.OPCOES_TEMP_COR_GESSO),
                 },
             )
-            for i, row in ed_g.iterrows():
-                gi = dados["gesso_complexo"][i]
-                for col in ("ativo", "ambiente", "tipo_gesso", "altura_forro_m", "largura_faixa", "altura_testeira", "tem_led_indireto", "potencia_led_wm", "fluxo_led_lmm", "tensao_led", "lado_cortineiro", "acabamento", "obs"):
-                    gi[col] = row[col]
-                mgl.normalizar_gesso_complexo(gi, idx=i + 1)
+            for idx_r, row in ed_il.iterrows():
+                il_t = dados["iluminacao"][idx_r]
+                il_t["ativo"] = mgl._safe_bool(row["ativo"], True)
+                il_t["ambiente"] = str(row["ambiente"] or "").strip() if pd.notna(row["ambiente"]) else ""
+                il_t["modelo"] = str(row["modelo"] or il_t["modelo"]).strip() if pd.notna(row["modelo"]) else il_t["modelo"]
+                il_t["quadro_id"] = str(row["quadro_id"] or "QDG").strip() if pd.notna(row["quadro_id"]) else "QDG"
+                il_t["circuito"] = (str(row["circuito"] or "IL01").strip().upper() or "IL01") if pd.notna(row["circuito"]) else "IL01"
+                il_t["potencia_w"] = mgl._safe_float(row["potencia_w"], float(il_t.get("potencia_w", 7.0)), 0.0, 5000.0)
+                il_t["altura_z"] = mgl._safe_float(row["altura_z"], float(il_t.get("altura_z", 2.70)), 0.2, 30.0)
+                il_t["temp_cor"] = str(row["temp_cor"] or il_t.get("temp_cor", "3000K (Branco Quente)")).strip() if pd.notna(row["temp_cor"]) else "3000K (Branco Quente)"
+                mgl.normalizar_ponto_iluminacao(il_t, idx=idx_r + 1)
+        else:
+            st.info("Nenhum ponto de iluminação cadastrado ainda.")
 
-            c_del_g1, c_del_g2 = st.columns([1.6, 0.8])
-            op_gs = [f"{g['id']} — {g['ambiente']} ({g['tipo_gesso']})" for g in dados["gesso_complexo"]]
-            idx_g_del = c_del_g1.selectbox("Remover detalhe de gesso:", range(len(op_gs)), format_func=lambda k: op_gs[k], key="sel_del_gesso_c")
-            if c_del_g2.button("🗑️ Remover Gesso", use_container_width=True, key="btn_del_gesso_c"):
-                dados["gesso_complexo"].pop(idx_g_del)
-                st.session_state["versao_editor_gesso"] = st.session_state.get("versao_editor_gesso", 0) + 1
-                st.rerun()
-
-    # --------------------------------------------------------------------------
-    # 2. PONTOS DE ILUMINAÇÃO (SPOTS, PLAFONS, PENDENTES, ARANDELAS, FITAS LED)
-    # --------------------------------------------------------------------------
-    with st.expander("✨ 2. Inserir Pontos de Iluminação ou Grade Automática de Spots", expanded=True):
-        t_indiv, t_grade = st.tabs(["➕ Ponto Individual / Fita LED Linear", "🔲 Gerar Grade Automática de Spots no Ambiente"])
-
-        with t_indiv:
-            ci1, ci2, ci3, ci4 = st.columns([1.5, 1.1, 0.7, 0.8])
-            mod_il_sel = ci1.selectbox("Modelo / Luminária", cinfra.OPCOES_LUMINARIAS, key="sel_mod_nova_ilum")
-            amb_il_sel = ci2.selectbox("Ambiente", ["(Livre)"] + nomes_amb, key="sel_amb_nova_ilum")
-            circ_sel = ci3.text_input("Circuito", value="C1", key="inp_circ_nova_ilum")
-            spec_il = cinfra.CATALOGO_LUMINARIAS[mod_il_sel]
-
-            if amb_il_sel in mapa_amb:
-                ar = mapa_amb[amb_il_sel]
-                cx_il, cy_il = float(ar["cx"]), float(ar["cy"])
-                h_teto_il = float(ar.get("altura_gesso", z_laje)) if ar.get("tem_gesso", True) else max(2.2, z_laje - float(ar.get("nivel_piso", z_piso_base)))
-            else:
-                bx0, by0, bx1, by1 = dados.get("bounds_gerais", [0, 0, 8, 6])
-                cx_il, cy_il = round(0.5 * (bx0 + bx1), 3), round(0.5 * (by0 + by1), 3)
-                h_teto_il = 2.70
-
-            comp_il = ci4.number_input("Compr. LED (m)", 0.20, 20.0, 2.00, 0.10, disabled=not spec_il["linear"], key="num_comp_nova_ilum")
-            if st.button("➕ Inserir Ponto na Planta", type="primary", use_container_width=True, key="btn_add_ponto_ilum"):
-                pidx = _prox_num(dados["iluminacao"], "IL")
-                amb_g = "" if amb_il_sel == "(Livre)" else amb_il_sel
-                novo_il = mgl.criar_ponto_iluminacao(
-                    modelo=mod_il_sel,
-                    idx=pidx,
-                    cx=cx_il,
-                    cy=cy_il,
-                    ambiente=amb_g,
-                    altura_z=h_teto_il,
-                    comprimento_m=comp_il,
-                    circuito=circ_sel,
-                )
-                dados["iluminacao"].append(novo_il)
-                st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
-                if callable(limpar_cache_fn):
-                    limpar_cache_fn()
-                st.toast(f"{novo_il['id']} ({mod_il_sel}) adicionado! Arraste na planta abaixo.", icon="💡")
-                st.rerun()
-
-        with t_grade:
-            if nomes_amb:
-                cg_a, cg_m, cg_x, cg_y, cg_c = st.columns([1.2, 1.5, 0.6, 0.6, 0.7])
-                amb_gr = cg_a.selectbox("Ambiente p/ Grade", nomes_amb, key="sel_amb_grade_il")
-                mods_pontuais = [k for k, v in cinfra.CATALOGO_LUMINARIAS.items() if not v["linear"]]
-                mod_gr = cg_m.selectbox("Luminária", mods_pontuais, key="sel_mod_grade_il")
-                nx_gr = cg_x.number_input("Col. X", 1, 8, 2, 1, key="num_nx_grade_il")
-                ny_gr = cg_y.number_input("Lin. Y", 1, 8, 2, 1, key="num_ny_grade_il")
-                circ_gr = cg_c.text_input("Circuito", value="C1", key="inp_circ_grade_il")
-                if st.button("🔲 Gerar Grade de Luminárias", use_container_width=True, key="btn_gerar_grade_il"):
-                    ar = mapa_amb[amb_gr]
-                    h_teto = float(ar.get("altura_gesso", z_laje)) if ar.get("tem_gesso", True) else max(2.2, z_laje - float(ar.get("nivel_piso", z_piso_base)))
-                    pidx = _prox_num(dados["iluminacao"], "IL")
-                    criados = mgl.gerar_grade_spots_ambiente(ar, mod_gr, int(nx_gr), int(ny_gr), pidx, h_teto, circ_gr)
-                    dados["iluminacao"].extend(criados)
-                    st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
-                    if callable(limpar_cache_fn):
-                        limpar_cache_fn()
-                    st.toast(f"{len(criados)} luminária(s) gerada(s) em {amb_gr}!", icon="✨")
-                    st.rerun()
-            else:
-                st.caption("Nenhum ambiente detectado.")
-
-    # --------------------------------------------------------------------------
-    # 3. PLANTA 2D INTERATIVA (ARRASTAR SPOTS, PLAFONS E FITAS LED)
-    # --------------------------------------------------------------------------
-    st.markdown("#### 📐 Planta 2D Interativa de Forro & Iluminação (Arrastar e Posicionar ao Vivo)")
-    mpi2d.renderizar_editor_planta_infra_2d(dados, modo="iluminacao", altura_canvas=440)
-
-    if dados["iluminacao"]:
-        df_il = pd.DataFrame(
-            [
-                {
-                    "ativo": il["ativo"],
-                    "id": il["id"],
-                    "ambiente": il["ambiente"],
-                    "circuito": il["circuito"],
-                    "modelo": il["modelo"],
-                    "potencia_w": il["potencia_w"],
-                    "fluxo_lm": il["fluxo_lm"],
-                    "comprimento_m": il["comprimento_m"],
-                    "qtd_no_ponto": il["qtd_no_ponto"],
-                    "altura_z": il["altura_z"],
-                    "cx": il["cx"],
-                    "cy": il["cy"],
-                    "rotacao_graus": il["rotacao_graus"],
-                    "temp_cor": il["temp_cor"],
-                }
-                for il in dados["iluminacao"]
-            ]
-        )
-        ed_il = st.data_editor(
-            df_il,
-            use_container_width=True,
-            hide_index=True,
-            key=f"ed_iluminacao_v{st.session_state.get('versao_editor_ilum', 0)}",
-            column_config={
-                "ativo": st.column_config.CheckboxColumn("Ativo"),
-                "id": st.column_config.TextColumn("ID", disabled=True),
-                "ambiente": st.column_config.TextColumn("Ambiente"),
-                "circuito": st.column_config.TextColumn("Circ."),
-                "modelo": st.column_config.SelectboxColumn("Luminária", options=cinfra.OPCOES_LUMINARIAS),
-                "potencia_w": st.column_config.NumberColumn("W (ou W/m)", min_value=0.5, max_value=500.0, step=1.0, format="%.1f"),
-                "fluxo_lm": st.column_config.NumberColumn("lm (ou lm/m)", min_value=10.0, max_value=30000.0, step=50.0, format="%.0f"),
-                "comprimento_m": st.column_config.NumberColumn("Compr. (m)", min_value=0.0, max_value=30.0, step=0.10, format="%.2f"),
-                "qtd_no_ponto": st.column_config.NumberColumn("Qtd.", min_value=1, max_value=20, step=1),
-                "altura_z": st.column_config.NumberColumn("H (m)", min_value=0.2, max_value=6.0, step=0.05, format="%.2f"),
-                "cx": st.column_config.NumberColumn("X (m)", step=0.05, format="%.3f"),
-                "cy": st.column_config.NumberColumn("Y (m)", step=0.05, format="%.3f"),
-                "rotacao_graus": st.column_config.NumberColumn("Rot. (°)", min_value=0.0, max_value=359.0, step=90.0, format="%.0f"),
-                "temp_cor": st.column_config.SelectboxColumn("Cor", options=cinfra.OPCOES_TEMPERATURA_COR),
-            },
-        )
-        for i, row in ed_il.iterrows():
-            ili = dados["iluminacao"][i]
-            for col in ("ativo", "ambiente", "circuito", "modelo", "potencia_w", "fluxo_lm", "comprimento_m", "qtd_no_ponto", "altura_z", "cx", "cy", "rotacao_graus", "temp_cor"):
-                ili[col] = row[col]
-            mgl.normalizar_ponto_iluminacao(ili, idx=i + 1)
-
-        cd_i1, cd_i2 = st.columns([1.6, 0.8])
-        ops_il = [f"{x['id']} — {x['modelo']} ({x['ambiente'] or 'Geral'})" for x in dados["iluminacao"]]
-        idx_il_d = cd_i1.selectbox("Remover ponto de iluminação:", range(len(ops_il)), format_func=lambda k: ops_il[k], key="sel_del_ilum_pt")
-        if cd_i2.button("🗑️ Remover Ponto", use_container_width=True, key="btn_del_ilum_pt"):
-            dados["iluminacao"].pop(idx_il_d)
-            st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
-            st.rerun()
-
-    st.divider()
-    dxf_forro = mgl.exportar_planta_forro_luminotecnico_dxf(dados, cfg)
-    st.download_button(
-        "⬇️ Baixar Planta de Forro & Luminotécnico (.DXF 1:1)",
-        data=dxf_forro,
-        file_name="PLANTA_FORRO_LUMINOTECNICO.dxf",
-        mime="application/dxf",
-        type="primary",
-        use_container_width=True,
-    )
-
-
-    st.divider()
-    st.subheader("📐 4. Detalhamento Executivo de Gesso para Gesseiro (Quadro + Cortes Construtivos DXF 1:1)")
-    st.caption(
-        "Gere a **Tabela Executiva de Forros & Sancas** acompanhada dos **Cortes Construtivos Cotados em 1:1** "
-        "(laje, tirantes F530, placas de gesso, rebaixos, testeiras, posição da fita LED e cortineiros) para repassar diretamente ao gesseiro."
-    )
-
-    cg1, cg2, cg3, cg4 = st.columns([1.2, 1.0, 0.85, 0.85])
-    inc_simples_g = cg1.checkbox("Incluir forros lisos (1,5 cm) dos demais ambientes", value=True, key="chk_gesso_inc_simples")
-    inc_quadro_g = cg2.checkbox("Incluir Tabela na prancha DXF", value=True, key="chk_gesso_inc_quadro")
-    cols_dxf_g = cg3.number_input("Colunas DXF", 1, 4, 2, 1, key="num_cols_dxf_gesso")
-    esc_dxf_g = cg4.number_input("Escala DXF", 0.5, 5.0, 1.0, 0.25, key="num_esc_dxf_gesso")
-
-    cols_gt, rows_gt, itens_gt = mgl.montar_dados_quadro_gesso(dados, cfg, incluir_forros_simples=inc_simples_g)
-    if itens_gt:
-        df_qg = pd.DataFrame(rows_gt, columns=cols_gt)
-        st.dataframe(df_qg, use_container_width=True, hide_index=True)
-
-        bd1, bd2 = st.columns([1.5, 1.0])
-        bytes_dxf_ges = mgl.exportar_detalhes_gesso_dxf(
-            dados,
-            cfg,
-            incluir_forros_simples=inc_simples_g,
-            incluir_quadro=inc_quadro_g,
-            colunas=int(cols_dxf_g),
-            escala=float(esc_dxf_g),
-        )
-        bd1.download_button(
-            f"⬇️ Baixar Prancha Executiva p/ Gesseiro (.DXF 1:1 — {len(itens_gt)} itens)",
-            data=bytes_dxf_ges,
-            file_name="DETALHAMENTO_GESSO_GESSEIRO.dxf",
-            mime="application/dxf",
-            type="primary",
-            use_container_width=True,
-        )
-        bd2.download_button(
-            "⬇️ Baixar Quadro de Gesso (.CSV)",
-            data=df_qg.to_csv(index=False, sep=";").encode("utf-8-sig"),
-            file_name="QUADRO_EXECUTIVO_GESSO.csv",
-            mime="text/csv",
-            use_container_width=True,
-        )
-
-        tema_esc_g = st.toggle("Fundo Escuro nos Cortes Construtivos", value=True, key="tog_tema_svg_gesso")
-        cols_svg_g = st.columns(2)
-        for idx_sg, it_sg in enumerate(itens_gt):
-            svg_det = mgl.gerar_svg_detalhe_gesso(it_sg, largura_px=470, altura_px=290, tema_escuro=tema_esc_g)
-            with cols_svg_g[idx_sg % 2]:
-                components.html(f"<div style='text-align:center;'>{svg_det}</div>", height=300)
-    else:
-        st.info("Adicione um gesso complexo acima ou ative o forro de gesso nos ambientes para gerar o detalhamento do gesseiro.")
+    with t_quant:
+        linhas_q = mgl.calcular_quantitativo_gesso_led(dados, cfg)
+        if linhas_q:
+            df_q = pd.DataFrame(linhas_q)
+            tot_area = df_q["Área Gesso (m²)"].sum()
+            tot_led_m = df_q["Fita LED (m)"].sum()
+            tot_pot_w = df_q["Pot. LED (W)"].sum()
+            q1, q2, q3, q4 = st.columns(4)
+            q1.metric("Peças Ativas", len(df_q))
+            q2.metric("Área Sancas / Rebaixos", f"{tot_area:.2f} m²")
+            q3.metric("Total Fita LED Indireta", f"{tot_led_m:.2f} m")
+            q4.metric("Potência Total LED", f"{tot_pot_w:.0f} W")
+            st.dataframe(df_q, use_container_width=True, hide_index=True)
+            st.download_button(
+                "⬇️ Exportar Quantitativo de Gesso & LED (.CSV)",
+                data=df_q.to_csv(index=False, sep=";").encode("utf-8-sig"),
+                file_name="QUANTITATIVO_GESSO_COMPLEXO_LED.csv",
+                mime="text/csv",
+            )
+        else:
+            st.info("Adicione ao menos uma peça de gesso complexo na primeira aba para gerar o quantitativo automático.")

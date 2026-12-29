@@ -526,10 +526,23 @@ _TEMPLATE_HTML_RCP = r"""
         p.push(`<text x="${sx(a.cx)}" y="${sy(a.cy) + 12 * u}" fill="${corGesso}" font-size="${(8.2 * u).toFixed(4)}" text-anchor="middle" style="pointer-events:none;">${esc(fTxt)}</text>`);
       }
       for (const gs of (DATA.gesso_complexo || [])) {
-        const x0 = sx(gs.cx - gs.lx * 0.5), y0 = sy(gs.cy + gs.ly * 0.5);
-        p.push(`<rect x="${x0}" y="${y0}" width="${gs.lx}" height="${gs.ly}" fill="rgba(56,189,248,0.10)" stroke="${corGesso}" stroke-width="${(1.8 * u).toFixed(4)}" />`);
-        if (gs.tem_led) {
-          p.push(`<rect x="${x0 + 3*u}" y="${y0 + 3*u}" width="${Math.max(0.05, gs.lx - 6*u)}" height="${Math.max(0.05, gs.ly - 6*u)}" fill="none" stroke="#facc15" stroke-width="${(1.5 * u).toFixed(4)}" stroke-dasharray="${(4*u).toFixed(4)} ${(2*u).toFixed(4)}" />`);
+        if (Array.isArray(gs.poligonos) && gs.poligonos.length > 0) {
+          for (const ring of gs.poligonos) {
+            if (!Array.isArray(ring) || ring.length < 3) continue;
+            const ptsS = ring.map(pt => `${sx(pt[0]).toFixed(3)},${sy(pt[1]).toFixed(3)}`).join(' ');
+            p.push(`<polygon points="${ptsS}" fill="rgba(56,189,248,0.12)" stroke="${corGesso}" stroke-width="${(1.8 * u).toFixed(4)}" />`);
+          }
+          if (gs.tem_led && Array.isArray(gs.led_segs)) {
+            for (const seg of gs.led_segs) {
+              p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="#facc15" stroke-width="${(1.7 * u).toFixed(4)}" stroke-dasharray="${(4*u).toFixed(4)} ${(2*u).toFixed(4)}" />`);
+            }
+          }
+        } else {
+          const x0 = sx(gs.cx - gs.lx * 0.5), y0 = sy(gs.cy + gs.ly * 0.5);
+          p.push(`<rect x="${x0}" y="${y0}" width="${gs.lx}" height="${gs.ly}" fill="rgba(56,189,248,0.10)" stroke="${corGesso}" stroke-width="${(1.8 * u).toFixed(4)}" />`);
+          if (gs.tem_led) {
+            p.push(`<rect x="${x0 + 3*u}" y="${y0 + 3*u}" width="${Math.max(0.05, gs.lx - 6*u)}" height="${Math.max(0.05, gs.ly - 6*u)}" fill="none" stroke="#facc15" stroke-width="${(1.5 * u).toFixed(4)}" stroke-dasharray="${(4*u).toFixed(4)} ${(2*u).toFixed(4)}" />`);
+          }
         }
       }
     }
@@ -1572,6 +1585,35 @@ _TEMPLATE_HTML_RCP = r"""
 """
 
 
+def _serializar_gessos_para_rcp(dados: dict) -> list[dict]:
+    try:
+        from motores import motor_gesso_iluminacao as _mgl_r
+    except Exception:
+        _mgl_r = None
+    out = []
+    for g in dados.get("gesso_complexo", []) or []:
+        if not isinstance(g, dict) or not g.get("ativo", True):
+            continue
+        item = {
+            "cx": float(g.get("cx", 0)),
+            "cy": float(g.get("cy", 0)),
+            "lx": float(g.get("largura", 2.0)),
+            "ly": float(g.get("comprimento", g.get("profundidade", 2.0))),
+            "tem_led": bool(g.get("tem_led_indireto", False)),
+            "poligonos": [],
+            "led_segs": [],
+        }
+        if _mgl_r is not None and hasattr(_mgl_r, "obter_geometria_2d_gesso"):
+            try:
+                g2 = _mgl_r.obter_geometria_2d_gesso(g, dados)
+                item["poligonos"] = [[list(pt) for pt in ring] for ring in (g2.get("poligonos_gesso") or [])]
+                item["led_segs"] = [[list(s[0]), list(s[1])] for s in (g2.get("led_segmentos") or [])]
+            except Exception:
+                pass
+        out.append(item)
+    return out
+
+
 def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, limpar_cache_fn=None) -> None:
     mrcp.normalizar_campos_rcp_iluminacao(dados)
     cat_specs = mrcp.injetar_modelos_em_catalogo_infra()
@@ -1675,10 +1717,7 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
             {"nome": a["nome"], "cx": round(float(a["cx"]), 3), "cy": round(float(a["cy"]), 3), "tem_gesso": bool(a.get("tem_gesso", True)), "altura_gesso": float(a.get("altura_gesso", 2.70)), "pts": [[round(float(p[0]), 3), round(float(p[1]), 3)] for p in (a.get("poligono") or [])]}
             for a in dados.get("ambientes", [])
         ],
-        "gesso_complexo": [
-            {"cx": float(g.get("cx", 0)), "cy": float(g.get("cy", 0)), "lx": float(g.get("largura", 2.0)), "ly": float(g.get("comprimento", g.get("profundidade", 2.0))), "tem_led": bool(g.get("tem_led_indireto", False))}
-            for g in dados.get("gesso_complexo", []) if g.get("ativo", True)
-        ],
+        "gesso_complexo": _serializar_gessos_para_rcp(dados),
         "interruptores": interruptores_disp,
         "iluminacao": [il for il in dados.get("iluminacao", []) if il.get("ativo", True)],
         "circuitos": circuitos_disp,
