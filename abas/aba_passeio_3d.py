@@ -240,6 +240,8 @@ def _coletar_descritores_humanizacao_gpu(dados: dict, cfg: dict, empilhar_pavime
                 "ae_w": round(max(0.0, float(o.get("alizar_ext_larg", sp.get("alizar_ext_larg", 0.0)) or 0.0)), 4),
                 "ae_e": round(max(0.0, float(o.get("alizar_ext_esp", sp.get("alizar_ext_esp", 0.0)) or 0.0)), 4),
                 "eh_jan": ("Janela" in mod) or (float(o.get("z_base", sp.get("z_base", 0.0))) > 0.12),
+                "origem_esq_id": str(o.get("origem_esq_id") or "").strip(),
+                "ambiente": str(o.get("ambiente") or ""),
             })
     return out
 
@@ -255,6 +257,236 @@ def _cor_temp_luz(temp_cor: str) -> str:
     if "6000" in s or "6500" in s or "FRIO" in s:
         return "#e0f2fe"
     return "#ffe4b5"
+
+
+def _fluxo_realista_passeio(il: dict) -> tuple[float, float, str]:
+    """Calcula fluxo luminoso (lm), potência total (W) e subtipo coerentes com o Mapa de Calor."""
+    mod_u = str(il.get("modelo") or "").upper()
+    eh_lin = bool(il.get("linear", False))
+    qtd = max(1, int(il.get("qtd_no_ponto", 1) or 1))
+    comp = max(0.3, float(il.get("comprimento_m", 1.5) or 1.5)) if eh_lin else 1.0
+    fator = comp if eh_lin else float(qtd)
+    pot_u = max(0.0, float(il.get("potencia_w", 9.0) or 0.0))
+    flx_u = max(0.0, float(il.get("fluxo_lm", 0.0) or 0.0))
+
+    if "VENTIL" in mod_u:
+        flx_ok = flx_u if flx_u >= 200.0 else 2100.0
+        return flx_ok * fator, pot_u * fator, "ventilador"
+    if any(k in mod_u for k in ("REFLET", "HOLOF", "QUINTAL")):
+        efic, sub = 92.0, "refletor"
+    elif any(k in mod_u for k in ("SPOT", "DICRO", "MR16", "PAR20", "AR70")):
+        efic, sub = 82.0, "spot"
+    elif eh_lin or any(k in mod_u for k in ("PERFIL", "FITA", "LED")):
+        efic, sub = 88.0, "linear"
+    else:
+        efic, sub = 90.0, "lum"
+
+    if pot_u > 0.1 and (flx_u <= 1.0 or (flx_u / pot_u) < 45.0 or (flx_u / pot_u) > 155.0):
+        flx_ok = pot_u * efic
+    else:
+        flx_ok = flx_u if flx_u > 1.0 else max(400.0, pot_u * efic)
+    return flx_ok * fator, pot_u * fator, sub
+
+
+def _classificar_anim_esquadria(tipo: str, tipologia: str) -> str:
+    tu = str(tipologia or "").upper()
+    if "FIX" in tu:
+        return "fixa"
+    if "CORRER" in tu or "SLID" in tu:
+        return "correr"
+    if any(k in tu for k in ("BASCUL", "MAXIM", "TOMBAR", "PROJET")):
+        return "basculante"
+    if "2 FOLH" in tu or "DUPL" in tu or "CAMAR" in tu:
+        return "abrir_2"
+    if "PIVOT" in tu:
+        return "pivotante"
+    return "abrir_1" if tipo == "Porta" else "correr"
+
+
+def _coletar_esquadrias_interativas(dados: dict, cfg: dict, hum_gpu: list[dict], empilhar_pavimentos: bool = False) -> list[dict]:
+    """Serializa portas e janelas ativas para abertura/fechamento animado e símbolo clicável no Passeio 3D."""
+    z_base_cfg = float(cfg.get("nivel_piso_base", 0.0))
+    ids_em_hum = {str(h.get("origem_esq_id") or "").strip().upper() for h in hum_gpu if h.get("origem_esq_id")}
+    pavs_at = [p for p in (dados.get("pavimentos") or []) if p.get("ativo", True)]
+    if empilhar_pavimentos and len(pavs_at) > 1:
+        fontes = [(p.get("esquadrias") or [], p.get("ambientes") or [], float(p.get("z_piso_base", 0.0))) for p in sorted(pavs_at, key=lambda x: int(x.get("ordem", 1)))]
+    else:
+        fontes = [(dados.get("esquadrias") or [], dados.get("ambientes") or [], z_base_cfg)]
+
+    out = []
+    for esqs_l, ambs_l, z_ref_p in fontes:
+        amb_map = {str(a.get("nome") or ""): a for a in ambs_l}
+        for esq in esqs_l:
+            if not esq.get("ativa", True):
+                continue
+            eid = str(esq.get("id") or "")
+            p1 = esq.get("p1_vao")
+            p2 = esq.get("p2_vao")
+            if not p1 or not p2:
+                cx_e, cy_e = float(esq.get("cx", 0.0)), float(esq.get("cy", 0.0))
+                lw_e = float(esq.get("largura", 0.80)) * 0.5
+                p1, p2 = [cx_e - lw_e, cy_e], [cx_e + lw_e, cy_e]
+            x1, y1 = float(p1[0]), float(p1[1])
+            x2, y2 = float(p2[0]), float(p2[1])
+            L = math.hypot(x2 - x1, y2 - y1)
+            if L < 0.12:
+                continue
+            eh_porta = str(esq.get("tipo") or "Porta") == "Porta"
+            amb = amb_map.get(str(esq.get("ambiente") or ""), {})
+            z_piso = float(amb.get("nivel_piso", z_ref_p))
+            z_inf = z_piso + (float(esq.get("soleira", 0.02)) if eh_porta else float(esq.get("peitoril", 1.00)))
+            alt = float(esq.get("altura", 2.10 if eh_porta else 1.20))
+            tipologia = str(esq.get("tipologia") or ("Abrir (1 Folha)" if eh_porta else "Correr (2 Folhas)"))
+            sentido = str(esq.get("sentido_abertura") or "Direita")
+            ang_rad = math.atan2(y2 - y1, x2 - x1)
+            # Determina lado interno do ambiente para a porta abrir para dentro quando possível
+            nx_e, ny_e = -(y2 - y1) / L, (x2 - x1) / L
+            mx_e, my_e = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+            lado_int = 1
+            if amb and "cx" in amb and "cy" in amb:
+                dot_a = (float(amb["cx"]) - mx_e) * nx_e + (float(amb["cy"]) - my_e) * ny_e
+                lado_int = 1 if dot_a >= 0.0 else -1
+
+            out.append({
+                "id": eid,
+                "tipo": "Porta" if eh_porta else "Janela",
+                "tipologia": tipologia,
+                "material": str(esq.get("material") or ("Madeira Lisa" if eh_porta else "Alumínio + Vidro")),
+                "sentido": sentido,
+                "modo": _classificar_anim_esquadria("Porta" if eh_porta else "Janela", tipologia),
+                "ambiente": str(esq.get("ambiente") or ""),
+                "cx": round(mx_e, 4),
+                "cy": round(my_e, 4),
+                "z0": round(z_inf, 4),
+                "w": round(L, 4),
+                "h": round(alt, 4),
+                "esp": round(max(0.08, float(esq.get("espessura", 0.14))), 3),
+                "ang_deg": round(math.degrees(ang_rad), 2),
+                "lado_int": lado_int,
+                "em_hum": eid.upper() in ids_em_hum,
+            })
+    return out
+
+
+def _coletar_interruptores_interativos(dados: dict, cfg: dict, luzes_out: list[dict], empilhar_pavimentos: bool = False) -> list[dict]:
+    """Serializa todas as caixas elétricas com interruptor, vinculando cada tecla/grupo às luminárias exatas (1-tecla, multi-tecla, 3-Way, 4-Way)."""
+    import re as _re
+    z_base_cfg = float(cfg.get("nivel_piso_base", 0.0))
+    pavs_at = [p for p in (dados.get("pavimentos") or []) if p.get("ativo", True)]
+    if empilhar_pavimentos and len(pavs_at) > 1:
+        fontes = [(p.get("eletrica") or [], p.get("ambientes") or [], float(p.get("z_piso_base", 0.0))) for p in sorted(pavs_at, key=lambda x: int(x.get("ordem", 1)))]
+    else:
+        fontes = [(dados.get("eletrica") or [], dados.get("ambientes") or [], z_base_cfg)]
+
+    # Mapeia luminárias por ID, por ambiente e por interruptor explicitamente vinculado na RCP
+    lums_por_int: dict[str, list[dict]] = {}
+    lums_por_amb: dict[str, list[dict]] = {}
+    lums_por_id: dict[str, dict] = {}
+    for lz in luzes_out:
+        lid = str(lz.get("id") or "")
+        if lid:
+            lums_por_id[lid] = lz
+        amb_l = str(lz.get("ambiente") or "").strip()
+        if amb_l:
+            lums_por_amb.setdefault(amb_l, []).append(lz)
+        for iid in (lz.get("interruptores_ids") or []):
+            lums_por_int.setdefault(str(iid), []).append(lz)
+
+    out = []
+    for ele_l, ambs_l, z_ref_p in fontes:
+        amb_map = {str(a.get("nome") or ""): a for a in ambs_l}
+        for el in ele_l:
+            if not el.get("ativa", True):
+                continue
+            fu = str(el.get("funcao") or "").upper()
+            eq = str(el.get("equipamento") or "").upper()
+            if not (any(k in fu for k in ("INTERR", "DIMMER", "PULSAD", "PARALEL", "THREE", "FOUR", "INTERMED", "SENSOR", "TECLA")) or ("INTERR" in eq)):
+                continue
+
+            el_id = str(el.get("id") or "")
+            amb_nm = str(el.get("ambiente") or "").strip()
+            amb = amb_map.get(amb_nm, {})
+            z_piso = float(amb.get("nivel_piso", z_ref_p))
+            alt_m = float(el.get("altura_m", 1.10))
+            ex, ey = float(el.get("x", 0.0)), float(el.get("y", 0.0))
+            # Afasta o símbolo ~0.07m em direção ao centro do ambiente para nunca ficar enterrado na parede
+            off_x, off_y = 0.0, 0.0
+            if amb and "cx" in amb and "cy" in amb:
+                vx, vy = float(amb["cx"]) - ex, float(amb["cy"]) - ey
+                vd = math.hypot(vx, vy)
+                if vd > 0.05:
+                    off_x, off_y = (vx / vd) * 0.08, (vy / vd) * 0.08
+            tx, ty, tz = _bim_para_three(ex + off_x, ey + off_y, z_piso + alt_m)
+
+            # Quantidade nominal de teclas
+            n_teclas = 1
+            m_n = _re.search(r"(\d+)\s*INTERR", fu)
+            if m_n:
+                n_teclas = int(m_n.group(1))
+            elif "TRIPL" in fu:
+                n_teclas = 3
+            elif "DUPL" in fu:
+                n_teclas = 2
+
+            # Constrói os grupos de comando controlados por este interruptor
+            grupos_map: dict[str, dict] = {}
+            lums_vinc = list(lums_por_int.get(el_id) or [])
+
+            # Fallback 1: comando_iluminacao textual (ex: "[a:3W] IL01 + IL02")
+            if not lums_vinc:
+                cmd_txt = str(el.get("comando_iluminacao") or "")
+                for m_il in _re.findall(r"(IL\d+)", cmd_txt, flags=_re.I):
+                    lz_m = lums_por_id.get(m_il.upper())
+                    if lz_m and lz_m not in lums_vinc:
+                        lums_vinc.append(lz_m)
+
+            # Fallback 2: luminárias do mesmo ambiente que ainda não têm interruptor explícito
+            if not lums_vinc and amb_nm and amb_nm in lums_por_amb:
+                lums_vinc = [lz for lz in lums_por_amb[amb_nm] if not lz.get("interruptores_ids")]
+                if not lums_vinc:
+                    lums_vinc = list(lums_por_amb[amb_nm])
+
+            for lz in lums_vinc:
+                g_key = str(lz.get("grupo_cmd") or f"AMB_{amb_nm or el_id}")
+                g = grupos_map.setdefault(
+                    g_key,
+                    {
+                        "chave": g_key,
+                        "tecla": str(lz.get("tecla_comando") or "").strip(),
+                        "tipo_ligacao": str(lz.get("tipo_ligacao") or "Simples (1 Interruptor)"),
+                        "circuito": str(lz.get("circuito_chave") or ""),
+                        "lum_ids": [],
+                        "parceiros": [],
+                        "pot_w": 0.0,
+                        "tem_ventilador": False,
+                    },
+                )
+                if lz.get("id") and lz["id"] not in g["lum_ids"]:
+                    g["lum_ids"].append(lz["id"])
+                for p_id in (lz.get("interruptores_ids") or []):
+                    if p_id and p_id not in g["parceiros"]:
+                        g["parceiros"].append(p_id)
+                g["pot_w"] = round(g["pot_w"] + float(lz.get("pot_w", 0.0)), 1)
+                if lz.get("subtipo") == "ventilador":
+                    g["tem_ventilador"] = True
+
+            grupos_lista = []
+            for gk, gv in sorted(grupos_map.items(), key=lambda kv: (kv[1]["tecla"] or "z", kv[0])):
+                tc_lbl = f"[{gv['tecla']}] " if gv["tecla"] else ""
+                tl_short = "4-Way" if "Four-Way" in gv["tipo_ligacao"] else ("3-Way" if "Three-Way" in gv["tipo_ligacao"] else ("Série" if "Série" in gv["tipo_ligacao"] else "Simples"))
+                desc_l = ", ".join(gv["lum_ids"][:4]) + (f" +{len(gv['lum_ids']) - 4}" if len(gv["lum_ids"]) > 4 else "")
+                gv["titulo"] = f"{tc_lbl}{desc_l or amb_nm or 'Iluminação'} ({tl_short})"
+                grupos_lista.append(gv)
+
+            out.append({
+                "id": el_id,
+                "x": tx, "y": ty, "z": tz,
+                "funcao": str(el.get("funcao") or "Interruptor"),
+                "ambiente": amb_nm,
+                "n_teclas": max(n_teclas, len(grupos_lista)),
+                "grupos": grupos_lista,
+            })
+    return out
 
 
 def montar_cena_passeio_json(
@@ -275,8 +507,13 @@ def montar_cena_passeio_json(
     usar_hum_gpu = len(hum_gpu) > 0
     tem_hum_colorida = bool(modelo_3d.get("humanizacao_3d"))
 
+    esquadrias_interativas = _coletar_esquadrias_interativas(dados, cfg, hum_gpu, empilhar_pavimentos=empilhar_pavimentos)
+    tem_esq_inter = len(esquadrias_interativas) > 0
+
     for chave, est in _ESTILOS_CAMADAS.items():
         if chave == "humanizacao" and (usar_hum_gpu or tem_hum_colorida):
+            continue
+        if tem_esq_inter and chave in ("portas", "janelas"):
             continue
         itens = malhas.get(chave)
         if not itens:
@@ -401,16 +638,34 @@ def montar_cena_passeio_json(
                 continue
             ix, iy = float(il.get("cx", 0.0)), float(il.get("cy", 0.0))
             iz = float(il.get("altura_z", z_p_ref + 2.65)) - 0.12
-            pot_w = float(il.get("potencia_w", 12.0) or 12.0) * max(1, int(il.get("qtd_no_ponto", 1) or 1))
-            if il.get("linear"):
-                pot_w *= max(0.5, float(il.get("comprimento_m", 1.5) or 1.5))
+            flx_tot, pot_w, sub_l = _fluxo_realista_passeio(il)
+            # Intensidade física calibrada pelo fluxo luminoso real (lm) baseado na potência (W):
+            # 500 lm (spot 6-7W) -> ~0.72 | 1200 lm (14W) -> ~1.18 | 2100 lm (plafon 24W) -> ~1.62 | 4500 lm (refletor 50W) -> ~2.45
+            int_real = round(max(0.35, min(2.90, 0.32 + (flx_tot / 1450.0) ** 0.78 * 1.10)), 2)
+            dist_real = round(max(5.0, min(18.0, 4.8 + math.sqrt(max(100.0, flx_tot)) * 0.145)), 1)
+            tecla_c = str(il.get("tecla_comando") or "").strip()
+            circ_ch = f"{il.get('quadro_id', 'QDG')}/{il.get('circuito', 'IL01')}"
+            amb_il = str(il.get("ambiente") or "").strip()
+            ints_il = [str(x).strip() for x in (il.get("interruptores_ids") or []) if str(x).strip()]
+            g_cmd = f"T_{tecla_c}" if tecla_c else (f"I_{'_'.join(sorted(ints_il))}" if ints_il else f"AMB_{amb_il or circ_ch}")
             tx, ty, tz = _bim_para_three(ix, iy, iz)
             luzes_out.append({
+                "id": str(il.get("id") or f"IL_{len(luzes_out)+1}"),
                 "x": tx, "y": ty, "z": tz,
                 "cor": _cor_temp_luz(il.get("temp_cor", "3000K")),
-                "int": round(max(0.75, min(1.65, 0.80 + pot_w / 35.0)), 2),
-                "dist": 9.5,
+                "int": int_real,
+                "dist": dist_real,
+                "pot_w": round(pot_w, 1),
+                "fluxo_lm": round(flx_tot, 0),
                 "tipo": "lum",
+                "subtipo": sub_l,
+                "rot": round(float(il.get("rotacao_graus", 0.0)) % 360.0, 1),
+                "tecla_comando": tecla_c,
+                "tipo_ligacao": str(il.get("tipo_ligacao") or "Simples (1 Interruptor)"),
+                "circuito_chave": circ_ch,
+                "interruptores_ids": ints_il,
+                "ambiente": amb_il,
+                "grupo_cmd": g_cmd,
             })
             pts_luz_bim.append((ix, iy, iz))
 
@@ -419,48 +674,70 @@ def montar_cena_passeio_json(
                 continue
             gx, gy = float(gs.get("cx", 0.0)), float(gs.get("cy", 0.0))
             gz = float(gs.get("altura_z", z_p_ref + 2.60)) - 0.10
+            amb_g = str(gs.get("ambiente") or "").strip()
+            comp_g = max(1.0, float(gs.get("comprimento_m", 3.0) or 3.0))
             tx, ty, tz = _bim_para_three(gx, gy, gz)
             luzes_out.append({
+                "id": f"LED_{gs.get('id', len(luzes_out)+1)}",
                 "x": tx, "y": ty, "z": tz,
                 "cor": "#ffd89b",
-                "int": 0.95,
+                "int": round(max(0.65, min(1.55, 0.55 + comp_g * 0.14)), 2),
                 "dist": 8.0,
+                "pot_w": round(comp_g * 12.0, 1),
+                "fluxo_lm": round(comp_g * 500.0, 0),
                 "tipo": "led",
+                "subtipo": "linear",
+                "ambiente": amb_g,
+                "grupo_cmd": f"AMB_{amb_g or 'SANCA'}",
+                "interruptores_ids": [],
             })
             pts_luz_bim.append((gx, gy, gz))
 
-        # Fallback inteligente para o modo Noite: ambientes sem luminária cadastrada recebem luz suave no teto
+        # Fallback suave para ambientes sem nenhuma luminária cadastrada
         for a_l in amb_list_l:
             ax, ay = float(a_l.get("cx", 0.0)), float(a_l.get("cy", 0.0))
             az = float(a_l.get("nivel_piso", z_p_ref)) + float(a_l.get("altura_gesso", 2.70)) - 0.18
             ja_coberto = any(math.hypot(ax - px, ay - py) < 3.4 and abs(az - pz) < 2.2 for px, py, pz in pts_luz_bim)
             if not ja_coberto:
+                amb_a = str(a_l.get("nome") or "")
                 tx, ty, tz = _bim_para_three(ax, ay, az)
                 luzes_out.append({
+                    "id": f"AMB_LUZ_{len(luzes_out)+1}",
                     "x": tx, "y": ty, "z": tz,
                     "cor": "#ffe4b5",
-                    "int": 1.05,
-                    "dist": 9.0,
+                    "int": 0.95,
+                    "dist": 8.5,
+                    "pot_w": 12.0,
+                    "fluxo_lm": 1000.0,
                     "tipo": "amb",
+                    "subtipo": "lum",
+                    "ambiente": amb_a,
+                    "grupo_cmd": f"AMB_{amb_a or 'GERAL'}",
+                    "interruptores_ids": [],
                 })
                 pts_luz_bim.append((ax, ay, az))
 
-    # Abajures / Luminárias de Piso posicionados na Humanização também acendem à noite!
+    # Abajures / Luminárias de Piso posicionados na Humanização
     for h_g in hum_gpu:
         if h_g.get("forma") == "luminaria_piso":
+            amb_h = str(h_g.get("ambiente") or "")
             tx, ty, tz = _bim_para_three(h_g["cx"], h_g["cy"], h_g["z0"] + h_g["h"] - 0.16)
             luzes_out.append({
+                "id": f"ABJ_{h_g.get('id', len(luzes_out)+1)}",
                 "x": tx, "y": ty, "z": tz,
                 "cor": "#ffcf87",
-                "int": 1.10,
-                "dist": 6.5,
+                "int": 0.95,
+                "dist": 6.2,
+                "pot_w": 9.0,
+                "fluxo_lm": 650.0,
                 "tipo": "abajur",
+                "subtipo": "lum",
+                "ambiente": amb_h,
+                "grupo_cmd": f"AMB_{amb_h or 'ABAJUR'}",
+                "interruptores_ids": [],
             })
 
-    # Limita a 18 luzes pontuais (priorizando luminárias reais e abajures) para manter 60 FPS na GPU
-    prio_luz = {"lum": 0, "abajur": 1, "led": 2, "amb": 3}
-    luzes_out.sort(key=lambda item: prio_luz.get(item.get("tipo", "amb"), 9))
-    luzes_out = luzes_out[:18]
+    interruptores_interativos = _coletar_interruptores_interativos(dados, cfg, luzes_out, empilhar_pavimentos=empilhar_pavimentos)
 
     b = dados.get("bounds_gerais") or [0.0, 0.0, 10.0, 8.0]
     start_x = 0.5 * (float(b[0]) + float(b[2]))
@@ -478,6 +755,8 @@ def montar_cena_passeio_json(
         "paredes_2d": paredes_2d,
         "ambientes": ambientes_out,
         "luzes": luzes_out,
+        "esquadrias_inter": esquadrias_interativas,
+        "interruptores_inter": interruptores_interativos,
         "bounds": [round(float(b[0]), 2), round(float(b[1]), 2), round(float(b[2]), 2), round(float(b[3]), 2)],
         "qualidade": str(qualidade_inicial or "medio"),
         "horario": str(horario_inicial or "meio_dia"),
@@ -589,6 +868,27 @@ _TEMPLATE_HTML_PASSEIO_3D = r"""<!DOCTYPE html>
     border-radius: 8px; padding: 6px 14px; font-size: 12px; font-weight: 600;
     z-index: 60; display: none; box-shadow: 0 8px 24px rgba(0,0,0,0.45);
   }
+  #vp-hover-tip {
+    position: fixed; pointer-events: none; z-index: 70; display: none;
+    background: rgba(15, 23, 42, 0.94); color: #f8fafc; border: 1px solid #38bdf8;
+    border-radius: 7px; padding: 4px 9px; font-size: 11.5px; font-weight: 600;
+    white-space: nowrap; box-shadow: 0 6px 18px rgba(0,0,0,0.45);
+  }
+  #switch-plate-panel {
+    position: absolute; right: 14px; top: 205px; width: 252px; max-width: 86vw;
+    background: rgba(15, 23, 42, 0.95); color: #f8fafc; border: 1.5px solid #facc15;
+    border-radius: 11px; padding: 10px 12px; z-index: 65; display: none;
+    backdrop-filter: blur(8px); box-shadow: 0 14px 36px rgba(0,0,0,0.62); font-size: 11.5px;
+  }
+  .sw-key-btn {
+    width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 6px;
+    background: #1e293b; color: #e2e8f0; border: 1px solid #475569; border-radius: 7px;
+    padding: 6px 8px; margin-bottom: 5px; cursor: pointer; font-size: 11px; text-align: left;
+    transition: background 0.12s, border-color 0.12s;
+  }
+  .sw-key-btn:hover { border-color: #38bdf8; }
+  .sw-key-btn.is-on { background: rgba(202, 138, 4, 0.25); border-color: #facc15; color: #fef08a; }
+  .sw-badge { font-size: 10px; font-weight: 700; padding: 2px 6px; border-radius: 999px; white-space: nowrap; }
   #crosshair {
     position: absolute; top: 50%; left: 50%; width: 10px; height: 10px;
     margin-left: -5px; margin-top: -5px; pointer-events: none; z-index: 10; opacity: 0.45;
@@ -604,6 +904,8 @@ _TEMPLATE_HTML_PASSEIO_3D = r"""<!DOCTYPE html>
 <div id="vp-root">
   <div id="vp-loading">⏳ Carregando motor gráfico HD WebGL (Three.js)...</div>
   <div id="vp-toast"></div>
+  <div id="vp-hover-tip"></div>
+  <div id="switch-plate-panel"></div>
   <canvas id="vp-canvas"></canvas>
   <div id="crosshair"></div>
 
@@ -642,6 +944,7 @@ _TEMPLATE_HTML_PASSEIO_3D = r"""<!DOCTYPE html>
       </div>
       <button id="btn-luzes" class="q-btn" onclick="window.__vpToggleLuzes()" title="Ligar/Desligar luminárias internas (Tecla L)">💡 Auto</button>
     </div>
+    <button id="btn-hotspots" class="hud-btn on" onclick="window.__vpToggleHotspots()" title="Mostrar/Ocultar símbolos clicáveis de Portas, Janelas e Interruptores (Tecla I)">🔘 Símbolos: ON</button>
     <button id="btn-xray" class="hud-btn" onclick="window.__vpToggleXray()">🩻 Raio-X MEP</button>
     <button id="btn-col" class="hud-btn on" onclick="window.__vpToggleCol()">🧱 Colisão: ON</button>
     <button id="btn-glb" class="hud-btn ok" onclick="window.__vpExportarGLB()" title="Baixar cena completa em glTF binário (.glb) pronta para abrir no Blender">📦 Exportar .GLB</button>
@@ -962,37 +1265,80 @@ function iniciarPasseio() {
   starField.userData.isHelper = true;
   scene.add(starField);
 
-  // Luzes pontuais internas (luminárias, perfis LED, abajures e fallback de ambientes)
-  const luzesInternas = [];
-  const halosLuz = [];
-  const haloGeom = new THREE.SphereGeometry(0.055, 10, 8);
-  (CENA_DATA.luzes || []).forEach(function(lz) {
-    const lx = Array.isArray(lz) ? lz[0] : Number(lz.x || 0);
-    const ly = Array.isArray(lz) ? lz[1] : Number(lz.y || 2.5);
-    const lz3 = Array.isArray(lz) ? lz[2] : Number(lz.z || 0);
-    const corL = Array.isArray(lz) ? '#ffe4b5' : (lz.cor || '#ffe4b5');
-    const baseInt = Array.isArray(lz) ? 1.0 : Number(lz.int || 1.0);
-    const distL = Array.isArray(lz) ? 9.0 : Number(lz.dist || 9.0);
-    const tipoL = Array.isArray(lz) ? 'lum' : (lz.tipo || 'lum');
+  // ============================================================================
+  // ILUMINAÇÃO REALISTA POR POTÊNCIA (W / LUMENS) + POOL DINÂMICO DE LUZES GPU
+  // ============================================================================
+  const fontesLuzLista = [];
+  const estadoGruposLuz = {}; // chave grupo_cmd -> true (ON) / false (OFF)
+  const ventiladoresAnim = [];
+  const haloGeom = new THREE.SphereGeometry(0.058, 10, 8);
+  const fanBladeGeom = new THREE.BoxGeometry(0.46, 0.014, 0.11);
+  const fanBladeMat = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.42, metalness: 0.12 });
 
-    const pl = new THREE.PointLight(corL, 0.25, distL, 1.55);
-    pl.position.set(lx, ly, lz3);
-    pl.userData.baseInt = baseInt;
-    pl.userData.tipoLuz = tipoL;
-    scene.add(pl);
-    luzesInternas.push(pl);
+  (CENA_DATA.luzes || []).forEach(function(lz, idxLz) {
+    const lx = Number(lz.x || 0), ly = Number(lz.y || 2.5), lz3 = Number(lz.z || 0);
+    const corL = lz.cor || '#ffe4b5';
+    const baseInt = Number(lz.int || 1.0);
+    const distL = Number(lz.dist || 9.0);
+    const tipoL = lz.tipo || 'lum';
+    const subL = lz.subtipo || 'lum';
+    const gKey = String(lz.grupo_cmd || ('G_' + idxLz));
+    if (estadoGruposLuz[gKey] === undefined) estadoGruposLuz[gKey] = null; // null = segue automático do horário
 
-    // Pequeno bulbo luminoso visível quando aceso (para luminárias reais e fallback no teto)
-    if (tipoL === 'lum' || tipoL === 'amb') {
-      const hMat = new THREE.MeshBasicMaterial({ color: corL, transparent: true, opacity: 0.90 });
-      const hMesh = new THREE.Mesh(haloGeom, hMat);
-      hMesh.position.set(lx, ly + 0.06, lz3);
+    let hMesh = null;
+    if (tipoL === 'lum' || tipoL === 'amb' || tipoL === 'abajur') {
+      const hMat = new THREE.MeshBasicMaterial({ color: corL, transparent: true, opacity: 0.92 });
+      hMesh = new THREE.Mesh(haloGeom, hMat);
+      hMesh.position.set(lx, ly + 0.05, lz3);
       hMesh.visible = false;
       hMesh.userData.isHelper = true;
       scene.add(hMesh);
-      halosLuz.push(hMesh);
     }
+
+    // Ventilador de Teto animado (pás giram quando o interruptor está ligado!)
+    let fanPivot = null;
+    if (subL === 'ventilador') {
+      fanPivot = new THREE.Group();
+      fanPivot.position.set(lx, ly + 0.12, lz3);
+      for (let bIdx = 0; bIdx < 3; bIdx++) {
+        const angB = (bIdx * Math.PI * 2) / 3;
+        const bl = new THREE.Mesh(fanBladeGeom, fanBladeMat);
+        bl.position.set(Math.cos(angB) * 0.28, 0, Math.sin(angB) * 0.28);
+        bl.rotation.y = -angB;
+        fanPivot.add(bl);
+      }
+      fanPivot.userData.grupoCmd = gKey;
+      scene.add(fanPivot);
+      ventiladoresAnim.push(fanPivot);
+    }
+
+    fontesLuzLista.push({
+      id: lz.id || ('L' + idxLz),
+      x: lx, y: ly, z: lz3,
+      cor: new THREE.Color(corL),
+      corHex: corL,
+      baseInt: baseInt,
+      dist: distL,
+      potW: Number(lz.pot_w || 10),
+      fluxoLm: Number(lz.fluxo_lm || 800),
+      tipo: tipoL,
+      subtipo: subL,
+      grupoCmd: gKey,
+      halo: hMesh,
+      fan: fanPivot
+    });
   });
+
+  // Pool real de 16 PointLights na GPU — realocadas dinamicamente às luminárias ACESAS mais próximas da câmera!
+  const POOL_MAX_LUZES = 16;
+  const poolPointLights = [];
+  for (let pi = 0; pi < POOL_MAX_LUZES; pi++) {
+    const pl = new THREE.PointLight('#ffe4b5', 0.0, 10.0, 1.65);
+    pl.visible = false;
+    pl.userData.isHelper = true;
+    scene.add(pl);
+    poolPointLights.push(pl);
+  }
 
   // Plano de terreno suave abaixo do elemento mais baixo (suporta subsolos e jardins com Z negativo!)
   let minYScene = (CENA_DATA.start ? Number(CENA_DATA.start.z_piso) : 0.0) - 0.16;
@@ -1989,23 +2335,74 @@ function iniciarPasseio() {
         }
       });
 
+      const movParts = [];
+      let animModoHum = 'abrir_1';
       if (f === 'esq_correr' || f === 'esq_basculante' || f === 'esq_fixa') {
         boxB(-hw, -hd, hw, hd, 0, mf, mEsq, 0.004);
         const nf = (f === 'esq_correr') ? Math.max(2, Math.min(6, o.lug || 2)) : 1;
         const fw = (w - 2 * mf) / nf;
+        animModoHum = (f === 'esq_correr') ? 'correr' : (f === 'esq_basculante' ? 'basculante' : 'fixa');
         for (let k = 0; k < nf; k++) {
           const xk0 = -hw + mf + k * fw, xk1 = xk0 + fw;
           const y0 = (k % 2 === 0) ? -0.015 : 0.015;
-          boxB(xk0 + 0.02, y0, xk1 - 0.02, y0 + 0.012, mf, h - mf, mGlass, 0);
-          if (k > 0) boxB(xk0 - 0.018, -0.025, xk0 + 0.018, 0.04, mf, h - mf, mEsq, 0.003);
+          const leafG = new THREE.Group();
+          const glM = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.05, fw - 0.04), Math.max(0.05, h - 2 * mf), 0.014), mGlass);
+          if (animModoHum === 'basculante') {
+            leafG.position.set(0, h - mf, 0);
+            glM.position.set(0, -(h - 2 * mf) * 0.5, 0);
+            leafG.add(glM);
+            grp.add(leafG);
+            movParts.push({ obj: leafG, kind: 'basculante', target: 0.72 });
+          } else {
+            glM.position.set(0.5 * (xk0 + xk1), mf + (h - 2 * mf) * 0.5, -y0);
+            leafG.add(glM);
+            grp.add(leafG);
+            if (animModoHum === 'correr' && k % 2 === 1) {
+              movParts.push({ obj: leafG, kind: 'correr', baseX: 0, deltaX: -fw * 0.85 });
+            }
+          }
         }
       } else if (f === 'esq_portao') {
-        boxB(-hw + mf, -0.025, hw - mf, 0.025, 0.02, h - mf, mEsq, 0.008);
+        animModoHum = 'correr';
+        const leafG = new THREE.Group();
+        const pm = new THREE.Mesh(new THREE.BoxGeometry(Math.max(0.1, w - 2 * mf), Math.max(0.1, h - mf - 0.02), 0.05), mEsq);
+        pm.position.set(0, 0.02 + (h - mf - 0.02) * 0.5, 0);
+        leafG.add(pm);
+        grp.add(leafG);
+        movParts.push({ obj: leafG, kind: 'correr', baseX: 0, deltaX: (w - 2 * mf) * 0.88 });
       } else {
-        boxB(-hw + mf, -0.02, hw - mf, 0.02, 0.005, h - mf, mEsq, 0.006);
-        // Maçaneta / puxador tubular metálico
-        cylB(hw - 0.11, -0.048, 0.01, 0.01, 0.92, 1.18, mChrome, 8);
-        cylB(hw - 0.11, 0.048, 0.01, 0.01, 0.92, 1.18, mChrome, 8);
+        animModoHum = 'abrir_1';
+        const pivG = new THREE.Group();
+        pivG.position.set(-hw + mf, 0, 0);
+        const lwLeaf = Math.max(0.1, w - 2 * mf);
+        const lhLeaf = Math.max(0.1, h - mf - 0.005);
+        const lm = new THREE.Mesh(new THREE.BoxGeometry(lwLeaf, lhLeaf, 0.04), mEsq);
+        lm.position.set(lwLeaf * 0.5, 0.005 + lhLeaf * 0.5, 0);
+        lm.castShadow = true; lm.receiveShadow = true;
+        pivG.add(lm);
+        const h1 = new THREE.Mesh(new THREE.CylinderGeometry(0.01, 0.01, 0.24, 8), mChrome);
+        h1.position.set(lwLeaf - 0.09, 1.04, 0.044);
+        const h2 = h1.clone(); h2.position.z = -0.044;
+        pivG.add(h1); pivG.add(h2);
+        grp.add(pivG);
+        movParts.push({ obj: pivG, kind: 'abrir', dir: 1, maxAng: 1.48 });
+      }
+      if (movParts.length > 0 && animModoHum !== 'fixa') {
+        const esqRefId = o.origem_esq_id || o.id;
+        grp.userData.interEsqId = esqRefId;
+        if (typeof window.__vpRegistrarEsqAnim === 'function') {
+          window.__vpRegistrarEsqAnim({
+            id: esqRefId,
+            tipo: o.eh_jan ? 'Janela' : 'Porta',
+            label: (o.eh_jan ? '🪟 ' : '🚪 ') + esqRefId + (o.ambiente ? ' (' + o.ambiente + ')' : ''),
+            modo: animModoHum,
+            parts: movParts,
+            hotspotPos: [o.cx, o.z0 + (o.eh_jan ? o.h * 0.5 : Math.min(1.12, o.h * 0.52)), -o.cy],
+            rootObj: grp,
+            aberto: false,
+            prog: 0.0
+          });
+        }
       }
 
     // ---------------- 11. UTENSÍLIOS, LUMINÁRIA, TV, TAPETE & PADRÃO ----------------
@@ -2048,6 +2445,19 @@ function iniciarPasseio() {
       });
     }
     luzesFogo.length = 0;
+    // Remove hotspots antigos ligados a esquadrias de humanização antes de reconstruir HD
+    for (let k = esquadriasAnim.length - 1; k >= 0; k--) {
+      if (esquadriasAnim[k].rootObj && esquadriasAnim[k].rootObj.parent === gH) {
+        const spOld = esquadriasAnim[k].sprite;
+        if (spOld) {
+          grupoHotspots.remove(spOld);
+          const idxSp = spritesClicaveis.indexOf(spOld);
+          if (idxSp >= 0) spritesClicaveis.splice(idxSp, 1);
+        }
+        delete esquadriasAnimPorId[esquadriasAnim[k].id];
+        esquadriasAnim.splice(k, 1);
+      }
+    }
   }
 
   function reconstruirHumanizacaoHD() {
@@ -2059,6 +2469,433 @@ function iniciarPasseio() {
       gH.add(construirBlocoHumanizacaoHD(o));
     });
   }
+
+  // ============================================================================
+  // 5B. INTERATIVIDADE 3D: PORTAS, JANELAS & INTERRUPTORES COM SÍMBOLOS CLICÁVEIS
+  // ============================================================================
+  const grupoHotspots = new THREE.Group();
+  grupoHotspots.name = 'hotspots_interativos';
+  grupoHotspots.userData.isHelper = true;
+  scene.add(grupoHotspots);
+
+  const esquadriasAnim = [];
+  const esquadriasAnimPorId = {};
+  const interruptoresCena = [];
+  const spritesClicaveis = [];
+  const malhasEsqClicaveis = [];
+  let mostrarHotspots = true;
+  let caixaSwitchAbertaId = null;
+
+  // Gerador de textura de símbolo circular minimalista em alta nitidez (128x128)
+  const _cacheIconTex = {};
+  function criarIconeHotspotTex(tipo, ativo, badgeTxt) {
+    const k = tipo + '|' + (ativo ? '1' : '0') + '|' + (badgeTxt || '');
+    if (_cacheIconTex[k]) return _cacheIconTex[k];
+    const c = document.createElement('canvas');
+    c.width = 128; c.height = 128;
+    const g = c.getContext('2d');
+
+    // Sombra suave externa + disco minimalista
+    const bgCor = tipo === 'switch'
+      ? (ativo ? 'rgba(202, 138, 4, 0.94)' : 'rgba(15, 23, 42, 0.88)')
+      : (tipo === 'porta'
+        ? (ativo ? 'rgba(21, 128, 61, 0.92)' : 'rgba(154, 52, 18, 0.88)')
+        : (ativo ? 'rgba(13, 148, 136, 0.92)' : 'rgba(3, 105, 161, 0.88)'));
+    const bordaCor = tipo === 'switch'
+      ? (ativo ? '#fef08a' : '#94a3b8')
+      : (ativo ? '#86efac' : '#f8fafc');
+
+    g.beginPath();
+    g.arc(64, 64, 46, 0, Math.PI * 2);
+    g.fillStyle = bgCor;
+    g.fill();
+    g.lineWidth = 6;
+    g.strokeStyle = bordaCor;
+    g.stroke();
+
+    // Símbolo vetorial limpo (sem depender de fonte de emoji!)
+    g.strokeStyle = '#ffffff';
+    g.fillStyle = '#ffffff';
+    g.lineWidth = 5;
+    g.lineCap = 'round';
+    g.lineJoin = 'round';
+
+    if (tipo === 'switch') {
+      // Símbolo universal de lâmpada / interruptor (poder liga/desliga + raios quando aceso)
+      g.beginPath();
+      g.arc(64, 60, 17, 0.75 * Math.PI, 2.25 * Math.PI);
+      g.stroke();
+      g.beginPath();
+      g.moveTo(54, 78); g.lineTo(74, 78);
+      g.moveTo(57, 86); g.lineTo(71, 86);
+      g.stroke();
+      if (ativo) {
+        g.strokeStyle = '#fef08a';
+        g.lineWidth = 4;
+        [0, 45, 90, 135, 180, -45, -135].forEach(function(deg) {
+          const r = deg * Math.PI / 180;
+          g.beginPath();
+          g.moveTo(64 + Math.cos(r) * 23, 60 + Math.sin(r) * 23);
+          g.lineTo(64 + Math.cos(r) * 31, 60 + Math.sin(r) * 31);
+          g.stroke();
+        });
+      }
+    } else if (tipo === 'porta') {
+      // Batente + folha da porta (fechada ou aberta em ângulo!)
+      g.strokeRect(43, 34, 42, 60);
+      if (ativo) {
+        g.beginPath();
+        g.moveTo(43, 34); g.lineTo(73, 44); g.lineTo(73, 86); g.lineTo(43, 94);
+        g.fillStyle = 'rgba(255,255,255,0.35)';
+        g.fill(); g.stroke();
+      } else {
+        g.beginPath();
+        g.arc(75, 65, 4, 0, Math.PI * 2);
+        g.fill();
+      }
+    } else {
+      // Janela (quadro + setas de abrir/correr)
+      g.strokeRect(38, 40, 52, 48);
+      g.beginPath();
+      g.moveTo(64, 40); g.lineTo(64, 88);
+      g.stroke();
+      if (ativo) {
+        g.beginPath();
+        g.moveTo(46, 64); g.lineTo(57, 64);
+        g.moveTo(71, 64); g.lineTo(82, 64);
+        g.stroke();
+      }
+    }
+
+    // Mini badge de número de teclas (quando caixa tem 2+ teclas)
+    if (badgeTxt) {
+      g.beginPath();
+      g.arc(98, 30, 18, 0, Math.PI * 2);
+      g.fillStyle = '#dc2626';
+      g.fill();
+      g.lineWidth = 3;
+      g.strokeStyle = '#ffffff';
+      g.stroke();
+      g.fillStyle = '#ffffff';
+      g.font = 'bold 20px sans-serif';
+      g.textAlign = 'center';
+      g.textBaseline = 'middle';
+      g.fillText(badgeTxt, 98, 31);
+    }
+
+    const tex = new THREE.CanvasTexture(c);
+    tex.needsUpdate = true;
+    _cacheIconTex[k] = tex;
+    return tex;
+  }
+
+  function criarSpriteHotspot(tipo, ativo, pos3, userDataObj, escala, badgeTxt) {
+    const mat = new THREE.SpriteMaterial({
+      map: criarIconeHotspotTex(tipo, ativo, badgeTxt),
+      transparent: true,
+      depthTest: true,
+      depthWrite: false
+    });
+    const sp = new THREE.Sprite(mat);
+    sp.position.set(pos3[0], pos3[1], pos3[2]);
+    const sc = escala || 0.28;
+    sp.scale.set(sc, sc, 1);
+    sp.renderOrder = 8;
+    sp.userData = Object.assign({ isHelper: true, isHotspot: true, tipoIcon: tipo, badgeTxt: badgeTxt || '' }, userDataObj || {});
+    grupoHotspots.add(sp);
+    spritesClicaveis.push(sp);
+    return sp;
+  }
+
+  function atualizarSpriteHotspot(sp, ativo) {
+    if (!sp || !sp.material) return;
+    sp.material.map = criarIconeHotspotTex(sp.userData.tipoIcon || 'switch', Boolean(ativo), sp.userData.badgeTxt || '');
+    sp.material.needsUpdate = true;
+  }
+
+  window.__vpRegistrarEsqAnim = function(entry) {
+    if (esquadriasAnimPorId[entry.id]) return;
+    const sp = criarSpriteHotspot(
+      entry.tipo === 'Porta' ? 'porta' : 'janela',
+      false,
+      entry.hotspotPos,
+      { actionType: 'esq', esqId: entry.id, hoverLabel: entry.label + ' — Clique p/ Abrir' },
+      entry.tipo === 'Porta' ? 0.28 : 0.25,
+      ''
+    );
+    entry.sprite = sp;
+    esquadriasAnim.push(entry);
+    esquadriasAnimPorId[entry.id] = entry;
+    if (entry.rootObj) {
+      entry.rootObj.traverse(function(nd) {
+        if (nd.isMesh) {
+          nd.userData.esqId = entry.id;
+          malhasEsqClicaveis.push(nd);
+        }
+      });
+    }
+  };
+
+  function construirEsquadriasInterativasBIM() {
+    const lista = CENA_DATA.esquadrias_inter || [];
+    const mMad = new THREE.MeshStandardMaterial({ color: '#9a6b47', roughness: 0.50, metalness: 0.05 });
+    const mAlu = new THREE.MeshStandardMaterial({ color: '#334155', roughness: 0.32, metalness: 0.65 });
+    const mVid = new THREE.MeshStandardMaterial({ color: '#7dd3fc', roughness: 0.08, metalness: 0.15, transparent: true, opacity: 0.32, side: THREE.DoubleSide });
+    const mCr = new THREE.MeshStandardMaterial({ color: '#e2e8f0', roughness: 0.20, metalness: 0.85 });
+
+    lista.forEach(function(e) {
+      if (e.em_hum) return; // já construída e animada via Humanização HD!
+      const ehP = e.tipo === 'Porta';
+      const grp = new THREE.Group();
+      grp.position.set(e.cx, e.z0, -e.cy);
+      grp.rotation.y = e.ang_deg * Math.PI / 180;
+      const w = e.w, h = e.h, hw = w * 0.5, esp = Math.min(0.18, e.esp || 0.14);
+      const mf = ehP ? 0.045 : 0.038;
+      const mQuad = (ehP && !String(e.material || '').toLowerCase().includes('alum')) ? mMad : mAlu;
+      const ehVidroP = String(e.material || '').toLowerCase().includes('vidro');
+      const mFolha = (!ehP || ehVidroP) ? mVid : mMad;
+
+      // Batente / Marco fixo na parede
+      function addBar(bx, by, bz, sx, sy, sz, mat) {
+        const ms = new THREE.Mesh(new THREE.BoxGeometry(sx, sy, sz), mat);
+        ms.position.set(bx, by, bz);
+        ms.castShadow = true; ms.receiveShadow = true;
+        grp.add(ms);
+      }
+      addBar(-hw + mf * 0.5, h * 0.5, 0, mf, h, esp, mQuad);
+      addBar(hw - mf * 0.5, h * 0.5, 0, mf, h, esp, mQuad);
+      addBar(0, h - mf * 0.5, 0, w, mf, esp, mQuad);
+      if (!ehP) addBar(0, mf * 0.5, 0, w, mf, esp, mQuad);
+
+      const lw = Math.max(0.12, w - 2 * mf);
+      const lh = Math.max(0.12, h - (ehP ? mf : 2 * mf));
+      const yBaseLeaf = ehP ? 0.005 : mf;
+      const parts = [];
+      const modo = e.modo || (ehP ? 'abrir_1' : 'correr');
+      const dirAbrir = (String(e.sentido || '').toLowerCase().includes('esq') ? -1 : 1) * (e.lado_int || 1);
+
+      if (modo === 'correr') {
+        const fw = lw * 0.52;
+        const f1 = new THREE.Mesh(new THREE.BoxGeometry(fw, lh, 0.025), mFolha);
+        f1.position.set(-lw * 0.25, yBaseLeaf + lh * 0.5, -0.016);
+        grp.add(f1);
+        const leafMov = new THREE.Group();
+        const f2 = new THREE.Mesh(new THREE.BoxGeometry(fw, lh, 0.025), mFolha);
+        f2.position.set(lw * 0.25, yBaseLeaf + lh * 0.5, 0.016);
+        const perf = new THREE.Mesh(new THREE.BoxGeometry(0.032, lh, 0.036), mQuad);
+        perf.position.set(lw * 0.25 - fw * 0.48, yBaseLeaf + lh * 0.5, 0.016);
+        leafMov.add(f2); leafMov.add(perf);
+        grp.add(leafMov);
+        parts.push({ obj: leafMov, kind: 'correr', baseX: 0, deltaX: -lw * 0.45 });
+      } else if (modo === 'basculante') {
+        const piv = new THREE.Group();
+        piv.position.set(0, yBaseLeaf + lh, 0);
+        const fB = new THREE.Mesh(new THREE.BoxGeometry(lw, lh, 0.025), mFolha);
+        fB.position.set(0, -lh * 0.5, 0);
+        piv.add(fB);
+        grp.add(piv);
+        parts.push({ obj: piv, kind: 'basculante', target: 0.75 });
+      } else if (modo === 'abrir_2') {
+        const fw = lw * 0.495;
+        [-1, 1].forEach(function(side) {
+          const piv = new THREE.Group();
+          piv.position.set(side * (hw - mf), 0, 0);
+          const lf = new THREE.Mesh(new THREE.BoxGeometry(fw, lh, 0.038), mFolha);
+          lf.position.set(-side * fw * 0.5, yBaseLeaf + lh * 0.5, 0);
+          lf.castShadow = true; lf.receiveShadow = true;
+          piv.add(lf);
+          grp.add(piv);
+          parts.push({ obj: piv, kind: 'abrir', dir: -side * (e.lado_int || 1), maxAng: 1.48 });
+        });
+      } else if (modo !== 'fixa') {
+        const piv = new THREE.Group();
+        const ladoDob = String(e.sentido || '').toLowerCase().includes('esq') ? 1 : -1;
+        piv.position.set(ladoDob * (hw - mf), 0, 0);
+        const lf = new THREE.Mesh(new THREE.BoxGeometry(lw, lh, 0.040), mFolha);
+        lf.position.set(-ladoDob * lw * 0.5, yBaseLeaf + lh * 0.5, 0);
+        lf.castShadow = true; lf.receiveShadow = true;
+        piv.add(lf);
+        if (ehP) {
+          const mac = new THREE.Mesh(new THREE.CylinderGeometry(0.011, 0.011, 0.22, 8), mCr);
+          mac.position.set(-ladoDob * (lw - 0.10), Math.min(1.05, lh * 0.52), 0.042);
+          const mac2 = mac.clone(); mac2.position.z = -0.042;
+          piv.add(mac); piv.add(mac2);
+        }
+        grp.add(piv);
+        parts.push({ obj: piv, kind: 'abrir', dir: -ladoDob * (e.lado_int || 1), maxAng: 1.48 });
+      } else {
+        const fFix = new THREE.Mesh(new THREE.BoxGeometry(lw, lh, 0.024), mFolha);
+        fFix.position.set(0, yBaseLeaf + lh * 0.5, 0);
+        grp.add(fFix);
+      }
+
+      obterGrupo(ehP ? 'portas' : 'janelas').add(grp);
+
+      if (parts.length > 0 && modo !== 'fixa') {
+        const zIcon = e.z0 + (ehP ? Math.min(1.12, h * 0.54) : h * 0.50);
+        window.__vpRegistrarEsqAnim({
+          id: e.id,
+          tipo: e.tipo,
+          label: (ehP ? '🚪 ' : '🪟 ') + e.id + (e.ambiente ? ' (' + e.ambiente + ')' : ''),
+          modo: modo,
+          parts: parts,
+          hotspotPos: [e.cx, zIcon, -e.cy],
+          rootObj: grp,
+          aberto: false,
+          prog: 0.0
+        });
+      }
+    });
+  }
+
+  function construirInterruptoresInterativos() {
+    const lista = CENA_DATA.interruptores_inter || [];
+    lista.forEach(function(sw) {
+      const nGrps = (sw.grupos || []).length;
+      const badge = nGrps >= 2 ? String(nGrps) : (sw.n_teclas >= 2 ? String(sw.n_teclas) : '');
+      const sp = criarSpriteHotspot(
+        'switch',
+        false,
+        [sw.x, sw.y + 0.14, sw.z],
+        {
+          actionType: 'switch',
+          switchId: sw.id,
+          hoverLabel: '💡 ' + sw.id + (sw.ambiente ? ' (' + sw.ambiente + ')' : '') + (nGrps >= 2 ? ' • ' + nGrps + ' teclas' : ' — Clique p/ Ligar/Desligar')
+        },
+        0.24,
+        badge
+      );
+      interruptoresCena.push({ data: sw, sprite: sp });
+    });
+  }
+
+  function grupoEstaAceso(gKey) {
+    const p = PRESETS_SOL[horarioAtual] || PRESETS_SOL.meio_dia;
+    const defGlobal = (luzesManual === null) ? p.luzOnAuto : luzesManual;
+    if (estadoGruposLuz[gKey] === null || estadoGruposLuz[gKey] === undefined) return defGlobal;
+    return Boolean(estadoGruposLuz[gKey]);
+  }
+
+  function atualizarIconesInterruptores() {
+    interruptoresCena.forEach(function(item) {
+      const grps = item.data.grupos || [];
+      const algumOn = grps.length > 0
+        ? grps.some(function(g) { return grupoEstaAceso(g.chave); })
+        : grupoEstaAceso('AMB_' + (item.data.ambiente || item.data.id));
+      atualizarSpriteHotspot(item.sprite, algumOn);
+    });
+    if (caixaSwitchAbertaId) {
+      const alvo = interruptoresCena.find(function(x) { return x.data.id === caixaSwitchAbertaId; });
+      if (alvo) abrirPainelCaixaSwitch(alvo.data, true);
+    }
+  }
+
+  function alternarGrupoLuz(gKey, forcarEstado) {
+    const atual = grupoEstaAceso(gKey);
+    const novo = (typeof forcarEstado === 'boolean') ? forcarEstado : !atual;
+    estadoGruposLuz[gKey] = novo;
+    atualizarLuzesInternas();
+    atualizarIconesInterruptores();
+    return novo;
+  }
+
+  window.__vpFecharPainelSwitch = function() {
+    caixaSwitchAbertaId = null;
+    const pn = document.getElementById('switch-plate-panel');
+    if (pn) pn.style.display = 'none';
+  };
+
+  window.__vpToggleTeclaSwitch = function(gKey, titulo) {
+    const novo = alternarGrupoLuz(gKey);
+    showToast((novo ? '💡 ACESO: ' : '🌑 APAGADO: ') + titulo, novo ? '#fde047' : '#94a3b8');
+  };
+
+  window.__vpToggleTodasCaixaSwitch = function(swId, ligar) {
+    const item = interruptoresCena.find(function(x) { return x.data.id === swId; });
+    if (!item) return;
+    (item.data.grupos || []).forEach(function(g) { estadoGruposLuz[g.chave] = Boolean(ligar); });
+    atualizarLuzesInternas();
+    atualizarIconesInterruptores();
+    showToast((ligar ? '💡 Todas ligadas em ' : '🌑 Todas desligadas em ') + swId, ligar ? '#fde047' : '#94a3b8');
+  };
+
+  function abrirPainelCaixaSwitch(sw, apenasAtualizar) {
+    const pn = document.getElementById('switch-plate-panel');
+    if (!pn) return;
+    if (!apenasAtualizar && caixaSwitchAbertaId === sw.id && pn.style.display === 'block') {
+      window.__vpFecharPainelSwitch();
+      return;
+    }
+    caixaSwitchAbertaId = sw.id;
+    const grps = sw.grupos || [];
+    let html = '<div style="display:flex;justify-content:space-between;align-items:center;border-bottom:1px solid #334155;padding-bottom:6px;margin-bottom:7px;">'
+      + '<span style="font-weight:700;color:#fde047;">💡 ' + sw.id + ' (' + (sw.ambiente || sw.funcao) + ')</span>'
+      + '<button onclick="window.__vpFecharPainelSwitch()" style="background:transparent;border:none;color:#94a3b8;font-size:15px;cursor:pointer;">✖</button>'
+      + '</div>';
+    if (grps.length === 0) {
+      html += '<div style="color:#94a3b8;font-size:11px;margin-bottom:6px;">Nenhuma luminária vinculada a esta caixa ainda. Vincule na aba Planta Refletida de Teto (RCP).</div>';
+    } else {
+      grps.forEach(function(g) {
+        const on = grupoEstaAceso(g.chave);
+        const safeK = String(g.chave).replace(/'/g, "\'");
+        const safeT = String(g.titulo).replace(/'/g, "\'");
+        const ic = g.tem_ventilador ? '🌀 ' : '💡 ';
+        const parcTxt = (g.parceiros && g.parceiros.length >= 2) ? (' • ' + g.parceiros.join('+')) : '';
+        html += '<button class="sw-key-btn' + (on ? ' is-on' : '') + '" onclick="window.__vpToggleTeclaSwitch('' + safeK + '', '' + safeT + '')">'
+          + '<span><b>' + ic + g.titulo + '</b><br><span style="font-size:9.5px;color:#94a3b8;">' + Math.round(g.pot_w) + 'W' + parcTxt + '</span></span>'
+          + '<span class="sw-badge" style="background:' + (on ? '#ca8a04' : '#334155') + ';color:#fff;">' + (on ? 'ON' : 'OFF') + '</span>'
+          + '</button>';
+      });
+      if (grps.length >= 2) {
+        html += '<div style="display:flex;gap:5px;margin-top:6px;">'
+          + '<button class="q-btn active" style="flex:1;" onclick="window.__vpToggleTodasCaixaSwitch('' + sw.id + '', true)">💡 Ligar Todas</button>'
+          + '<button class="q-btn" style="flex:1;" onclick="window.__vpToggleTodasCaixaSwitch('' + sw.id + '', false)">🌑 Apagar Todas</button>'
+          + '</div>';
+      }
+    }
+    pn.innerHTML = html;
+    pn.style.display = 'block';
+  }
+
+  function acionarEsquadria(esqId) {
+    const entry = esquadriasAnimPorId[esqId];
+    if (!entry) return;
+    entry.aberto = !entry.aberto;
+    if (entry.sprite) {
+      atualizarSpriteHotspot(entry.sprite, entry.aberto);
+      entry.sprite.userData.hoverLabel = entry.label + (entry.aberto ? ' — Clique p/ Fechar' : ' — Clique p/ Abrir');
+    }
+    showToast(entry.label + (entry.aberto ? ' ABERTA' : ' FECHADA'), entry.aberto ? '#4ade80' : '#38bdf8');
+  }
+
+  function acionarInterruptor(swId) {
+    const item = interruptoresCena.find(function(x) { return x.data.id === swId; });
+    if (!item) return;
+    const sw = item.data;
+    const grps = sw.grupos || [];
+    if (grps.length === 1) {
+      const g = grps[0];
+      const novo = alternarGrupoLuz(g.chave);
+      const parc = (g.parceiros && g.parceiros.length >= 2) ? ' [' + g.parceiros.join('+') + ']' : '';
+      showToast((novo ? '💡 ACESO ' : '🌑 APAGADO ') + sw.id + ' • ' + g.titulo + parc + ' (' + Math.round(g.pot_w) + 'W)', novo ? '#fde047' : '#94a3b8');
+    } else {
+      abrirPainelCaixaSwitch(sw, false);
+    }
+  }
+
+  window.__vpToggleHotspots = function() {
+    mostrarHotspots = !mostrarHotspots;
+    grupoHotspots.visible = mostrarHotspots;
+    const b = document.getElementById('btn-hotspots');
+    if (b) {
+      b.className = 'hud-btn' + (mostrarHotspots ? ' on' : '');
+      b.textContent = mostrarHotspots ? '🔘 Símbolos: ON' : '🔘 Símbolos: OFF';
+    }
+    if (!mostrarHotspots) window.__vpFecharPainelSwitch();
+  };
+
+  construirEsquadriasInterativasBIM();
+  construirInterruptoresInterativos();
 
   // ============================================================================
   // 6. SELETOR DE HORÁRIO DO SOL (MANHÃ / MEIO-DIA / TARDE / NOITE) & QUALIDADE
@@ -2103,31 +2940,45 @@ function iniciarPasseio() {
 
   function atualizarLuzesInternas() {
     const p = PRESETS_SOL[horarioAtual] || PRESETS_SOL.meio_dia;
-    const acesas = (luzesManual === null) ? p.luzOnAuto : luzesManual;
-    const mult = acesas ? (horarioAtual === 'noite' ? 1.38 : (horarioAtual === 'tarde' ? 0.85 : 0.72)) : 0.0;
+    const multHorario = (horarioAtual === 'noite') ? 1.45 : (horarioAtual === 'tarde' ? 0.92 : 0.68);
+    let maxLuzes = POOL_MAX_LUZES;
+    if (qualidadeAtual === 'leve') maxLuzes = 6;
+    else if (qualidadeAtual === 'medio') maxLuzes = 12;
 
-    // Em modo Leve à noite, ainda mantemos até 6 luzes-chave acesas para o interior ficar bem iluminado!
-    let maxLuzes = 18;
-    if (qualidadeAtual === 'leve') maxLuzes = acesas ? 6 : 0;
-    else if (qualidadeAtual === 'medio') maxLuzes = acesas ? 10 : 4;
+    const cxCam = (typeof st !== 'undefined') ? st.x : cxB;
+    const czCam = (typeof st !== 'undefined') ? -st.y : -cyB;
 
-    luzesInternas.forEach(function(pl, idx) {
-      if (acesas && idx < maxLuzes) {
-        pl.visible = true;
-        pl.intensity = (pl.userData.baseInt || 1.0) * mult;
-      } else if (!acesas && horarioAtual !== 'noite' && qualidadeAtual !== 'leve' && idx < 4 && pl.userData.tipoLuz === 'lum') {
-        pl.visible = true;
-        pl.intensity = 0.14;
-      } else {
-        pl.visible = false;
+    const acesasLista = [];
+    fontesLuzLista.forEach(function(f) {
+      const on = grupoEstaAceso(f.grupoCmd);
+      if (f.halo) f.halo.visible = on;
+      if (on) {
+        const d2 = (f.x - cxCam) * (f.x - cxCam) + (f.z - czCam) * (f.z - czCam);
+        // Prioriza luminárias reais mais próximas da câmera e com maior fluxo luminoso!
+        const prioTipo = (f.tipo === 'lum') ? 0 : (f.tipo === 'abajur' ? 3 : (f.tipo === 'led' ? 6 : 14));
+        acesasLista.push({ f: f, score: d2 + prioTipo });
       }
     });
 
-    halosLuz.forEach(function(hm, idx) {
-      hm.visible = acesas && idx < maxLuzes;
-    });
+    acesasLista.sort(function(a, b) { return a.score - b.score; });
 
-    const emInt = acesas ? (horarioAtual === 'noite' ? 1.90 : 1.15) : 0.28;
+    for (let pi = 0; pi < poolPointLights.length; pi++) {
+      const pl = poolPointLights[pi];
+      if (pi < maxLuzes && pi < acesasLista.length) {
+        const f = acesasLista[pi].f;
+        pl.visible = true;
+        pl.position.set(f.x, f.y, f.z);
+        pl.color.copy(f.cor);
+        pl.distance = f.dist;
+        pl.intensity = f.baseInt * multHorario;
+      } else {
+        pl.visible = false;
+        pl.intensity = 0.0;
+      }
+    }
+
+    const algumaAcesa = acesasLista.length > 0;
+    const emInt = algumaAcesa ? (horarioAtual === 'noite' ? 1.95 : 1.15) : 0.22;
     matsEmissivosLuz.forEach(function(mat) {
       mat.emissiveIntensity = emInt;
     });
@@ -2139,14 +2990,13 @@ function iniciarPasseio() {
 
     const bLuz = document.getElementById('btn-luzes');
     if (bLuz) {
-      if (luzesManual === null) {
-        bLuz.textContent = acesas ? '💡 Auto (ON)' : '💡 Auto (OFF)';
-        bLuz.className = 'q-btn' + (acesas ? ' active' : '');
-      } else {
-        bLuz.textContent = acesas ? '💡 Luzes: ON' : '💡 Luzes: OFF';
-        bLuz.className = 'q-btn' + (acesas ? ' active' : '');
-      }
+      const acGlobal = (luzesManual === null) ? p.luzOnAuto : luzesManual;
+      bLuz.textContent = (luzesManual === null)
+        ? (algumaAcesa ? '💡 Auto (' + acesasLista.length + ' ON)' : '💡 Auto (OFF)')
+        : (acGlobal ? '💡 Luzes: ON' : '💡 Luzes: OFF');
+      bLuz.className = 'q-btn' + (algumaAcesa ? ' active' : '');
     }
+    atualizarIconesInterruptores();
   }
 
   function aplicarHorario(h) {
@@ -2189,7 +3039,8 @@ function iniciarPasseio() {
   }
 
   window.__vpSetHorario = function(h) {
-    luzesManual = null; // volta ao comportamento automático do novo horário
+    luzesManual = null;
+    Object.keys(estadoGruposLuz).forEach(function(k) { estadoGruposLuz[k] = null; });
     aplicarHorario(h);
     const p = PRESETS_SOL[horarioAtual];
     showToast(p.nome, horarioAtual === 'noite' ? '#fde047' : '#38bdf8');
@@ -2199,6 +3050,7 @@ function iniciarPasseio() {
     const p = PRESETS_SOL[horarioAtual] || PRESETS_SOL.meio_dia;
     const estadoAtual = (luzesManual === null) ? p.luzOnAuto : luzesManual;
     luzesManual = !estadoAtual;
+    Object.keys(estadoGruposLuz).forEach(function(k) { estadoGruposLuz[k] = luzesManual; });
     atualizarLuzesInternas();
     showToast(luzesManual ? '💡 Luminárias internas ACESAS' : '🌑 Luminárias internas APAGADAS', luzesManual ? '#fde047' : '#94a3b8');
   };
@@ -2443,6 +3295,7 @@ function iniciarPasseio() {
     else if (k === 'q') { st.zPiso = Math.max(-15.0, st.zPiso - 0.10); }
     else if (k === 'e') { st.zPiso = Math.min(30.0, st.zPiso + 0.10); }
     else if (k === 'l') { window.__vpToggleLuzes(); }
+    else if (k === 'i') { window.__vpToggleHotspots(); }
   });
   window.addEventListener('keyup', function(e) {
     const k = e.key.toLowerCase();
@@ -2453,20 +3306,77 @@ function iniciarPasseio() {
     else if (k === 'shift') acts.fast = false;
   });
 
-  let dragOn = false, lastX = 0, lastY = 0;
+  const raycaster = new THREE.Raycaster();
+  const mouseNDC = new THREE.Vector2();
+  const hoverTipEl = document.getElementById('vp-hover-tip');
+
+  function detectarAlvoInterativo(clientX, clientY) {
+    const rect = canvas.getBoundingClientRect();
+    if (rect.width < 10 || rect.height < 10) return null;
+    mouseNDC.x = ((clientX - rect.left) / rect.width) * 2 - 1;
+    mouseNDC.y = -((clientY - rect.top) / rect.height) * 2 + 1;
+    raycaster.setFromCamera(mouseNDC, camera);
+
+    if (mostrarHotspots && spritesClicaveis.length > 0) {
+      const hitsSp = raycaster.intersectObjects(spritesClicaveis, false);
+      if (hitsSp.length > 0 && hitsSp[0].distance < 18.0) {
+        const ud = hitsSp[0].object.userData || {};
+        return { kind: ud.actionType, id: ud.actionType === 'switch' ? ud.switchId : ud.esqId, label: ud.hoverLabel || '' };
+      }
+    }
+    if (malhasEsqClicaveis.length > 0) {
+      const hitsE = raycaster.intersectObjects(malhasEsqClicaveis, false);
+      if (hitsE.length > 0 && hitsE[0].distance < 9.0) {
+        const eid = hitsE[0].object.userData && hitsE[0].object.userData.esqId;
+        const entry = eid ? esquadriasAnimPorId[eid] : null;
+        if (entry) {
+          return { kind: 'esq', id: eid, label: entry.label + (entry.aberto ? ' — Clique p/ Fechar' : ' — Clique p/ Abrir') };
+        }
+      }
+    }
+    return null;
+  }
+
+  let dragOn = false, lastX = 0, lastY = 0, downX = 0, downY = 0;
   canvas.addEventListener('pointerdown', function(e) {
-    dragOn = true; lastX = e.clientX; lastY = e.clientY;
+    dragOn = true; lastX = e.clientX; lastY = e.clientY; downX = e.clientX; downY = e.clientY;
     if (canvas.setPointerCapture) canvas.setPointerCapture(e.pointerId);
   });
   canvas.addEventListener('pointermove', function(e) {
-    if (!dragOn) return;
-    const dx = e.clientX - lastX;
-    const dy = e.clientY - lastY;
-    lastX = e.clientX; lastY = e.clientY;
-    st.yaw -= dx * 0.0052;
-    st.pitch = Math.max(-1.42, Math.min(1.42, st.pitch - dy * 0.0044));
+    if (dragOn) {
+      const dx = e.clientX - lastX;
+      const dy = e.clientY - lastY;
+      lastX = e.clientX; lastY = e.clientY;
+      st.yaw -= dx * 0.0052;
+      st.pitch = Math.max(-1.42, Math.min(1.42, st.pitch - dy * 0.0044));
+      if (hoverTipEl) hoverTipEl.style.display = 'none';
+      return;
+    }
+    const alvo = detectarAlvoInterativo(e.clientX, e.clientY);
+    if (alvo) {
+      canvas.style.cursor = 'pointer';
+      if (hoverTipEl) {
+        hoverTipEl.textContent = alvo.label;
+        hoverTipEl.style.left = (e.clientX + 14) + 'px';
+        hoverTipEl.style.top = (e.clientY - 12) + 'px';
+        hoverTipEl.style.display = 'block';
+      }
+    } else {
+      canvas.style.cursor = 'grab';
+      if (hoverTipEl) hoverTipEl.style.display = 'none';
+    }
   });
-  function stopDrag() { dragOn = false; }
+  function stopDrag(e) {
+    const moved = e ? Math.hypot(e.clientX - downX, e.clientY - downY) : 99;
+    dragOn = false;
+    if (e && e.type === 'pointerup' && moved < 6) {
+      const alvo = detectarAlvoInterativo(e.clientX, e.clientY);
+      if (alvo) {
+        if (alvo.kind === 'switch') acionarInterruptor(alvo.id);
+        else if (alvo.kind === 'esq') acionarEsquadria(alvo.id);
+      }
+    }
+  }
   canvas.addEventListener('pointerup', stopDrag);
   canvas.addEventListener('pointercancel', stopDrag);
 
@@ -2627,6 +3537,37 @@ function iniciarPasseio() {
     camera.rotation.y = st.yaw;
     camera.rotation.x = st.pitch;
 
+    // Animação suave de abertura/fechamento de Portas e Janelas
+    for (let ei = 0; ei < esquadriasAnim.length; ei++) {
+      const ea = esquadriasAnim[ei];
+      const tgt = ea.aberto ? 1.0 : 0.0;
+      if (Math.abs(ea.prog - tgt) > 0.002) {
+        ea.prog += (tgt - ea.prog) * Math.min(1.0, dt * 7.5);
+        for (let pi = 0; pi < ea.parts.length; pi++) {
+          const pt = ea.parts[pi];
+          if (pt.kind === 'abrir') pt.obj.rotation.y = pt.dir * pt.maxAng * ea.prog;
+          else if (pt.kind === 'correr') pt.obj.position.x = (pt.baseX || 0) + pt.deltaX * ea.prog;
+          else if (pt.kind === 'basculante') pt.obj.rotation.x = pt.target * ea.prog;
+        }
+      }
+    }
+
+    // Rotação suave das pás de Ventiladores de Teto quando o interruptor está ligado
+    for (let vi = 0; vi < ventiladoresAnim.length; vi++) {
+      const fan = ventiladoresAnim[vi];
+      if (grupoEstaAceso(fan.userData.grupoCmd)) {
+        fan.rotation.y += dt * 4.8;
+      }
+    }
+
+    // Reavalia o pool de luzes GPU conforme o usuário caminha (~5x por segundo, custo zero!)
+    if (!tick._lastPoolT || (now - tick._lastPoolT) > 220) {
+      tick._lastPoolT = now;
+      if (fontesLuzLista.length > POOL_MAX_LUZES) {
+        atualizarLuzesInternas();
+      }
+    }
+
     renderer.render(scene, camera);
     desenharMinimapa();
   }
@@ -2648,7 +3589,7 @@ def renderizar_aba_passeio_3d(
     st.caption(
         "Caminhe por dentro da maquete em **Qualidade HD na GPU** (`⚡ Leve` / `✨ Médio` / `💎 Alto`) • "
         "Use os **botões das 4 direções** (ou `W A S D` / setas, `Q`/`E` p/ subir ou descer níveis) • "
-        "**Clique e arraste** para olhar em **360°** • Use **📦 Exportar .GLB** para abrir a cena humanizada direto no **Blender**."
+        "**Clique e arraste** para olhar em **360°** • **Clique nos símbolos de Portas, Janelas e Interruptores** para abrir/fechar e ligar/desligar cada circuito • Use **🔘 Símbolos (Tecla I)** para ocultar/exibir ícones."
     )
 
     pui = cfg.setdefault("estado_ui", {}).setdefault("passeio3d", {})
