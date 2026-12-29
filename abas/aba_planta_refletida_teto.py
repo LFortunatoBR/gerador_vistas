@@ -55,10 +55,17 @@ _TEMPLATE_HTML_RCP = r"""
 
   <div id="rcp-link-hud">
     <b>🔗 Modo Ligação:</b>
-    <select id="rcp-link-tipo" style="background:#0f172a;color:#fde047;border:1px solid #38bdf8;border-radius:5px;padding:3px 6px;font-size:11.5px;font-weight:bold;">
+    <select id="rcp-link-tipo" style="background:#0f172a;color:#fde047;border:1px solid #38bdf8;border-radius:5px;padding:3px 6px;font-size:11.5px;font-weight:bold;max-width:255px;">
       __OPTS_TIPO_LIG__
     </select>
-    <select id="rcp-link-circ" onchange="rcpSelecionarCircuitoHud()" style="background:#0f172a;color:#38bdf8;border:1px solid #38bdf8;border-radius:5px;padding:3px 6px;font-size:11.5px;font-weight:bold;">
+    <select id="rcp-link-quadro" title="Quadro de Luz de origem para todo o conjunto selecionado" style="background:#0f172a;color:#38bdf8;border:1px solid #38bdf8;border-radius:5px;padding:3px 6px;font-size:11.5px;font-weight:bold;">
+      __OPTS_QUADROS_LINK__
+    </select>
+    <input id="rcp-link-circ-cod" type="text" placeholder="Circ. (manter)" title="Opcional: código do circuito para todo o conjunto (ex: IL02, C12)" style="width:86px;background:#020617;color:#fde047;border:1px solid #38bdf8;border-radius:5px;padding:3px 6px;text-align:center;font-weight:bold;font-size:11.5px;" />
+    <select id="rcp-link-modelo" title="Modelo de luminária aplicado a TODAS as luminárias selecionadas" style="background:#0f172a;color:#4ade80;border:1px solid #22c55e;border-radius:5px;padding:3px 6px;font-size:11.5px;font-weight:bold;max-width:240px;">
+      __OPTS_MODELOS_LINK__
+    </select>
+    <select id="rcp-link-circ" onchange="rcpSelecionarCircuitoHud()" style="background:#0f172a;color:#93c5fd;border:1px solid #475569;border-radius:5px;padding:3px 6px;font-size:11.5px;">
       __OPTS_CIRCS__
     </select>
     <input id="rcp-link-tecla" type="text" placeholder="Tecla (auto)" style="width:74px;background:#020617;color:#fff;border:1px solid #475569;border-radius:5px;padding:3px 6px;text-align:center;" />
@@ -323,8 +330,10 @@ _TEMPLATE_HTML_RCP = r"""
 
   window.rcpLimparSelecaoLink = function() {
     linkInts = []; linkLums = [];
-    const selC = document.getElementById('rcp-link-circ');
-    if (selC) selC.value = '';
+    ['rcp-link-circ', 'rcp-link-quadro', 'rcp-link-circ-cod', 'rcp-link-modelo', 'rcp-link-tecla'].forEach(id => {
+      const el = document.getElementById(id);
+      if (el) el.value = '';
+    });
     atualizarLinkRes();
     desenhar();
   };
@@ -336,10 +345,16 @@ _TEMPLATE_HTML_RCP = r"""
       stTxt.textContent = '⚠️ Selecione ao menos 1 luminária ou um circuito inteiro antes de gravar a ligação.';
       return;
     }
+    const selQ = document.getElementById('rcp-link-quadro');
+    const inpCC = document.getElementById('rcp-link-circ-cod');
+    const selM = document.getElementById('rcp-link-modelo');
     enviarBridge({
       action: 'LINK_RCP_GROUP',
       tipo_ligacao: document.getElementById('rcp-link-tipo').value,
       tecla_comando: document.getElementById('rcp-link-tecla').value,
+      quadro_id: selQ ? selQ.value : '',
+      circuito: inpCC ? inpCC.value.trim().toUpperCase() : '',
+      modelo_luminaria: selM ? selM.value : '',
       interruptores_ids: linkInts.slice(),
       luminarias_ids: linkLums.slice(),
       circuitos: circVal,
@@ -1336,6 +1351,12 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
 
     opts_tlig = "".join(f'<option value="{t}">{t}</option>' for t in mrcp.OPCOES_TIPO_LIGACAO_ILUM)
     opts_mods = "".join(f'<option value="{m}">{m}</option>' for m in modelos_disp)
+    opts_quadros_link = '<option value="">⚡ Quadro (manter atual)</option>' + "".join(
+        f'<option value="{q}">⚡ Quadro: {q}</option>' for q in quadros_disp
+    )
+    opts_mods_link = '<option value="">💡 Luminária (manter modelo atual)</option>' + "".join(
+        f'<option value="{m}">💡 {m}</option>' for m in modelos_disp
+    )
     mods_led = [m for m in modelos_disp if bool(cat_specs[m].get("linear", False)) or any(k in m.upper() for k in ("PERFIL", "FITA", "LED"))] or modelos_disp
     opts_mods_led = "".join(f'<option value="{m}">{m}</option>' for m in mods_led)
     opts_circs = '<option value="">+ Selecionar Circuito inteiro...</option>' + "".join(
@@ -1350,9 +1371,11 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
         .replace("__OPTS_CIRCS__", opts_circs)
         .replace("__OPTS_MODELOS__", opts_mods)
         .replace("__OPTS_MODELOS_LED__", opts_mods_led)
+        .replace("__OPTS_QUADROS_LINK__", opts_quadros_link)
+        .replace("__OPTS_MODELOS_LINK__", opts_mods_link)
         .replace("__JSON_RCP__", _safe_json(payload_rcp))
     )
-    components.html(html_rcp, height=705)
+    components.html(html_rcp, height=730)
 
     # ==========================================================================
     # AJUSTE EXATO DE EIXOS (X, Y) DAS PONTAS DOS PERFIS & FITAS LED (INICIAL -> FINAL)
@@ -1622,13 +1645,38 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
         )
         tecla_ms = c_lk4.text_input("Tecla (ex: a)", value="", placeholder="auto", key="rcp_txt_tecla_ms")
 
+        c_lk5, c_lk6, c_lk7 = st.columns([1.0, 0.8, 1.8])
+        quadro_ms_sel = c_lk5.selectbox(
+            "Quadro de Luz do conjunto:",
+            options=["(Manter quadro atual)"] + quadros_disp,
+            key="rcp_sel_quadro_ms",
+        )
+        circ_ms_cod = c_lk6.text_input(
+            "Circuito (opcional):",
+            value="",
+            placeholder="manter",
+            key="rcp_txt_circ_ms",
+        )
+        mod_ms_sel = c_lk7.selectbox(
+            "Modelo de Luminária para todo o conjunto:",
+            options=["(Manter modelo atual)"] + modelos_disp,
+            key="rcp_sel_modelo_ms",
+        )
+
         if st.button("💾 Aplicar Ligação ao Circuito / Luminárias", type="primary", use_container_width=True, key="btn_rcp_apply_ms"):
             lums_dest = []
             for a_s in alvos_sel:
                 lums_dest.extend(mapa_circ_lums.get(a_s) or mapa_ind_lums.get(a_s) or [])
             ints_ids_dest = [lbl_para_int[x] for x in ints_sel_lbl if x in lbl_para_int]
             ok_lk, msg_lk = mrcp.aplicar_ligacao_grupo_luminarias(
-                dados, lums_dest, ints_ids_dest, tipo_lig_ms, tecla_comando=tecla_ms
+                dados,
+                lums_dest,
+                ints_ids_dest,
+                tipo_lig_ms,
+                tecla_comando=tecla_ms,
+                quadro_id=None if quadro_ms_sel.startswith("(") else quadro_ms_sel,
+                circuito=circ_ms_cod.strip().upper() or None,
+                modelo_luminaria=None if mod_ms_sel.startswith("(") else mod_ms_sel,
             )
             if ok_lk:
                 st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
