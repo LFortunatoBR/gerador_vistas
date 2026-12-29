@@ -357,11 +357,47 @@ def _expoente_feixe_luminaria(modelo: str) -> float:
     m = str(modelo or "").upper()
     if any(k in m for k in ("SPOT", "DICRO", "PAR20", "PAR30", "AR70", "AR111", "TRILHO")):
         return 3.4  # Feixe direcional focado (~48–55°)
+    if any(k in m for k in ("REFLET", "HOLOF", "QUINTAL")):
+        return 2.1  # Refletor externo assimétrico (~80–90°)
     if any(k in m for k in ("PENDENT", "LUSTRE", "ABAJUR")):
         return 1.6
+    if "VENTIL" in m:
+        return 1.15  # Bojo difuso sob pás do ventilador
     if any(k in m for k in ("PERFIL", "FITA", "LED", "SANCA")):
         return 1.2
     return 1.0  # Plafon / Painel difuso Lambertiano
+
+
+def _fluxo_e_potencia_realistas(il: dict) -> tuple[float, float, str]:
+    """
+    Calcula (fluxo_unitario_lm, potencia_unitaria_w, tipo_fotometrico) coerentes com a potência real (W):
+    - Ventilador de teto: preserva o fluxo real do bojo LED (sem somar a potência do motor na luz).
+    - Demais luminárias LED: se a potência (W) foi editada e o fluxo ficou incoerente (fora de 45–155 lm/W),
+      recalcula o fluxo automaticamente pela eficiência luminosa real da tecnologia (~82–92 lm/W).
+    """
+    mod_u = str(il.get("modelo") or "").upper()
+    pot_u = max(0.0, float(il.get("potencia_w", 9.0) or 0.0))
+    flx_raw = max(0.0, float(il.get("fluxo_lm", 0.0) or 0.0))
+
+    if "VENTIL" in mod_u:
+        flx_ok = flx_raw if flx_raw >= 200.0 else 2100.0
+        return flx_ok, pot_u, "ventilador"
+
+    if any(k in mod_u for k in ("REFLET", "HOLOF", "QUINTAL")):
+        efic, tipo_f = 92.0, "refletor"
+    elif any(k in mod_u for k in ("SPOT", "DICRO", "MR16", "PAR20", "AR70")):
+        efic, tipo_f = 82.0, "spot"
+    elif any(k in mod_u for k in ("PERFIL", "FITA", "LED")):
+        efic, tipo_f = 88.0, "linear"
+    else:
+        efic, tipo_f = 90.0, "difusa"
+
+    if pot_u > 0.1 and (flx_raw <= 1.0 or (flx_raw / pot_u) < 45.0 or (flx_raw / pot_u) > 155.0):
+        flx_ok = pot_u * efic
+    else:
+        flx_ok = flx_raw
+
+    return float(flx_ok), float(pot_u), tipo_f
 
 
 # ==============================================================================
@@ -447,6 +483,24 @@ def calcular_mapa_iluminacao(
 
     # A) Iluminação Artificial: Luminárias + Perfis LED + Sancas + Abajures da Humanização
     if usar_art:
+        def _somar_fonte_direcional(fx: float, fy: float, fz: float, fluxo_lm: float, exp_n: float, rot_deg: float, amb_idx_f: int | None):
+            if fluxo_lm <= 1.0:
+                return
+            dz = np.maximum(0.25, fz - gz_trab)
+            dx = gx - fx
+            dy = gy - fy
+            r2 = dx * dx + dy * dy + dz * dz
+            r = np.sqrt(r2)
+            ar = math.radians(rot_deg)
+            ax, ay, az = math.cos(ar) * 0.766, math.sin(ar) * 0.766, -0.643
+            dot_beam = np.clip((dx * ax + dy * ay + (-dz) * az) / r, 0.0, 1.0)
+            cos_inc = np.clip(dz / r, 0.0, 1.0)
+            e_dir = ((exp_n + 1.0) / (2.0 * math.pi)) * fluxo_lm * mf * (np.power(dot_beam, exp_n) * cos_inc / r2)
+            vis = _mascara_visibilidade_paredes(fx, fy, gx, gy, paredes_arr)
+            lux_art_pts[vis] += e_dir[vis]
+            if amb_idx_f is not None and 0 <= amb_idx_f < len(ambs):
+                fluxo_por_amb[amb_idx_f] += fluxo_lm
+
         for il in dados.get("iluminacao", []):
             if not il.get("ativo", True):
                 continue
@@ -455,8 +509,7 @@ def calcular_mapa_iluminacao(
             qtd = max(1, int(il.get("qtd_no_ponto", 1) or 1))
             eh_lin = bool(il.get("linear", False))
             comp = max(0.3, float(il.get("comprimento_m", 1.5) or 1.5)) if eh_lin else 0.0
-            flx_unit = float(il.get("fluxo_lm", 700.0) or 700.0)
-            pot_unit = float(il.get("potencia_w", 9.0) or 9.0)
+            flx_unit, pot_unit, tipo_fot = _fluxo_e_potencia_realistas(il)
             exp_n = _expoente_feixe_luminaria(il.get("modelo", ""))
             a_idx = _achar_amb_idx(ix, iy, il.get("ambiente", ""))
 
@@ -468,6 +521,10 @@ def calcular_mapa_iluminacao(
                 for k in range(n_sub):
                     off = (-0.5 + (k + 0.5) / n_sub) * comp
                     _somar_fonte_pontual(ix + off * math.cos(ang_r), iy + off * math.sin(ang_r), iz, flx_tot / n_sub, exp_n, a_idx)
+            elif tipo_fot == "refletor":
+                flx_tot = flx_unit * qtd
+                pot_tot = pot_unit * qtd
+                _somar_fonte_direcional(ix, iy, iz, flx_tot, exp_n, float(il.get("rotacao_graus", 0.0)), a_idx)
             else:
                 flx_tot = flx_unit * qtd
                 pot_tot = pot_unit * qtd
@@ -476,7 +533,7 @@ def calcular_mapa_iluminacao(
             if a_idx is not None:
                 pot_por_amb[a_idx] += pot_tot
                 qtd_lum_amb[a_idx] += qtd
-            fontes_plot.append({"x": ix, "y": iy, "lbl": f"{il.get('id','IL')} ({flx_tot:.0f} lm)"})
+            fontes_plot.append({"x": ix, "y": iy, "lbl": f"{il.get('id','IL')} • {pot_tot:.0f}W ({flx_tot:.0f} lm)"})
 
         # Sancas com LED indireto
         for gs in dados.get("gesso_complexo", []):
@@ -1183,7 +1240,7 @@ def criar_figura_mapa_calor_lux(dados: dict, malha: dict, bio: dict, res_lux: di
     fig.add_trace(go.Heatmap(
         x=malha["xs"], y=malha["ys"], z=z_grid,
         colorscale=escala_lux, zmin=0.0, zmax=zmax_auto, zsmooth="best",
-        colorbar=dict(title="Iluminância<br>(Lux)", tickfont=dict(color="#e2e8f0"), titlefont=dict(color="#f8fafc")),
+        colorbar=dict(title=dict(text="Iluminância<br>(Lux)", font=dict(color="#f8fafc")), tickfont=dict(color="#e2e8f0")),
         hovertemplate="X: %{x:.2f}m | Y: %{y:.2f}m<br><b>%{z:.0f} lux</b><extra></extra>",
     ))
 
@@ -1240,7 +1297,7 @@ def criar_figura_mapa_calor_termico(dados: dict, malha: dict, bio: dict, res_ter
     fig.add_trace(go.Heatmap(
         x=malha["xs"], y=malha["ys"], z=z_grid,
         colorscale=escala_temp, zmin=18.0, zmax=38.0, zsmooth="best",
-        colorbar=dict(title="Temp. Operat.<br>(°C)", tickfont=dict(color="#e2e8f0"), titlefont=dict(color="#f8fafc")),
+        colorbar=dict(title=dict(text="Temp. Operat.<br>(°C)", font=dict(color="#f8fafc")), tickfont=dict(color="#e2e8f0")),
         hovertemplate="X: %{x:.2f}m | Y: %{y:.2f}m<br><b>%{z:.1f} °C</b><extra></extra>",
     ))
 
