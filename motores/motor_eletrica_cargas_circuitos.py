@@ -322,6 +322,276 @@ def _selecionar_disjuntor_e_cabo(
     return int(in_a), float(cabo_esc), round(iz_corr_esc, 1), round(dv_esc, 2)
 
 
+EQUIP_COMANDO_ILUM = "Comando de Iluminação (Teclas / RCP)"
+
+
+def eh_caixa_somente_interruptor(el: dict, cele_mod=None) -> bool:
+    """
+    Retorna True quando a caixa 4x2/4x4 contém APENAS interruptores (0 tomadas de força e
+    sem carga dedicada tipo chuveiro/AC), de modo que a carga elétrica real pertence às luminárias
+    comandadas e cada tecla pode vir de um Quadro de Luz e Circuito independentes.
+    """
+    if not isinstance(el, dict) or eh_ponto_sem_carga(el):
+        return False
+    eq_u = str(el.get("equipamento") or "").upper()
+    if any(k in eq_u for k in ("CHUVEIRO", "TORNEIRA", "COOKTOP", "FORNO", "AQUECEDOR", "SECADORA", "AR-COND", "AR COND", "SPLIT", "MICRO")):
+        return False
+    n_tom, n_int = contar_tomadas_funcao(el.get("funcao", ""), cele_mod=cele_mod)
+    if n_tom > 0:
+        return False
+    fu = str(el.get("funcao") or "").upper()
+    tem_int_nome = any(k in fu for k in ("INTERR", "DIMMER", "PULSAD", "PARALEL", "THREE", "FOUR", "INTERMED", "SENSOR", "TECLA"))
+    tem_tc = isinstance(el.get("teclas_config"), list) and len(el.get("teclas_config") or []) > 0
+    return bool(n_int > 0 or tem_int_nome or tem_tc)
+
+
+def _cod_tipo_lig_curto(tipo_l: str) -> str:
+    tl = str(tipo_l or "")
+    eh_s = ("Série" in tl) or ("Grupo" in tl)
+    if "Four-Way" in tl:
+        return "4W-Série" if eh_s else "4W"
+    if "Three-Way" in tl:
+        return "3W-Série" if eh_s else "3W"
+    if eh_s:
+        return "S-Série"
+    if "Sensor" in tl:
+        return "Sensor"
+    if "Direto" in tl:
+        return "Direto"
+    return "S"
+
+
+def _condutores_min_tipo_ligacao(tipo_l: str) -> int:
+    """Retorna o número mínimo de condutores no eletroduto conforme ligação (F+N+PE + retornos 3W/4W)."""
+    tl = str(tipo_l or "")
+    if "Four-Way" in tl:
+        return 6  # Fase + 2 Retornos Paralelos + 2 Retornos Intermediários + Neutro/PE
+    if "Three-Way" in tl:
+        return 5  # Fase + 2 Retornos Paralelos + Neutro + PE
+    return 3      # Fase + Neutro + PE
+
+
+def _extrair_slots_efetivos_caixa(dados: dict, el: dict, ids_q_ativos: list[str] | None = None) -> list[dict]:
+    """
+    Obtém os slots individuais de interruptores de uma caixa (`el['teclas_config']` ou reconstruídos
+    a partir das luminárias vinculadas na RCP), já saneados para quadros ativos.
+    """
+    el_id = str(el.get("id") or "")
+    q_padrao = (ids_q_ativos[0] if ids_q_ativos else "QDG")
+    set_q = {q.upper() for q in (ids_q_ativos or [])}
+
+    def _norm_q(qv: str) -> str:
+        qs = str(qv or "").strip()
+        if not qs or qs.upper().startswith("SEM "):
+            return q_padrao
+        if set_q and qs.upper() not in set_q:
+            return q_padrao
+        return qs
+
+    slots: list[dict] = []
+    tc_raw = el.get("teclas_config")
+    if isinstance(tc_raw, list) and tc_raw:
+        for idx_s, sr in enumerate(tc_raw, start=1):
+            if not isinstance(sr, dict):
+                continue
+            lums = [str(x).strip() for x in (sr.get("luminarias_ids") or []) if str(x).strip()]
+            parcs = [str(x).strip() for x in (sr.get("parceiros_ids") or []) if str(x).strip() and str(x).strip() != el_id]
+            slots.append({
+                "slot": int(sr.get("slot") or idx_s),
+                "quadro_id": _norm_q(sr.get("quadro_id") or el.get("quadro_id") or q_padrao),
+                "circuito": str(sr.get("circuito") or "IL01").strip().upper() or "IL01",
+                "tecla": str(sr.get("tecla") or "").strip(),
+                "tipo_ligacao": str(sr.get("tipo_ligacao") or "Simples (1 Interruptor)"),
+                "parceiros_ids": list(dict.fromkeys(parcs)),
+                "luminarias_ids": list(dict.fromkeys(lums)),
+            })
+        return slots
+
+    grupos: dict[tuple[str, str, str], dict] = {}
+    for il in dados.get("iluminacao", []):
+        if not il.get("ativo", True):
+            continue
+        ints_il = [str(x).strip() for x in (il.get("interruptores_ids") or []) if str(x).strip()]
+        if el_id not in ints_il:
+            continue
+        q_i = _norm_q(il.get("quadro_id") or q_padrao)
+        c_i = str(il.get("circuito") or "IL01").strip().upper() or "IL01"
+        tk_i = str(il.get("tecla_comando") or "").strip()
+        gk = (q_i.upper(), c_i, tk_i or il["id"])
+        g = grupos.setdefault(
+            gk,
+            {
+                "slot": len(grupos) + 1,
+                "quadro_id": q_i,
+                "circuito": c_i,
+                "tecla": tk_i,
+                "tipo_ligacao": str(il.get("tipo_ligacao") or "Simples (1 Interruptor)"),
+                "parceiros_ids": [],
+                "luminarias_ids": [],
+            },
+        )
+        g["luminarias_ids"].append(il["id"])
+        for p_id in ints_il:
+            if p_id != el_id and p_id not in g["parceiros_ids"]:
+                g["parceiros_ids"].append(p_id)
+    return list(grupos.values())
+
+
+def sincronizar_teclas_interruptores_com_eletrica(
+    dados: dict,
+    cfg_global: dict | None = None,
+    cele_mod=None,
+) -> dict:
+    """
+    Sincroniza a configuração individual de cada tecla (`teclas_config`) das caixas de interruptores
+    com os quadros de luz ativos e com a aba Elétrica & NBR 5410:
+    - Remapeia teclas apontando para QDS excluído para o primeiro quadro ativo (QDG);
+    - Em caixas somente-interruptor com teclas/luminárias vinculadas, zera carga fantasma (0 W) na caixa
+      (pois a potência real já é computada nas luminárias) e alinha quadro/circuito principal ao 1º slot;
+    - Retorna índice `por_circuito`, `por_caixa`, `caixas_multi_quadro` e `alertas_3w_4w`.
+    """
+    qs_ativos = [
+        str(q.get("id") or "QDG").strip()
+        for q in (dados.get("quadros_eletricos") or [])
+        if q.get("ativo", True) and str(q.get("tipo") or "").upper() != "ENTRADA"
+    ]
+    if not qs_ativos:
+        qs_ativos = ["QDG"]
+    set_q_u = {q.upper() for q in qs_ativos}
+    q_fallback = qs_ativos[0]
+
+    for il in dados.get("iluminacao", []):
+        if not il.get("ativo", True):
+            continue
+        q_il = str(il.get("quadro_id") or "").strip()
+        if (not q_il) or (q_il.upper() not in set_q_u):
+            il["quadro_id"] = q_fallback
+
+    por_circuito: dict[tuple[str, str], list[dict]] = {}
+    por_caixa: dict[str, list[dict]] = {}
+    caixas_multi_quadro: list[dict] = []
+    alertas_3w_4w: list[str] = []
+    grupos_3w_4w_vistos: set[tuple[str, str, str]] = set()
+
+    fonte_ele_sync = dados.get("_eletrica_original") if isinstance(dados.get("_eletrica_original"), list) else dados.get("eletrica", [])
+    for el in fonte_ele_sync:
+        if not el.get("ativa", True) or el.get("_virtual_tecla_slot"):
+            continue
+        if eh_ponto_sem_carga(el):
+            continue
+
+        el_id = str(el.get("id") or "")
+        eh_so_int = eh_caixa_somente_interruptor(el, cele_mod=cele_mod)
+        slots = _extrair_slots_efetivos_caixa(dados, el, ids_q_ativos=qs_ativos)
+
+        if isinstance(el.get("teclas_config"), list) and el["teclas_config"]:
+            for s_orig, s_clean in zip(el["teclas_config"], slots):
+                if isinstance(s_orig, dict):
+                    s_orig["quadro_id"] = s_clean["quadro_id"]
+                    s_orig["circuito"] = s_clean["circuito"]
+
+        if not slots:
+            continue
+
+        por_caixa[el_id] = slots
+        quadros_da_caixa = list(dict.fromkeys(s["quadro_id"].upper() for s in slots if s.get("quadro_id")))
+        n_tom_el, _ = contar_tomadas_funcao(el.get("funcao", ""), cele_mod=cele_mod)
+        if n_tom_el > 0:
+            q_el_u = str(el.get("quadro_id") or q_fallback).strip().upper()
+            if q_el_u and not q_el_u.startswith("SEM ") and q_el_u not in quadros_da_caixa:
+                quadros_da_caixa.insert(0, q_el_u)
+        if len(quadros_da_caixa) >= 2:
+            caixas_multi_quadro.append({
+                "id": el_id,
+                "ambiente": str(el.get("ambiente") or ""),
+                "caixa": str(el.get("caixa") or "4x2"),
+                "quadros": quadros_da_caixa,
+                "n_teclas": len(slots),
+            })
+
+        tem_algum_vinc = any(s.get("luminarias_ids") for s in slots) or bool(el.get("teclas_config"))
+        if eh_so_int and tem_algum_vinc:
+            el["potencia_w"] = 0.0
+            eq_cur = str(el.get("equipamento") or "")
+            if (not eq_cur) or eh_equipamento_tug(eq_cur) or "INTERR" in eq_cur.upper() or eq_cur == EQUIP_COMANDO_ILUM:
+                el["equipamento"] = EQUIP_COMANDO_ILUM
+            el["quadro_id"] = slots[0]["quadro_id"]
+            el["circuito"] = slots[0]["circuito"]
+
+        for sl in slots:
+            qid_u = str(sl["quadro_id"] or q_fallback).strip().upper()
+            cid_u = str(sl["circuito"] or "IL01").strip().upper()
+            tl_s = str(sl.get("tipo_ligacao") or "Simples (1 Interruptor)")
+            cod_s = _cod_tipo_lig_curto(tl_s)
+            n_pts_int = 1 + len(sl.get("parceiros_ids") or [])
+            item_c = {
+                "el_id": el_id,
+                "slot": sl["slot"],
+                "tecla": sl["tecla"],
+                "quadro_id": sl["quadro_id"],
+                "circuito": sl["circuito"],
+                "tipo_ligacao": tl_s,
+                "cod": cod_s,
+                "n_cond_min": _condutores_min_tipo_ligacao(tl_s),
+                "parceiros_ids": list(sl.get("parceiros_ids") or []),
+                "luminarias_ids": list(sl.get("luminarias_ids") or []),
+                "ambiente": str(el.get("ambiente") or ""),
+                "x": float(el.get("x", 0.0)),
+                "y": float(el.get("y", 0.0)),
+                "altura_m": float(el.get("altura_m", 1.10)),
+            }
+            por_circuito.setdefault((qid_u, cid_u), []).append(item_c)
+
+            ch_v = (qid_u, cid_u, sl["tecla"] or f"{el_id}_I{sl['slot']}")
+            if ch_v not in grupos_3w_4w_vistos:
+                if "Three-Way" in tl_s and n_pts_int != 2:
+                    grupos_3w_4w_vistos.add(ch_v)
+                    alertas_3w_4w.append(
+                        f"{el_id} (Tecla {sl['slot']} • {qid_u}/{cid_u}): Three-Way exige 2 interruptores (atual: {n_pts_int})"
+                    )
+                elif "Four-Way" in tl_s and n_pts_int < 3:
+                    grupos_3w_4w_vistos.add(ch_v)
+                    alertas_3w_4w.append(
+                        f"{el_id} (Tecla {sl['slot']} • {qid_u}/{cid_u}): Four-Way exige 3+ interruptores (atual: {n_pts_int})"
+                    )
+
+    return {
+        "por_circuito": por_circuito,
+        "por_caixa": por_caixa,
+        "caixas_multi_quadro": caixas_multi_quadro,
+        "alertas_3w_4w": alertas_3w_4w,
+        "quadros_ativos": qs_ativos,
+    }
+
+
+def resumir_teclas_caixa_texto(dados: dict, el: dict, ids_q_ativos: list[str] | None = None) -> str:
+    """Resumo compacto de todas as teclas individuais de uma caixa elétrica (Quadro/Circuito/Tipo)."""
+    slots = _extrair_slots_efetivos_caixa(dados, el, ids_q_ativos=ids_q_ativos)
+    if not slots:
+        return "—"
+    partes = []
+    for s in slots:
+        tk = f"[{s['tecla']}]" if s.get("tecla") else ""
+        cod = _cod_tipo_lig_curto(s.get("tipo_ligacao", ""))
+        n_l = len(s.get("luminarias_ids") or [])
+        partes.append(f"I{s['slot']}{tk}: {s['quadro_id']}/{s['circuito']} ({cod}, {n_l} lum.)")
+    return " | ".join(partes)
+
+
+def sincronizar_edicao_luminaria_para_teclas(dados: dict, il_id: str, novo_quadro: str, novo_circuito: str) -> None:
+    """Quando o usuário altera Quadro ou Circuito de uma luminária na aba Elétrica, atualiza as teclas correspondentes."""
+    nq = str(novo_quadro or "QDG").strip() or "QDG"
+    nc = str(novo_circuito or "IL01").strip().upper() or "IL01"
+    for el in dados.get("eletrica", []):
+        tc = el.get("teclas_config")
+        if not isinstance(tc, list):
+            continue
+        for sl in tc:
+            if isinstance(sl, dict) and il_id in (sl.get("luminarias_ids") or []):
+                sl["quadro_id"] = nq
+                sl["circuito"] = nc
+
+
 def enriquecer_analise_eletrica_circuitos(
     dados: dict,
     cfg_global: dict,
@@ -346,6 +616,20 @@ def enriquecer_analise_eletrica_circuitos(
     fd = max(0.35, min(1.0, float(ce.get("fator_demanda_geral", 0.70) or 0.70)))
     crit = obter_criterio_carga_tomada(cfg_global)
 
+    sync_teclas = sincronizar_teclas_interruptores_com_eletrica(dados, cfg_global, cele_mod=cele_mod)
+    teclas_por_circ = sync_teclas["por_circuito"]
+    quadros_pos = {
+        str(q.get("id") or "QDG").strip().upper(): (
+            float(q.get("cx", 0.0)),
+            float(q.get("cy", 0.0)),
+            float(q.get("z_inst", 1.50)),
+        )
+        for q in (dados.get("quadros_eletricos") or [])
+        if q.get("ativo", True)
+    }
+    fseg_dist = max(1.0, float(ce.get("fator_seguranca_dist", 1.20) or 1.20))
+    h_teto_el = float(ce.get("altura_eletroduto_teto_m", 2.75) or 2.75)
+
     grupos: dict[tuple[str, str], dict] = {}
 
     def _get_grp(qid: str, cid: str) -> dict:
@@ -358,6 +642,13 @@ def enriquecer_analise_eletrica_circuitos(
                 "qtd_tom_20a": 0,
                 "qtd_ilum": 0,
                 "qtd_hvac": 0,
+                "qtd_teclas": 0,
+                "teclas_desc": [],
+                "teclas_ids": [],
+                "ambientes_set": set(),
+                "n_cond_teclas": 3,
+                "fiacao_teclas": [],
+                "dist_teclas_max": 0.0,
                 "pot_config_w": 0.0,
                 "pot_simultanea_w": 0.0,
                 "tensoes": [],
@@ -368,10 +659,14 @@ def enriquecer_analise_eletrica_circuitos(
         )
 
     for el in dados.get("eletrica", []):
-        if not el.get("ativa", True) or eh_ponto_sem_carga(el):
+        if not el.get("ativa", True) or el.get("_virtual_tecla_slot") or eh_ponto_sem_carga(el):
+            continue
+        if eh_caixa_somente_interruptor(el, cele_mod=cele_mod) and (str(el.get("id") or "") in sync_teclas["por_caixa"]):
             continue
         g = _get_grp(el.get("quadro_id", "QDG"), el.get("circuito", "C01"))
         g["n_caixas"] += 1
+        if el.get("ambiente"):
+            g["ambientes_set"].add(str(el["ambiente"]))
         n_tom, _ = contar_tomadas_funcao(el.get("funcao", ""), cele_mod=cele_mod)
         q20 = min(n_tom, max(0, int(el.get("qtd_tomadas_20a", 0) or 0)))
         q10 = max(0, n_tom - q20)
@@ -437,12 +732,71 @@ def enriquecer_analise_eletrica_circuitos(
         if obs_hv:
             g["obs_list"].append(f"{hv['id']}: {obs_hv}")
 
+    for (qid_t, cid_t), lista_tc in teclas_por_circ.items():
+        g = _get_grp(qid_t, cid_t)
+        qx, qy, qz = quadros_pos.get(qid_t, (0.0, 0.0, 1.50))
+        for tc in lista_tc:
+            g["qtd_teclas"] += 1
+            tk_str = f":{tc['tecla']}" if tc.get("tecla") else ""
+            lbl_tc = f"{tc['el_id']}[I{tc['slot']}{tk_str} {tc['cod']}]"
+            if lbl_tc not in g["teclas_desc"]:
+                g["teclas_desc"].append(lbl_tc)
+            if tc["el_id"] not in g["teclas_ids"]:
+                g["teclas_ids"].append(tc["el_id"])
+            if tc.get("ambiente"):
+                g["ambientes_set"].add(tc["ambiente"])
+            if tc["n_cond_min"] > g["n_cond_teclas"]:
+                g["n_cond_teclas"] = tc["n_cond_min"]
+            tl_t = tc["tipo_ligacao"]
+            if "Four-Way" in tl_t:
+                ftxt = "4-Way (F+2Par+2Int+N+PE)"
+            elif "Three-Way" in tl_t:
+                ftxt = "3-Way (F+2Par+N+PE)"
+            elif "Série" in tl_t or "Grupo" in tl_t:
+                ftxt = "Série (F+Ret.Grupo+N+PE)"
+            elif "Sensor" in tl_t:
+                ftxt = "Sensor (F+Ret+N+PE)"
+            else:
+                ftxt = "Simples (F+Ret+N+PE)"
+            if ftxt not in g["fiacao_teclas"]:
+                g["fiacao_teclas"].append(ftxt)
+            d_est = (abs(tc["x"] - qx) + abs(tc["y"] - qy) + abs(h_teto_el - qz) + abs(h_teto_el - tc["altura_m"])) * fseg_dist
+            if d_est > g["dist_teclas_max"]:
+                g["dist_teclas_max"] = round(d_est, 1)
+
+    tab_circs = analise.setdefault("tabela_circuitos", [])
+    chaves_exist = {
+        (str(r.get("quadro_id") or "QDG").strip().upper(), str(r.get("circuito") or "C01").strip().upper())
+        for r in tab_circs
+    }
+    for (qid_g, cid_g), g_info in sorted(grupos.items()):
+        if (qid_g, cid_g) not in chaves_exist:
+            eh_il_g = (g_info["qtd_tom_10a"] + g_info["qtd_tom_20a"] + g_info["qtd_hvac"] == 0)
+            tab_circs.append({
+                "quadro_id": qid_g,
+                "circuito": cid_g,
+                "tipo": "Iluminação" if eh_il_g else "TUG",
+                "ambientes": ", ".join(sorted(g_info["ambientes_set"])) or "Geral",
+                "pontos": ", ".join(g_info["teclas_ids"]) or "-",
+                "equipamentos": "Iluminação / Interruptores" if eh_il_g else "Pontos Elétricos",
+                "potencia_w": round(g_info["pot_config_w"], 1),
+                "tensao_v": max(g_info["tensoes"]) if g_info["tensoes"] else 127,
+                "fase": "F+N+PE",
+                "distancia_m": max(6.0, round(g_info["dist_teclas_max"], 1)),
+            })
+            chaves_exist.add((qid_g, cid_g))
+
+    tab_circs[:] = [
+        r for r in tab_circs
+        if (str(r.get("quadro_id") or "QDG").strip().upper(), str(r.get("circuito") or "C01").strip().upper()) in grupos
+    ]
+
     circ_map_atualizado: dict[tuple[str, str], dict] = {}
     n_sobrecargas = 0
     n_misturados = 0
     n_disj_acima_tom = 0
 
-    for row in analise.get("tabela_circuitos") or []:
+    for row in tab_circs:
         qid = str(row.get("quadro_id") or "QDG").strip().upper()
         cid = str(row.get("circuito") or "C01").strip().upper()
         g = grupos.get((qid, cid))
@@ -460,10 +814,13 @@ def enriquecer_analise_eletrica_circuitos(
         if g["tensoes"] and max(g["tensoes"]) != tens_v:
             tens_v = max(g["tensoes"])
         eh_tri = tens_v >= 380 or "3F" in str(row.get("fase") or "").upper()
-        n_cond = 4 if eh_tri else 3
-        dist_m = max(1.0, float(row.get("distancia_m", 15.0) or 15.0))
+        n_cond_base = 4 if eh_tri else 3
+        n_cond = max(n_cond_base, int(g.get("n_cond_teclas", 3) or 3))
+        dist_m = max(1.0, float(row.get("distancia_m", 15.0) or 15.0), float(g.get("dist_teclas_max", 0.0) or 0.0))
+        row["distancia_m"] = round(dist_m, 1)
 
         n_t10, n_t20, n_il, n_hv = g["qtd_tom_10a"], g["qtd_tom_20a"], g["qtd_ilum"], g["qtd_hvac"]
+        n_tc = int(g.get("qtd_teclas", 0) or 0)
         n_tom_tot = n_t10 + n_t20
 
         partes_comp = []
@@ -473,6 +830,8 @@ def enriquecer_analise_eletrica_circuitos(
             partes_comp.append(f"{n_t20}×Tom.20A")
         if n_il > 0:
             partes_comp.append(f"{n_il}×Luz")
+        if n_tc > 0:
+            partes_comp.append(f"{n_tc}×Int.")
         if n_hv > 0:
             partes_comp.append(f"{n_hv}×AC")
         if not partes_comp and g["n_caixas"] > 0:
@@ -490,7 +849,7 @@ def enriquecer_analise_eletrica_circuitos(
             cabo_min = 2.5
             tipo_tom_lbl = "Tomada 10A / Força (≥2,5 mm²)"
 
-        pot_proj = round(max(float(row.get("potencia_w", 0.0) or 0.0), g["pot_config_w"]), 1)
+        pot_proj = round(g["pot_config_w"], 1) if (g["pot_config_w"] > 0.0 or n_tc > 0) else round(float(row.get("potencia_w", 0.0) or 0.0), 1)
         fp = 0.95 if (n_hv == 0) else 0.92
         ib_a = pot_proj / max(1.0, (math.sqrt(3.0) if eh_tri else 1.0) * tens_v * fp)
 
@@ -552,6 +911,20 @@ def enriquecer_analise_eletrica_circuitos(
         row["pot_simultanea_w"] = pot_sim
         row["cap_circuito_w"] = cap_circ_w
         row["uso_simultaneo_pct"] = uso_sim_pct
+        if n_tc > 0 and n_il == 0 and n_tom_tot == 0 and n_hv == 0:
+            alertas_c.append("Tecla(s) configurada(s) sem luminária vinculada ainda")
+        pts_atuais = [
+            p.strip().split("·")[0]
+            for p in str(row.get("pontos") or "").split(",")
+            if p.strip() and p.strip() != "-"
+        ]
+        for tid_sw in g.get("teclas_ids") or []:
+            if tid_sw not in pts_atuais:
+                pts_atuais.append(tid_sw)
+        if pts_atuais:
+            row["pontos"] = ", ".join(dict.fromkeys(pts_atuais))
+        row["interruptores_teclas"] = ", ".join(g["teclas_desc"]) if g.get("teclas_desc") else "-"
+        row["fiacao_comandos"] = " • ".join(g["fiacao_teclas"]) if g.get("fiacao_teclas") else "-"
         row["obs_pontos"] = " | ".join(g["obs_list"]) if g["obs_list"] else "-"
         if alertas_c:
             row["alerta_circuito"] = " • ".join(alertas_c)
@@ -585,22 +958,62 @@ def enriquecer_analise_eletrica_circuitos(
         pref_g = "3P" if "Trif" in str(ce.get("sistema_fornecimento", "")) else ("2P" if "Bif" in str(ce.get("sistema_fornecimento", "")) else "1P")
         qrow["disjuntor_geral"] = f"{pref_g} {in_geral}A"
 
+    for qrow in analise.get("tabela_quadros") or []:
+        qid = str(qrow.get("quadro") or "").strip().upper()
+        circs_q = por_quadro.get(qid) or []
+        if not circs_q:
+            qrow["potencia_inst_w"] = 0.0
+            qrow["potencia_dem_w"] = 0.0
+            qrow["disjuntores_individuais"] = "—"
+            continue
+        mod_c = sum(3 if "3P" in str(c.get("disjuntor", "")) else (2 if "2P" in str(c.get("disjuntor", "")) else 1) for c in circs_q)
+        pol_g = 3 if "3P" in str(qrow.get("disjuntor_geral", "")) else (2 if "2P" in str(qrow.get("disjuntor_geral", "")) else 1)
+        mod_dps = 0 if "Não" in str(qrow.get("dps", "")) else (3 if pol_g == 3 else 2)
+        mod_idr = 0 if "Não" in str(qrow.get("idr", "")) else (4 if pol_g == 3 else 2)
+        mod_us = pol_g + mod_dps + mod_idr + mod_c
+        res_f = 1.0 + max(0.10, float(ce.get("reserva_pct", 25.0) or 25.0) / 100.0)
+        mod_min = int(math.ceil(mod_us * res_f))
+        qrow["modulos_usados"] = mod_us
+        qrow["modulos_min_25pct"] = mod_min
+        tam_q = next((t for t in (8, 12, 16, 18, 24, 30, 36, 48, 60, 72) if t >= mod_min), 72)
+        qrow["quadro_recomendado"] = f"Quadro {tam_q} módulos DIN"
+
     for qd in analise.get("quadros_detalhados") or []:
         qid = str(qd.get("id") or qd.get("quadro") or "").strip().upper()
-        for c_qd in qd.get("circuitos") or []:
-            cid = str(c_qd.get("circuito") or "").strip().upper()
-            upd = circ_map_atualizado.get((qid, cid))
-            if upd:
-                c_qd["potencia_w"] = upd["potencia_w"]
-                c_qd["corrente_ib_a"] = upd["corrente_ib_a"]
-                c_qd["disjuntor"] = upd["disjuntor"]
-                c_qd["disjuntor_a"] = upd["disjuntor_a"]
-                c_qd["cabo_mm2"] = upd["cabo_mm2"]
+        circs_q = por_quadro.get(qid) or []
+        exist_qd = {str(c.get("circuito") or "").strip().upper(): c for c in (qd.get("circuitos") or [])}
+        novos_c_qd = []
+        for upd in circs_q:
+            cid_u = str(upd.get("circuito") or "").strip().upper()
+            base_c = dict(exist_qd.get(cid_u) or {})
+            base_c.update({
+                "circuito": upd["circuito"],
+                "tipo": upd.get("tipo", base_c.get("tipo", "Iluminação")),
+                "ambientes": upd.get("ambientes", base_c.get("ambientes", "")),
+                "potencia_w": upd["potencia_w"],
+                "corrente_ib_a": upd["corrente_ib_a"],
+                "disjuntor": upd["disjuntor"],
+                "disjuntor_a": upd["disjuntor_a"],
+                "cabo_mm2": upd["cabo_mm2"],
+                "polos": 3 if "3P" in str(upd["disjuntor"]) else (2 if "2P" in str(upd["disjuntor"]) else 1),
+            })
+            novos_c_qd.append(base_c)
+        qd["circuitos"] = novos_c_qd
+        qrow_m = next((qr for qr in (analise.get("tabela_quadros") or []) if str(qr.get("quadro") or "").strip().upper() == qid), None)
+        if qrow_m:
+            qd["potencia_inst_w"] = qrow_m["potencia_inst_w"]
+            qd["potencia_dem_w"] = qrow_m["potencia_dem_w"]
+            qd["disjuntor_geral"] = qrow_m["disjuntor_geral"]
+            qd["modulos_usados"] = qrow_m.get("modulos_usados", qd.get("modulos_usados", 0))
+            qd["modulos_min_25pct"] = qrow_m.get("modulos_min_25pct", qd.get("modulos_min_25pct", 0))
 
     tot_inst = sum(float(c.get("potencia_w", 0.0)) for c in (analise.get("tabela_circuitos") or []))
-    if tot_inst > 0:
-        analise["potencia_instalada_w"] = round(tot_inst, 1)
-        analise["potencia_demandada_w"] = round(tot_inst * fd, 1)
+    analise["potencia_instalada_w"] = round(tot_inst, 1)
+    analise["potencia_demandada_w"] = round(tot_inst * fd, 1)
+    sys_s = str(ce.get("sistema_fornecimento", ""))
+    v_ent = 380.0 if ("380" in sys_s) else (220.0 if ("220" in sys_s or "Bif" in sys_s or "Trif" in sys_s) else 127.0)
+    f_ent = math.sqrt(3.0) if "Trif" in sys_s else 1.0
+    analise["corrente_demandada_a"] = round(analise["potencia_demandada_w"] / max(1.0, f_ent * v_ent * 0.92), 1)
 
     chks = analise.setdefault("checagem_normas", [])
     chks.append({
@@ -631,6 +1044,35 @@ def enriquecer_analise_eletrica_circuitos(
             "detalhe": f"{n_misturados} circuito(s) misturam iluminação e tomadas no mesmo disjuntor — separe em circuitos independentes.",
         })
 
+    # Checagem NBR 5410: Caixas 4x2/4x4 com teclas vindas de Quadros de Luz diferentes
+    caixas_mq = sync_teclas["caixas_multi_quadro"]
+    if caixas_mq:
+        det_mq = "; ".join(f"{c['id']} ({c['ambiente'] or c['caixa']}: {' + '.join(c['quadros'])})" for c in caixas_mq[:6])
+        chks.append({
+            "verificacao": "Caixas de Interruptores Alimentadas por Múltiplos Quadros",
+            "norma": "ABNT NBR 5410 (6.2.11 / 5.1.2.2)",
+            "status": "⚠️ ALERTA",
+            "detalhe": (
+                f"{len(caixas_mq)} caixa(s) recebem circuitos de quadros distintos ({det_mq}) — "
+                "identificar claramente cada circuito/quadro no interior da caixa e garantir mesma tensão de isolamento (≥450/750V)."
+            ),
+        })
+
+    # Checagem NBR 5410: Integridade das ligações Three-Way (2 pontos) e Four-Way (3+ pontos) por tecla
+    al_34 = sync_teclas["alertas_3w_4w"]
+    if sync_teclas["por_caixa"]:
+        chks.append({
+            "verificacao": "Conferência de Teclas Individuais (Simples / 3-Way / 4-Way)",
+            "norma": "ABNT NBR 5410 (Comandos & Ocupação Conduítes)",
+            "status": "✅ APROVADO" if not al_34 else "⚠️ ALERTA",
+            "detalhe": (
+                f"{len(sync_teclas['por_caixa'])} caixa(s) com interruptores sincronizadas aos quadros e conduítes dimensionados para retornos paralelos/intermediários."
+                if not al_34
+                else " • ".join(al_34[:5])
+            ),
+        })
+
+    analise["resumo_teclas_sync"] = sync_teclas
     return analise
 
 
@@ -737,6 +1179,8 @@ def normalizar_pontos_eletricos_seguro(
             "tensao_v": int(el.get("tensao_v") or 0),
             "potencia_w": el.get("potencia_w", None),
             "equipamento": str(el.get("equipamento") or ""),
+            "teclas_config": el.get("teclas_config"),
+            "n_teclas_manual": el.get("n_teclas_manual"),
         }
 
     if mel_mod is not None and hasattr(mel_mod, "normalizar_pontos_eletricos_projeto"):
@@ -782,15 +1226,75 @@ def normalizar_pontos_eletricos_seguro(
             el["sem_quadro_luz"] = False
             if st_ant.get("tensao_v") == 110:
                 el["tensao_v"] = 110
+        if st_ant.get("teclas_config") is not None:
+            el["teclas_config"] = st_ant["teclas_config"]
+        if st_ant.get("n_teclas_manual") is not None:
+            el["n_teclas_manual"] = st_ant["n_teclas_manual"]
+
+    sincronizar_teclas_interruptores_com_eletrica(dados, cfg_global, cele_mod=cele_mod)
 
 
 def filtrar_dados_eletricos_com_quadro(dados: dict) -> dict:
     """
-    Retorna cópia rasa de `dados` contendo em `eletrica` APENAS os pontos energizados
-    ligados a um Quadro de Luz — impedindo que caixas de Rede, Telefone, Antena TV,
-    Passagem ou Sem Quadro gerem circuitos fictícios ou eletrodutos elétricos no 3D.
+    Retorna cópia rasa de `dados` contendo em `eletrica`:
+    - APENAS pontos energizados ligados a um Quadro de Luz (exclui Rede, TV, Passagem, Sem Quadro);
+    - Para caixas com teclas individuais de interruptores (`teclas_config`) vindas de múltiplos Quadros/Circuitos,
+      expande ramais de comando de 0 W para cada (Quadro, Circuito) distinto, garantindo que o roteamento 3D
+      de eletrodutos e as distâncias de circuito alcancem a caixa a partir de TODOS os quadros envolvidos
+      sem duplicar carga elétrica.
     """
     if not isinstance(dados, dict):
         return dados
-    ele_filtrada = [el for el in dados.get("eletrica", []) if not eh_ponto_sem_carga(el)]
-    return {**dados, "eletrica": ele_filtrada}
+
+    qs_ativos = [
+        str(q.get("id") or "QDG").strip()
+        for q in (dados.get("quadros_eletricos") or [])
+        if q.get("ativo", True) and str(q.get("tipo") or "").upper() != "ENTRADA"
+    ] or ["QDG"]
+
+    ele_filtrada = []
+    for el in dados.get("eletrica", []):
+        if eh_ponto_sem_carga(el):
+            continue
+        slots = _extrair_slots_efetivos_caixa(dados, el, ids_q_ativos=qs_ativos)
+        eh_so_int = eh_caixa_somente_interruptor(el)
+
+        if eh_so_int and slots:
+            vistos_qc: set[tuple[str, str]] = set()
+            for idx_s, sl in enumerate(slots):
+                k_qc = (sl["quadro_id"].upper(), sl["circuito"].upper())
+                if k_qc in vistos_qc:
+                    continue
+                vistos_qc.add(k_qc)
+                cop = dict(el)
+                cop["id"] = el["id"] if idx_s == 0 else f"{el['id']}·{sl['quadro_id']}/{sl['circuito']}"
+                cop["quadro_id"] = sl["quadro_id"]
+                cop["circuito"] = sl["circuito"]
+                cop["potencia_w"] = 0.0
+                cop["equipamento"] = EQUIP_COMANDO_ILUM
+                cop["_virtual_tecla_slot"] = (idx_s > 0)
+                cop["_origem_caixa_id"] = el["id"]
+                ele_filtrada.append(cop)
+        else:
+            ele_filtrada.append(el)
+            if slots:
+                q_base = str(el.get("quadro_id") or qs_ativos[0]).strip().upper()
+                c_base = str(el.get("circuito") or "C01").strip().upper()
+                vistos_qc = {(q_base, c_base)}
+                for sl in slots:
+                    k_qc = (sl["quadro_id"].upper(), sl["circuito"].upper())
+                    if k_qc in vistos_qc:
+                        continue
+                    vistos_qc.add(k_qc)
+                    cop = dict(el)
+                    cop["id"] = f"{el['id']}·{sl['quadro_id']}/{sl['circuito']}"
+                    cop["quadro_id"] = sl["quadro_id"]
+                    cop["circuito"] = sl["circuito"]
+                    cop["potencia_w"] = 0.0
+                    cop["funcao"] = "Interruptor Simples"
+                    cop["equipamento"] = EQUIP_COMANDO_ILUM
+                    cop["_virtual_tecla_slot"] = True
+                    cop["_origem_caixa_id"] = el["id"]
+                    ele_filtrada.append(cop)
+
+    return {**dados, "eletrica": ele_filtrada, "_eletrica_original": list(dados.get("eletrica") or [])}
