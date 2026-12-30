@@ -62,6 +62,7 @@ from abas import aba_moveis as ui_moveis
 from abas import aba_orcamento_obra as ui_orc
 from abas import aba_paginacao_revestimentos as ui_pag
 from abas import aba_passeio_3d as ui_passeio
+from abas import aba_render_blender as ui_render_blender
 from abas import aba_pavimentos as ui_pav
 from abas import aba_elementos_especiais as ui_esp
 from abas import aba_projeto_legal as ui_legal
@@ -3271,12 +3272,15 @@ elif macro_sel == MACRO_MODULOS[2]:
         pschema.executar_aba_segura(st, "Câmeras & CFTV", ui_cftv.renderizar_aba_cftv, dados, cfg, _limpar_cache_lotes)
 
 elif macro_sel == MACRO_MODULOS[3]:
-    t_pas, t_cal = st.tabs([
+    t_pas, t_ren, t_cal = st.tabs([
         "🚶 Passeio 3D (1ª Pessoa HD)",
+        "🎬 Render Blender (Enscape)",
         "🌡️💡 Mapa de Calor (Luz & Clima)",
     ])
     with t_pas:
         pschema.executar_aba_segura(st, "Passeio 3D (1ª Pessoa)", ui_passeio.renderizar_aba_passeio_3d, dados, cfg, modelo_3d, m3d, ui_3d)
+    with t_ren:
+        pschema.executar_aba_segura(st, "Render Blender (Enscape)", ui_render_blender.renderizar_aba_render_blender, dados, cfg, modelo_3d, m3d, ui_3d)
     with t_cal:
         pschema.executar_aba_segura(st, "Mapa de Calor (Luz & Clima)", ui_calor.renderizar_aba_mapa_calor, dados, cfg, _limpar_cache_lotes)
 
