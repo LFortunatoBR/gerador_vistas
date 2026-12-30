@@ -2480,6 +2480,360 @@ def gerar_pdf_a3_detalhamento_eletrica_iluminacao(
     return buf.getvalue()
 
 
+
+
+# ==============================================================================
+# PRANCHAS A3 EXECUTIVAS DE ESCADAS (`ARQ-ESC-01..N`) E RAMPAS (`ARQ-RMP-01..N`)
+# Vista de Topo (Planta ABNT) + Corte Longitudinal (Alt. Livre + Recorte Laje) + Elevação Lateral
+# ==============================================================================
+
+def desenhar_pranchas_escadas_rampas_no_canvas(
+    c,
+    dados: dict,
+    cfg_global: dict,
+    filtro_id: str | None = None,
+    escala_pref: str = "1:25",
+    ja_tem_pagina_anterior: bool = False,
+) -> int:
+    """
+    Gera 1 prancha A3 Paisagem ABNT para cada Escada e cada Rampa ativa no projeto:
+      - Topo Esquerda: Vista de Topo / Planta (linha SOBE, numeração de degraus, contorno tracejado do recorte da laje, cotas);
+      - Topo Direita: Corte Longitudinal (altura livre >= 2,10 m, recorte real na laje superior, Blondel / inclinação %, sustentação);
+      - Base Esquerda: Elevação Lateral (corrimãos, guarda-corpos, espelhos / vazados);
+      - Base Direita (ao lado do carimbo): Quadro Técnico de Especificação + Quantitativos IFC4 + Notas NBR 9077 / NBR 9050.
+    """
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, Table, TableStyle
+
+    try:
+        from motores import motor_elementos_especiais as mesp
+    except Exception:
+        return 0
+
+    itens_gerar = []
+    for idx_e, er in enumerate(dados.get("escadas") or [], start=1):
+        if isinstance(er, dict) and er.get("ativo", True):
+            en = mesp.normalizar_escada(dict(er), idx=idx_e)
+            if filtro_id and en["id"] != filtro_id:
+                continue
+            itens_gerar.append(("escada", en))
+    for idx_r, rr in enumerate(dados.get("rampas") or [], start=1):
+        if isinstance(rr, dict) and rr.get("ativo", True):
+            rn = mesp.normalizar_rampa(dict(rr), idx=idx_r)
+            if filtro_id and rn["id"] != filtro_id:
+                continue
+            itens_gerar.append(("rampa", rn))
+
+    if not itens_gerar:
+        return 0
+
+    st_th = ParagraphStyle("es_th", fontName="Helvetica-Bold", fontSize=5.8, leading=7.0, textColor=colors.white)
+    st_td = ParagraphStyle("es_td", fontName="Helvetica", fontSize=5.6, leading=6.8, textColor=colors.HexColor("#0f172a"))
+    st_tdb = ParagraphStyle("es_tdb", fontName="Helvetica-Bold", fontSize=5.6, leading=6.8, textColor=colors.HexColor("#0f172a"))
+
+    z_laje = float(cfg_global.get("nivel_laje_sup", 2.90))
+    esp_laje = float(cfg_global.get("espessura_laje_sup", 0.12))
+    tem_laje = bool(cfg_global.get("tem_laje_sup", True))
+
+    folhas = 0
+    cnt_esc, cnt_rmp = 0, 0
+
+    for tipo_item, obj in itens_gerar:
+        if ja_tem_pagina_anterior or folhas > 0:
+            c.showPage()
+
+        eh_rmp = (tipo_item == "rampa")
+        if eh_rmp:
+            cnt_rmp += 1
+            cod_pr = f"ARQ-RMP-{cnt_rmp:02d}"
+            met = mesp.calcular_metricas_rampa(obj)
+            qto = mesp.calcular_quantitativos_rampa_ifc(obj, cfg_global)
+            geom = mesp._geometria_completa_rampa_local(obj)
+            rec = mesp.calcular_recorte_laje_rampa(obj, cfg_global)
+            tit_pr = f"DETALHAMENTO DE RAMPA ACESSÍVEL — {obj['id']} ({obj['tipo'].upper()})"
+            sub_pr = f"NBR 9050 • i={met['inclinacao_pct']}% • {obj['material']}"
+        else:
+            cnt_esc += 1
+            cod_pr = f"ARQ-ESC-{cnt_esc:02d}"
+            met = mesp.calcular_metricas_escada(obj)
+            qto = mesp.calcular_quantitativos_escada_ifc(obj, cfg_global)
+            geom = mesp._geometria_completa_escada_local(obj)
+            rec = mesp.calcular_recorte_laje_escada(obj, cfg_global)
+            tit_pr = f"DETALHAMENTO DE ESCADA — {obj['id']} ({obj['tipo'].upper()})"
+            sub_pr = f"{met['num_degraus']} deg. • {obj['material']} • {obj['sistema_sustentacao'][:28]}"
+
+        bx0, by0, bx1, by1 = geom["bounds_local"]
+        span_x = max(0.8, bx1 - bx0)
+        span_y = max(0.8, by1 - by0)
+        z0_b = float(obj["z_base"])
+        z1_b = z0_b + float(obj["desnivel_m"])
+        span_z = max(1.2, (z1_b + 1.15) - (z0_b - 0.25))
+
+        den = _escolher_escala_abnt(max(span_x, span_y) + 0.6, max(span_y, span_z) + 0.6, 170.0, 118.0, escala_pref or "1:25")
+        escala_txt = f"1:{den}"
+
+        x0, y0, x1, y1, cx0, cy_top = _desenhar_moldura_e_carimbo_a3(
+            c, cfg_global, titulo_prancha=tit_pr, codigo_prancha=cod_pr, escala_txt=escala_txt, subtitulo=sub_pr
+        )
+
+        pad = 4.0 * mm
+        w_tot = (x1 - x0) - 2 * pad
+        h_tot = (y1 - y0) - 2 * pad
+        w_esq = w_tot * 0.49
+        w_dir = w_tot - w_esq - 4.0 * mm
+        x_dir = x0 + pad + w_esq + 4.0 * mm
+
+        h_top = h_tot * 0.54
+        y_top = (y1 - pad) - h_top
+        h_bot_esq = y_top - (y0 + pad) - 3.5 * mm
+
+        def _desenhar_box_janela(jx, jy, jw, jh, titulo_j):
+            c.saveState()
+            c.setFillColor(colors.white)
+            c.setStrokeColor(colors.HexColor("#cbd5e1"))
+            c.setLineWidth(0.7)
+            c.rect(jx, jy, jw, jh, fill=1, stroke=1)
+            c.setFillColor(colors.HexColor("#1e3a5f"))
+            c.rect(jx, jy + jh - 6.5 * mm, jw, 6.5 * mm, fill=1, stroke=0)
+            c.setFillColor(colors.white)
+            c.setFont("Helvetica-Bold", 7.2)
+            c.drawString(jx + 2.5 * mm, jy + jh - 4.5 * mm, titulo_j)
+            c.drawRightString(jx + jw - 2.5 * mm, jy + jh - 4.5 * mm, f"ESC. {escala_txt}")
+            c.restoreState()
+
+        # ======================================================================
+        # 1. TOPO ESQUERDA: VISTA DE TOPO / PLANTA ABNT (SOBE + NUMERAÇÃO + RECORTE LAJE)
+        # ======================================================================
+        _desenhar_box_janela(x0 + pad, y_top, w_esq, h_top, f"1. VISTA DE TOPO / PLANTA — {obj['id']} (ABNT NBR 6492)")
+        pt_m_pl = min((1000.0 / float(den)) * mm, (w_esq - 24 * mm) / max(0.5, span_x), (h_top - 26 * mm) / max(0.5, span_y))
+        ox_p = (x0 + pad) + 0.5 * (w_esq - span_x * pt_m_pl) - bx0 * pt_m_pl
+        oy_p = y_top + 0.5 * ((h_top - 7 * mm) - span_y * pt_m_pl) - by0 * pt_m_pl
+        px = lambda xm: ox_p + float(xm) * pt_m_pl
+        py = lambda ym: oy_p + float(ym) * pt_m_pl
+
+        c.saveState()
+        if not eh_rmp:
+            for d in geom["degraus"]:
+                c.setFillColor(colors.HexColor("#fef3c7"))
+                c.setStrokeColor(colors.HexColor("#b45309"))
+                c.setLineWidth(0.85)
+                if d["tipo"] == "box":
+                    dx0, dy0, dx1, dy1, _, _ = d["box"]
+                    c.rect(px(dx0), py(dy0), (dx1 - dx0) * pt_m_pl, (dy1 - dy0) * pt_m_pl, fill=1, stroke=1)
+                else:
+                    pg = c.beginPath()
+                    pg.moveTo(px(d["pts4"][0][0]), py(d["pts4"][0][1]))
+                    for pt4 in d["pts4"][1:]:
+                        pg.lineTo(px(pt4[0]), py(pt4[1]))
+                    pg.close()
+                    c.drawPath(pg, fill=1, stroke=1)
+                c.setFillColor(colors.HexColor("#78350f"))
+                c.setFont("Helvetica-Bold", 5.2)
+                c.drawCentredString(px(d["centro"][0]), py(d["centro"][1]) - 1.8, str(d["idx"]))
+            for dx0, dy0, dx1, dy1, _, _ in geom["patamares"]:
+                c.setFillColor(colors.HexColor("#e0f2fe"))
+                c.setStrokeColor(colors.HexColor("#0284c7"))
+                c.setLineWidth(1.0)
+                c.rect(px(dx0), py(dy0), (dx1 - dx0) * pt_m_pl, (dy1 - dy0) * pt_m_pl, fill=1, stroke=1)
+                c.setFillColor(colors.HexColor("#0369a1"))
+                c.setFont("Helvetica-Bold", 5.8)
+                c.drawCentredString(px(0.5 * (dx0 + dx1)), py(0.5 * (dy0 + dy1)), "PATAMAR")
+        else:
+            for lx0, ly0, lx1, ly1, *_ in geom["lances"]:
+                c.setFillColor(colors.HexColor("#f3e8ff"))
+                c.setStrokeColor(colors.HexColor("#7e22ce"))
+                c.setLineWidth(1.0)
+                c.rect(px(lx0), py(ly0), (lx1 - lx0) * pt_m_pl, (ly1 - ly0) * pt_m_pl, fill=1, stroke=1)
+            for dx0, dy0, dx1, dy1, _, _ in geom["patamares"]:
+                c.setFillColor(colors.HexColor("#e0f2fe"))
+                c.setStrokeColor(colors.HexColor("#0284c7"))
+                c.rect(px(dx0), py(dy0), (dx1 - dx0) * pt_m_pl, (dy1 - dy0) * pt_m_pl, fill=1, stroke=1)
+
+        # Linha de passo + seta SOBE
+        lp = geom.get("linha_passo") or []
+        if len(lp) >= 2:
+            c.setStrokeColor(colors.HexColor("#15803d"))
+            c.setLineWidth(1.1)
+            for k in range(len(lp) - 1):
+                c.line(px(lp[k][0]), py(lp[k][1]), px(lp[k + 1][0]), py(lp[k + 1][1]))
+            c.setFillColor(colors.HexColor("#15803d"))
+            c.circle(px(lp[0][0]), py(lp[0][1]), 2.5, fill=1, stroke=0)
+            c.setFont("Helvetica-Bold", 5.6)
+            c.drawString(px(lp[-1][0]) + 2.5, py(lp[-1][1]), "SOBE ▲")
+
+        # Contorno tracejado do Recorte na Laje Superior!
+        if rec and rec.get("bounds_local"):
+            rx0, ry0, rx1, ry1 = rec["bounds_local"]
+            c.setStrokeColor(colors.HexColor("#dc2626"))
+            c.setLineWidth(1.0)
+            c.setDash(3.5, 2.0)
+            c.rect(px(rx0), py(ry0), (rx1 - rx0) * pt_m_pl, (ry1 - ry0) * pt_m_pl, fill=0, stroke=1)
+            c.setDash()
+            c.setFillColor(colors.HexColor("#dc2626"))
+            c.setFont("Helvetica-Bold", 5.4)
+            c.drawString(px(rx0), py(ry1) + 2.0, f"RECORTE LAJE SUP.: {rec['largura_m']:.2f}x{rec['comprimento_m']:.2f}m ({rec['area_m2']:.2f}m²)")
+
+        _cota_h_pdf(c, px(bx0), px(bx1), py(by0) - 5.5 * mm, f"Larg. X = {span_x:.2f} m", colors.HexColor("#0f172a"), -6.5)
+        _cota_v_pdf(c, px(bx0) - 5.5 * mm, py(by0), py(by1), f"{span_y:.2f} m", colors.HexColor("#0f172a"), lado="esq")
+        c.restoreState()
+
+        # ======================================================================
+        # 2. TOPO DIREITA: CORTE LONGITUDINAL (ALTURA LIVRE + LAJE RECORTADA)
+        # ======================================================================
+        _desenhar_box_janela(x_dir, y_top, w_dir, h_top, f"2. CORTE LONGITUDINAL — {obj['id']} (ALTURA LIVRE & RECORTE LAJE)")
+        pt_m_ct = min((1000.0 / float(den)) * mm, (w_dir - 28 * mm) / max(0.8, span_y + 0.8), (h_top - 26 * mm) / max(1.2, span_z))
+        ox_c = x_dir + 0.5 * (w_dir - span_y * pt_m_ct) - by0 * pt_m_ct
+        oy_c = y_top + 9.0 * mm - (z0_b - 0.15) * pt_m_ct
+        cy_c = lambda ym: ox_c + float(ym) * pt_m_ct
+        cz_c = lambda zm: oy_c + float(zm) * pt_m_ct
+
+        c.saveState()
+        # Piso inferior + Laje Superior recortada
+        c.setFillColor(colors.HexColor("#cbd5e1"))
+        c.setStrokeColor(colors.HexColor("#334155"))
+        c.setLineWidth(0.85)
+        c.rect(cy_c(by0 - 0.35), cz_c(z0_b - 0.12), (span_y + 0.70) * pt_m_ct, 0.12 * pt_m_ct, fill=1, stroke=1)
+        if tem_laje:
+            ry0_r = rec["bounds_local"][1] if (rec and rec.get("bounds_local")) else by0
+            ry1_r = rec["bounds_local"][3] if (rec and rec.get("bounds_local")) else by1
+            if ry0_r > by0 - 0.30:
+                c.rect(cy_c(by0 - 0.35), cz_c(z_laje), (ry0_r - (by0 - 0.35)) * pt_m_ct, esp_laje * pt_m_ct, fill=1, stroke=1)
+            c.rect(cy_c(ry1_r), cz_c(z_laje), ((by1 + 0.45) - ry1_r) * pt_m_ct, esp_laje * pt_m_ct, fill=1, stroke=1)
+
+        # Degraus / Rampa + Corrimãos no corte longitudinal
+        if not eh_rmp:
+            c.setFillColor(colors.HexColor("#fde68a"))
+            c.setStrokeColor(colors.HexColor("#92400e"))
+            c.setLineWidth(0.8)
+            for d in geom["degraus"]:
+                if d["tipo"] == "box":
+                    _, dy0, _, dy1, dz0, dz1 = d["box"]
+                else:
+                    ys4 = [pt[1] for pt in d["pts4"]]; dy0, dy1, dz0, dz1 = min(ys4), max(ys4), d["z0"], d["z1"]
+                c.rect(cy_c(dy0), cz_c(dz0), max(1.5, (dy1 - dy0) * pt_m_ct), max(1.5, (dz1 - dz0) * pt_m_ct), fill=1, stroke=1)
+            for _, dy0, _, dy1, dz0, dz1 in geom["patamares"]:
+                c.setFillColor(colors.HexColor("#bae6fd"))
+                c.setStrokeColor(colors.HexColor("#0369a1"))
+                c.rect(cy_c(dy0), cz_c(dz0), (dy1 - dy0) * pt_m_ct, (dz1 - dz0) * pt_m_ct, fill=1, stroke=1)
+        else:
+            c.setFillColor(colors.HexColor("#e9d5ff"))
+            c.setStrokeColor(colors.HexColor("#6b21a8"))
+            for _, ly0, _, ly1, z0a, z1a, z0b, z1b, _ in geom["lances"]:
+                pr_l = c.beginPath()
+                pr_l.moveTo(cy_c(ly0), cz_c(z0a)); pr_l.lineTo(cy_c(ly1), cz_c(z0b)); pr_l.lineTo(cy_c(ly1), cz_c(z1b)); pr_l.lineTo(cy_c(ly0), cz_c(z1a)); pr_l.close()
+                c.drawPath(pr_l, fill=1, stroke=1)
+
+        c.setStrokeColor(colors.HexColor("#15803d"))
+        c.setLineWidth(1.0)
+        for cr in geom["corrimao"]:
+            if cr["kind"] == "barra":
+                c.line(cy_c(cr["p_a"][1]), cz_c(cr["p_a"][2]), cy_c(cr["p_b"][1]), cz_c(cr["p_b"][2]))
+
+        _cota_v_pdf(c, cy_c(by1 + 0.35) + 4 * mm, cz_c(z0_b), cz_c(z1_b), f"Desn. {obj['desnivel_m']:.2f}m", colors.HexColor("#0369a1"))
+        if tem_laje:
+            _cota_v_pdf(c, cy_c(by0 - 0.25) - 3 * mm, cz_c(z0_b), cz_c(z_laje), f"H livre >= {obj['altura_livre_min_m']:.2f}m", colors.HexColor("#dc2626"), lado="esq")
+        c.restoreState()
+
+        # ======================================================================
+        # 3. BASE ESQUERDA: ELEVAÇÃO LATERAL / FRONTAL (CORRIMÃOS & ESPELHOS)
+        # ======================================================================
+        _desenhar_box_janela(x0 + pad, y0 + pad, w_esq, h_bot_esq, f"3. ELEVAÇÃO FRONTAL / LATERAL — {obj['id']} ({obj['lado_corrimao']})")
+        pt_m_el = min((1000.0 / float(den)) * mm, (w_esq - 26 * mm) / max(0.8, span_x), (h_bot_esq - 24 * mm) / max(1.2, span_z))
+        ox_e = (x0 + pad) + 0.5 * (w_esq - span_x * pt_m_el) - bx0 * pt_m_el
+        oy_e = (y0 + pad) + 8.0 * mm - (z0_b - 0.10) * pt_m_el
+        ex_fn = lambda xm: ox_e + float(xm) * pt_m_el
+        ez_fn = lambda zm: oy_e + float(zm) * pt_m_el
+
+        c.saveState()
+        if not eh_rmp:
+            c.setFillColor(colors.HexColor("#fef3c7"))
+            c.setStrokeColor(colors.HexColor("#b45309"))
+            c.setLineWidth(0.7)
+            for d in geom["degraus"]:
+                if d["tipo"] == "box":
+                    dx0, _, dx1, _, dz0, dz1 = d["box"]
+                else:
+                    xs4 = [pt[0] for pt in d["pts4"]]; dx0, dx1, dz0, dz1 = min(xs4), max(xs4), d["z0"], d["z1"]
+                c.rect(ex_fn(dx0), ez_fn(dz0), max(1.5, (dx1 - dx0) * pt_m_el), max(1.5, (dz1 - dz0) * pt_m_el), fill=1, stroke=1)
+        else:
+            c.setFillColor(colors.HexColor("#f3e8ff"))
+            c.setStrokeColor(colors.HexColor("#7e22ce"))
+            for lx0, _, lx1, _, z0a, z1a, z0b, z1b, _ in geom["lances"]:
+                c.rect(ex_fn(lx0), ez_fn(min(z0a, z0b)), (lx1 - lx0) * pt_m_el, max(2.0, (max(z1a, z1b) - min(z0a, z0b)) * pt_m_el), fill=1, stroke=1)
+
+        c.setStrokeColor(colors.HexColor("#15803d"))
+        c.setLineWidth(0.95)
+        for cr in geom["corrimao"]:
+            if cr["kind"] == "barra":
+                c.line(ex_fn(cr["p_a"][0]), ez_fn(cr["p_a"][2]), ex_fn(cr["p_b"][0]), ez_fn(cr["p_b"][2]))
+            elif cr["kind"] == "box":
+                cx0b, _, cx1b, _, cz0b, cz1b = cr["box"]
+                xm_b = 0.5 * (cx0b + cx1b)
+                c.line(ex_fn(xm_b), ez_fn(cz0b), ex_fn(xm_b), ez_fn(cz1b))
+
+        _cota_h_pdf(c, ex_fn(bx0), ex_fn(bx1), ez_fn(z0_b) - 4.5 * mm, f"Largura = {span_x:.2f} m", colors.HexColor("#0f172a"), -6.0)
+        _cota_v_pdf(c, ex_fn(bx1) + 4.5 * mm, ez_fn(z0_b), ez_fn(z1_b), f"H = {obj['desnivel_m']:.2f} m", colors.HexColor("#0369a1"))
+        c.restoreState()
+
+        # ======================================================================
+        # 4. BASE DIREITA (ACIMA DO CARIMBO): QUADRO TÉCNICO & QUANTITATIVOS IFC4
+        # ======================================================================
+        rows_q = [[Paragraph("Parâmetro / Quantitativo IFC4", st_th), Paragraph("Especificação / Valor", st_th)]]
+        if not eh_rmp:
+            pares = [
+                ("Formato / Norma", f"{obj['tipo']} • {met['status']}"),
+                ("Degraus / Blondel", f"{met['num_degraus']} deg. • e={met['espelho_m']*100:.2f}cm • p={met['piso_m']*100:.1f}cm • 2e+p={met['blondel_m']:.3f}m"),
+                ("Espelho / Degrau", f"{'Fechada (Com Espelho)' if obj['com_espelho'] else 'Vazada (Sem Espelho)'} • Esp. {obj['espessura_degrau_m']*100:.1f} cm"),
+                ("Material / Sustentação", f"{obj['material']} — {obj['sistema_sustentacao']}"),
+                ("Corrimão / Guarda-Corpo", f"{obj['lado_corrimao']} • {obj['tipo_guarda_corpo']} (H={obj['altura_guarda_corpo_m']:.2f}m)"),
+                ("Recorte Laje Superior", f"{rec['largura_m']:.2f} × {rec['comprimento_m']:.2f} m ({rec['area_m2']:.2f} m²) — {rec['modo']}" if rec else "Sem recorte na laje"),
+                ("Quantitativos IFC4", f"Vol.: {qto['volume_material_m3']:.2f} m³ | Aço: {qto['peso_aco_kg']:.0f} kg | Pisos+Esp.: {qto['area_revestimento_total_m2']:.2f} m² | Corrimão: {qto['comp_corrimao_m']:.2f} m"),
+            ]
+        else:
+            pares = [
+                ("Formato / Norma", f"{obj['tipo']} • {met['status']}"),
+                ("Inclinação / Comprimento", f"i = {met['inclinacao_pct']:.2f}% ({met['inclinacao_graus']:.1f}°) • Comp. Total: {met['comp_total_m']:.2f} m • {met['n_patamares']} patamar(es)"),
+                ("Material / Sustentação", f"{obj['material']} — {obj['sistema_sustentacao']}"),
+                ("Acessibilidade NBR 9050", f"Corrimão: {obj['lado_corrimao']} ({'Duplo 0,70/0,92m' if obj['corrimao_duplo_nbr9050'] else 'Simples'}) • Guia Balizamento 5cm: {'Sim' if obj['tem_guia_balizamento'] else 'Não'}"),
+                ("Recorte Laje Superior", f"{rec['largura_m']:.2f} × {rec['comprimento_m']:.2f} m ({rec['area_m2']:.2f} m²)" if rec else "Sem recorte na laje"),
+                ("Quantitativos IFC4", f"Área Piso: {qto['area_piso_total_m2']:.2f} m² | Vol.: {qto['volume_material_m3']:.2f} m³ | Aço: {qto['peso_aco_kg']:.0f} kg | Corrimão: {qto['comp_corrimao_m']:.2f} m"),
+            ]
+        for k_p, v_p in pares:
+            rows_q.append([Paragraph(k_p, st_tdb), Paragraph(v_p, st_td)])
+
+        tbl_q = Table(rows_q, colWidths=[44 * mm, w_dir - 44 * mm], repeatRows=1)
+        tbl_q.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a5f")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
+            ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#cbd5e1")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 2.5), ("RIGHTPADDING", (0, 0), (-1, -1), 2.5),
+            ("TOPPADDING", (0, 0), (-1, -1), 1.8), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.8),
+        ]))
+        avail_q = max(35 * mm, (y_top - 3.0 * mm) - (cy_top + 2.5 * mm))
+        _, th_q = tbl_q.wrap(w_dir, avail_q)
+        tbl_q.drawOn(c, x_dir, max(cy_top + 2.5 * mm, y_top - 3.0 * mm - th_q))
+
+        folhas += 1
+
+    return folhas
+
+
+def gerar_pdf_a3_escadas_rampas(dados: dict, cfg_global: dict, filtro_id: str | None = None, escala_pref: str = "1:25") -> bytes:
+    from reportlab.lib.pagesizes import A3, landscape
+    from reportlab.pdfgen import canvas as rl_canvas
+    buf = io.BytesIO()
+    c = rl_canvas.Canvas(buf, pagesize=landscape(A3))
+    c.setTitle(f"Detalhamento Executivo de Escadas e Rampas — {filtro_id or 'Projeto'}")
+    n = desenhar_pranchas_escadas_rampas_no_canvas(c, dados, cfg_global, filtro_id=filtro_id, escala_pref=escala_pref, ja_tem_pagina_anterior=False)
+    if n == 0:
+        _desenhar_moldura_e_carimbo_a3(c, cfg_global, "DETALHAMENTO DE ESCADAS / RAMPAS", "ARQ-ESC-01", "1:25", "Nenhuma escada ou rampa ativa")
+    c.save()
+    return buf.getvalue()
+
+
 def gerar_pdf_a3_rcp_e_comandos(
     dados: dict,
     cfg_global: dict,
@@ -2497,9 +2851,11 @@ def gerar_pdf_a3_rcp_e_comandos(
     inc_hidro_det = bool(opt.get("incluir_hidro_detalhe_amb", False))
     inc_ele_det = bool(opt.get("incluir_eletrica_detalhe_amb", False))
     inc_ilu_det = bool(opt.get("incluir_iluminacao_detalhe_amb", False))
+    tem_esc_rmp = any(isinstance(x, dict) and x.get("ativo", True) for x in ((dados.get("escadas") or []) + (dados.get("rampas") or [])))
+    inc_esc_rmp = bool(opt.get("incluir_escadas_rampas_detalhe", tem_esc_rmp)) and tem_esc_rmp
     ambs_filt = opt.get("ambientes_detalhamento") or None
 
-    if not any((inc_planta, inc_quadro, inc_gesso, inc_hidro_det, inc_ele_det, inc_ilu_det)):
+    if not any((inc_planta, inc_quadro, inc_gesso, inc_hidro_det, inc_ele_det, inc_ilu_det, inc_esc_rmp)):
         inc_planta = True
 
     buf = io.BytesIO()
@@ -2551,6 +2907,14 @@ def gerar_pdf_a3_rcp_e_comandos(
             codigo_prefixo="ILU-DET", ja_tem_pagina_anterior=(not primeira),
         )
         if n_id > 0:
+            primeira = False
+
+    if inc_esc_rmp:
+        n_er = desenhar_pranchas_escadas_rampas_no_canvas(
+            c, dados, cfg_global, escala_pref=str(opt.get("escala_escadas", "1:25")),
+            ja_tem_pagina_anterior=(not primeira),
+        )
+        if n_er > 0:
             primeira = False
 
     c.save()
@@ -2608,7 +2972,10 @@ def _renderizar_painel_rcp_caderno(st_mod, dados: dict, cfg_global: dict) -> dic
     opt.setdefault("incluir_gesso_detalhe", True)
     opt.setdefault("incluir_hidro_detalhe_amb", n_hidro_p > 0)
     opt.setdefault("incluir_eletrica_detalhe_amb", n_ele_p > 0)
+    n_esc_rmp = sum(1 for x in ((dados.get("escadas") or []) + (dados.get("rampas") or [])) if isinstance(x, dict) and x.get("ativo", True))
     opt.setdefault("incluir_iluminacao_detalhe_amb", n_ilum > 0)
+    opt.setdefault("incluir_escadas_rampas_detalhe", n_esc_rmp > 0)
+    opt.setdefault("escala_escadas", "1:25")
     opt.setdefault("escala", "Auto (Melhor Escala ABNT)")
     opt.setdefault("escala_gesso", "Auto (Melhor Escala ABNT)")
     opt.setdefault("escala_hidro", "1:25")
@@ -2631,6 +2998,12 @@ def _renderizar_painel_rcp_caderno(st_mod, dados: dict, cfg_global: dict) -> dic
         opt["incluir_hidro_detalhe_amb"] = r1d.checkbox("Hidráulica p/ Amb. (HID-DET 1:25)", value=bool(opt["incluir_hidro_detalhe_amb"]), help="Planta + Vistas das paredes com tubulações, conexões, cotas e faixa de perigo de furo ±10cm", key="cad_rcp_inc_hidro_det")
         opt["incluir_eletrica_detalhe_amb"] = r1e.checkbox("Elétrica p/ Amb. (ELE-DET 1:25)", value=bool(opt["incluir_eletrica_detalhe_amb"]), help="Somente Planta Baixa 1:25 com tomadas, interruptores, quadros, alturas e cotas em pena forte", key="cad_rcp_inc_ele_det")
         opt["incluir_iluminacao_detalhe_amb"] = r1f.checkbox("Iluminação p/ Amb. (ILU-DET 1:25)", value=bool(opt["incluir_iluminacao_detalhe_amb"]), help="Somente Planta Refletida 1:25 com gesso, luminárias, interruptores, circuitos e cotas em pena forte", key="cad_rcp_inc_ilu_det")
+        if n_esc_rmp > 0:
+            opt["incluir_escadas_rampas_detalhe"] = st_mod.checkbox(
+                f"🪜♿ Incluir Pranchas Executivas de Escadas & Rampas (ARQ-ESC/RMP — {n_esc_rmp} folha(s) 1:25 c/ Topo + Corte + Elevação)",
+                value=bool(opt["incluir_escadas_rampas_detalhe"]),
+                key="cad_rcp_inc_esc_rmp",
+            )
 
         st_mod.markdown("**2️⃣ Escala ABNT por Tipo de Projeto & Seleção de Ambientes para Detalhamento:**")
         s1, s2, s3, s4, s5 = st_mod.columns(5)
@@ -2661,6 +3034,7 @@ def _renderizar_painel_rcp_caderno(st_mod, dados: dict, cfg_global: dict) -> dic
         ativo_algum = bool(
             opt["incluir_planta_rcp"] or opt["incluir_quadro_comandos"] or inc_ges_ef
             or opt["incluir_hidro_detalhe_amb"] or opt["incluir_eletrica_detalhe_amb"] or opt["incluir_iluminacao_detalhe_amb"]
+            or (opt.get("incluir_escadas_rampas_detalhe") and n_esc_rmp > 0)
         )
         if ativo_algum:
             b1, b2, b3, b4 = st_mod.columns([1.25, 0.95, 0.90, 0.90])
@@ -2728,6 +3102,7 @@ def renderizar_aba_caderno_com_rcp(
     """
     opt = _renderizar_painel_rcp_caderno(st_mod, dados, cfg_global)
     tem_ges_at = any(isinstance(g, dict) and g.get("ativo", True) for g in (dados.get("gesso_complexo") or []))
+    tem_er_at = any(isinstance(x, dict) and x.get("ativo", True) for x in ((dados.get("escadas") or []) + (dados.get("rampas") or [])))
     deve_anexar = bool(
         opt.get("incluir_planta_rcp")
         or opt.get("incluir_quadro_comandos")
@@ -2735,6 +3110,7 @@ def renderizar_aba_caderno_com_rcp(
         or opt.get("incluir_hidro_detalhe_amb")
         or opt.get("incluir_eletrica_detalhe_amb")
         or opt.get("incluir_iluminacao_detalhe_amb")
+        or (opt.get("incluir_escadas_rampas_detalhe") and tem_er_at)
     )
 
     if not deve_anexar:
@@ -2788,6 +3164,8 @@ def renderizar_aba_caderno_com_rcp(
                             desenhar_pranchas_eletrica_ambientes_no_canvas(self_c, dados, cfg_global, ambientes_filtro=ambs_f, escala_pref=str(opt.get("escala_eletrica", "1:25")), codigo_prefixo="ELE-DET", ja_tem_pagina_anterior=True)
                         if opt.get("incluir_iluminacao_detalhe_amb"):
                             desenhar_pranchas_iluminacao_ambientes_no_canvas(self_c, dados, cfg_global, ambientes_filtro=ambs_f, escala_pref=str(opt.get("escala_iluminacao", "1:25")), codigo_prefixo="ILU-DET", ja_tem_pagina_anterior=True)
+                        if opt.get("incluir_escadas_rampas_detalhe") and tem_er_at:
+                            desenhar_pranchas_escadas_rampas_no_canvas(self_c, dados, cfg_global, escala_pref=str(opt.get("escala_escadas", "1:25")), ja_tem_pagina_anterior=True)
                         estado_hook["anexado_via_canvas"] = True
                 except Exception:
                     pass

@@ -439,6 +439,81 @@ def _laje_dict_para_polygon(laje: dict) -> Polygon | None:
             return None
 
 
+
+
+def aplicar_recortes_laje(lajes_lista: list[dict], recortes_polys: list) -> list[dict]:
+    """
+    Subtrai polígonos de recorte (ex.: vãos de escadas e rampas entre pavimentos)
+    das lajes ativas, preservando furos internos (`furos`) e recalculando a área real.
+    Funciona tanto em lajes extraídas de layers DXF quanto na laje de fallback geral.
+    """
+    if not lajes_lista or not recortes_polys:
+        return lajes_lista
+
+    rec_validos = []
+    for rp in recortes_polys:
+        if rp is None:
+            continue
+        try:
+            pg = rp if hasattr(rp, "geom_type") else Polygon(rp)
+            pg = pg.buffer(0)
+            if not pg.is_empty and pg.area >= 0.05:
+                rec_validos.append(pg)
+        except Exception:
+            continue
+
+    if not rec_validos:
+        return lajes_lista
+
+    try:
+        uniao_rec = unary_union(rec_validos).buffer(0)
+    except Exception:
+        return lajes_lista
+
+    saida: list[dict] = []
+    for lj in lajes_lista:
+        if not lj.get("ativo", True):
+            continue
+        poly = _laje_dict_para_polygon(lj)
+        if poly is None:
+            saida.append(lj)
+            continue
+        try:
+            if not poly.intersects(uniao_rec):
+                saida.append(lj)
+                continue
+            diff = poly.difference(uniao_rec).buffer(0)
+        except Exception:
+            saida.append(lj)
+            continue
+
+        for idx_p, sp in enumerate(_iterar_poligonos_sh(diff), start=1):
+            if sp.area < 0.04:
+                continue
+            ext = _limpar_coords_anel(sp.exterior.coords)
+            if len(ext) < 4:
+                continue
+            furos = []
+            for intr in sp.interiors:
+                ci = _limpar_coords_anel(intr.coords)
+                if len(ci) >= 4:
+                    furos.append(ci)
+            bx0, by0, bx1, by1 = sp.bounds
+            novo_lj = dict(lj)
+            if idx_p > 1:
+                novo_lj["id"] = f"{lj.get('id', 'LS')}_{idx_p}"
+            novo_lj["area"] = round(float(sp.area), 2)
+            novo_lj["bounds"] = [round(float(bx0), 4), round(float(by0), 4), round(float(bx1), 4), round(float(by1), 4)]
+            novo_lj["poligono"] = ext
+            novo_lj["furos"] = furos
+            # Uma vez recortada, deixa de ser fallback genérico para que os cortes 2D mostrem o vão real!
+            novo_lj["eh_fallback"] = False
+            novo_lj["recortada_por_vao"] = True
+            saida.append(novo_lj)
+
+    return saida
+
+
 def obter_poligonos_laje_ativos(dados: dict, cfg_global: dict, tipo: str = "piso") -> list[dict]:
     """
     Retorna a lista de polígonos de laje a desenhar no 3D/2D/IFC:
@@ -457,31 +532,43 @@ def obter_poligonos_laje_ativos(dados: dict, cfg_global: dict, tipo: str = "piso
 
     cadastradas = [lj for lj in dados.get(chave_lista, []) if lj.get("ativo", True)]
     if cadastradas:
-        return cadastradas
+        res_lajes = cadastradas
+    else:
+        mapa_ly = (cfg_global.get("entrada_dxf") or {}).get("mapa_layers") or {}
+        layer_mapeada = bool(mapa_ly.get(chave_layer))
+        restringir = bool(cfg_global.get("restringir_lajes_a_layers", False))
+        if layer_mapeada or restringir:
+            return []
 
-    mapa_ly = (cfg_global.get("entrada_dxf") or {}).get("mapa_layers") or {}
-    layer_mapeada = bool(mapa_ly.get(chave_layer))
-    restringir = bool(cfg_global.get("restringir_lajes_a_layers", False))
-    if layer_mapeada or restringir:
-        return []
+        b = dados.get("bounds_gerais")
+        if not b or len(b) != 4:
+            return []
+        bx0, by0, bx1, by1 = float(b[0]) - 0.15, float(b[1]) - 0.15, float(b[2]) + 0.15, float(b[3]) + 0.15
+        res_lajes = [
+            {
+                "id": "LP_GERAL" if eh_piso else "LS_GERAL",
+                "ativo": True,
+                "layer": "(Perímetro Geral)",
+                "area": round(max(0.0, (bx1 - bx0) * (by1 - by0)), 2),
+                "bounds": [round(bx0, 4), round(by0, 4), round(bx1, 4), round(by1, 4)],
+                "poligono": [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1), (bx0, by0)],
+                "furos": [],
+                "eh_fallback": True,
+            }
+        ]
 
-    # Fallback para projetos antigos sem layer de laje escolhida
-    b = dados.get("bounds_gerais")
-    if not b or len(b) != 4:
-        return []
-    bx0, by0, bx1, by1 = float(b[0]) - 0.15, float(b[1]) - 0.15, float(b[2]) + 0.15, float(b[3]) + 0.15
-    return [
-        {
-            "id": "LP_GERAL" if eh_piso else "LS_GERAL",
-            "ativo": True,
-            "layer": "(Perímetro Geral)",
-            "area": round(max(0.0, (bx1 - bx0) * (by1 - by0)), 2),
-            "bounds": [round(bx0, 4), round(by0, 4), round(bx1, 4), round(by1, 4)],
-            "poligono": [(bx0, by0), (bx1, by0), (bx1, by1), (bx0, by1), (bx0, by0)],
-            "furos": [],
-            "eh_fallback": True,
-        }
-    ]
+    # Aplica automaticamente recortes na Laje Superior gerados por Escadas (incl. Marinheiro/Espiral) e Rampas
+    if not eh_piso and (dados.get("escadas") or dados.get("rampas")):
+        try:
+            from motores import motor_elementos_especiais as _mesp_rec
+            if hasattr(_mesp_rec, "obter_poligonos_recorte_laje_superior"):
+                recs = _mesp_rec.obter_poligonos_recorte_laje_superior(dados, cfg_global)
+                if recs:
+                    res_lajes = aplicar_recortes_laje(res_lajes, [r["polygon"] for r in recs if r.get("polygon") is not None])
+        except Exception:
+            pass
+
+    return res_lajes
 
 
 # ==============================================================================
