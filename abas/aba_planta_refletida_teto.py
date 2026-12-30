@@ -515,10 +515,11 @@ _TEMPLATE_HTML_RCP = r"""
       }
     }
 
-    // 2. Destaque Teto / Forro de Gesso / Sancas / LEDs Indiretos
+    // 2. Destaque Teto / Forro de Gesso / Sancas — Hierarquia ABNT (Gesso +Baixo = Pena Grossa, +Alto = Pena Fina, Projeções = Tracej. Fina)
     if (DATA.mostrar_gesso) {
+      const ambsComGessoComplexo = new Set((DATA.gesso_complexo || []).map(g => String(g.ambiente || '').trim()).filter(Boolean));
       for (const a of (DATA.ambientes || [])) {
-        if (a.tem_gesso && a.pts && a.pts.length >= 3) {
+        if (a.tem_gesso && a.pts && a.pts.length >= 3 && !ambsComGessoComplexo.has(String(a.nome || '').trim())) {
           p.push(`<polygon points="${a.pts.map(pt => sx(pt[0]).toFixed(3)+','+sy(pt[1]).toFixed(3)).join(' ')}" fill="${corGessoFill}" stroke="${corGesso}" stroke-opacity="0.35" stroke-width="${(1.0 * u).toFixed(4)}" stroke-dasharray="${(5*u).toFixed(4)} ${(3*u).toFixed(4)}" />`);
         }
         const fTxt = a.tem_gesso ? `F=${Number(a.altura_gesso).toFixed(2)}m` : 'Sem Forro';
@@ -526,21 +527,36 @@ _TEMPLATE_HTML_RCP = r"""
         p.push(`<text x="${sx(a.cx)}" y="${sy(a.cy) + 12 * u}" fill="${corGesso}" font-size="${(8.2 * u).toFixed(4)}" text-anchor="middle" style="pointer-events:none;">${esc(fTxt)}</text>`);
       }
       for (const gs of (DATA.gesso_complexo || [])) {
-        const corCorteG = DATA.tema_escuro ? '#38bdf8' : '#1d4ed8';
-        const corProjG = DATA.tema_escuro ? '#f87171' : '#dc2626';
-        if (Array.isArray(gs.linhas_corte) && gs.linhas_corte.length > 0) {
-          for (const ring of (gs.poligonos || [])) {
+        const corBaixo = DATA.tema_escuro ? '#38bdf8' : '#1e3a8a';
+        const corMedio = DATA.tema_escuro ? '#0ea5e9' : '#0369a1';
+        const corAlto = DATA.tema_escuro ? '#7dd3fc' : '#64748b';
+        const corProj = DATA.tema_escuro ? '#f87171' : '#dc2626';
+        const lBaixo = Array.isArray(gs.linhas_gesso_baixo) ? gs.linhas_gesso_baixo : (Array.isArray(gs.linhas_corte) ? gs.linhas_corte : []);
+        const lMedio = Array.isArray(gs.linhas_gesso_medio) ? gs.linhas_gesso_medio : [];
+        const lAlto = Array.isArray(gs.linhas_gesso_alto) ? gs.linhas_gesso_alto : [];
+        const lProj = Array.isArray(gs.linhas_projecao) ? gs.linhas_projecao : [];
+
+        if (lBaixo.length > 0 || lAlto.length > 0 || lProj.length > 0) {
+          for (const ring of (gs.poligonos_baixo || [])) {
             if (!Array.isArray(ring) || ring.length < 3) continue;
             const ptsS = ring.map(pt => `${sx(pt[0]).toFixed(3)},${sy(pt[1]).toFixed(3)}`).join(' ');
             p.push(`<polygon points="${ptsS}" fill="rgba(56,189,248,0.06)" stroke="none" style="pointer-events:none;" />`);
           }
-          // Projeções ocultas do gesso (tracejadas e mais finas — fiéis ao corte 1:5!)
-          for (const seg of (gs.linhas_projecao || [])) {
-            p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corProjG}" stroke-width="${(0.95 * u).toFixed(4)}" stroke-dasharray="${(4.0*u).toFixed(4)} ${(2.4*u).toFixed(4)}" opacity="0.82" style="pointer-events:none;" />`);
+          // 1º: Gesso Mais Alto (pena mais fina, linha cheia)
+          for (const seg of lAlto) {
+            p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corAlto}" stroke-width="${(0.95 * u).toFixed(4)}" opacity="0.72" style="pointer-events:none;" />`);
           }
-          // Linha cheia mais forte onde o gesso é realmente cortado / muda de altura!
-          for (const seg of gs.linhas_corte) {
-            p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corCorteG}" stroke-width="${(2.35 * u).toFixed(4)}" stroke-linecap="round" style="pointer-events:none;" />`);
+          // 2º: Gesso Intermediário (pena média, linha cheia)
+          for (const seg of lMedio) {
+            p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corMedio}" stroke-width="${(1.75 * u).toFixed(4)}" stroke-linecap="round" style="pointer-events:none;" />`);
+          }
+          // 3º: Projeções ocultas do gesso (pena bem fina tracejada — fiéis ao detalhamento 1:5!)
+          for (const seg of lProj) {
+            p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corProj}" stroke-width="${(0.85 * u).toFixed(4)}" stroke-dasharray="${(3.8*u).toFixed(4)} ${(2.2*u).toFixed(4)}" opacity="0.88" style="pointer-events:none;" />`);
+          }
+          // 4º: Gesso Mais Baixo (PENA MAIS GROSSA / FORTE, linha cheia — sempre em destaque no topo!)
+          for (const seg of lBaixo) {
+            p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corBaixo}" stroke-width="${(2.90 * u).toFixed(4)}" stroke-linecap="round" style="pointer-events:none;" />`);
           }
         } else if (Array.isArray(gs.poligonos) && gs.poligonos.length > 0) {
           for (const ring of gs.poligonos) {
@@ -1623,13 +1639,17 @@ def _serializar_gessos_para_rcp(dados: dict) -> list[dict]:
             "poligonos": [],
             "led_segs": [],
         }
+        item["ambiente"] = str(g.get("ambiente") or "").strip()
         if _mgl_r is not None and hasattr(_mgl_r, "obter_linhas_tecnicas_planta_gesso"):
             try:
                 lt = _mgl_r.obter_linhas_tecnicas_planta_gesso(g, dados)
-                item["linhas_corte"] = [[list(s[0]), list(s[1])] for s in (lt.get("linhas_corte") or [])]
+                item["linhas_gesso_baixo"] = [[list(s[0]), list(s[1])] for s in (lt.get("linhas_gesso_baixo") or [])]
+                item["linhas_gesso_medio"] = [[list(s[0]), list(s[1])] for s in (lt.get("linhas_gesso_medio") or [])]
+                item["linhas_gesso_alto"] = [[list(s[0]), list(s[1])] for s in (lt.get("linhas_gesso_alto") or [])]
                 item["linhas_projecao"] = [[list(s[0]), list(s[1])] for s in (lt.get("linhas_projecao") or [])]
-                g2 = _mgl_r.obter_geometria_2d_gesso(g, dados)
-                item["poligonos"] = [[list(pt) for pt in ring] for ring in (g2.get("poligonos_gesso") or [])]
+                item["linhas_corte"] = item["linhas_gesso_baixo"]
+                item["poligonos_baixo"] = [[list(pt) for pt in ring] for ring in (lt.get("poligonos_baixo") or [])]
+                item["poligonos"] = item["poligonos_baixo"]
                 item["led_segs"] = []
             except Exception:
                 pass
