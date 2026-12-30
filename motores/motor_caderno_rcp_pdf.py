@@ -211,6 +211,45 @@ def _desenhar_moldura_e_carimbo_a3(
     return x0, y0, x1, y1, cx0, cy_top
 
 
+
+def _desenhar_linhas_gesso_hierarquia_pdf(c, lt: dict, px_fn, py_fn) -> bool:
+    """
+    Desenha o gesso em planta refletida de teto obedecendo rigorosamente à hierarquia de penas ABNT:
+      1) Gesso Mais Alto (`linhas_gesso_alto`): linha cheia FINA (0.50 pt, cinza-azulado);
+      2) Gesso Intermediário (`linhas_gesso_medio`): linha cheia MÉDIA (1.05 pt, azul técnico);
+      3) Projeções Ocultas (`linhas_projecao`): linha TRACEJADA BEM FINA (0.42 pt, vermelho técnico);
+      4) Gesso Mais Baixo (`linhas_gesso_baixo`): linha cheia GROSSA/FORTE (1.75 pt, azul escuro) por cima!
+    """
+    from reportlab.lib import colors
+    desenhou = False
+    c.saveState()
+    c.setStrokeColor(colors.HexColor("#64748b"))
+    c.setLineWidth(0.50)
+    for p1, p2 in lt.get("linhas_gesso_alto") or []:
+        c.line(px_fn(p1[0]), py_fn(p1[1]), px_fn(p2[0]), py_fn(p2[1]))
+        desenhou = True
+    c.setStrokeColor(colors.HexColor("#0369a1"))
+    c.setLineWidth(1.05)
+    for p1, p2 in lt.get("linhas_gesso_medio") or []:
+        c.line(px_fn(p1[0]), py_fn(p1[1]), px_fn(p2[0]), py_fn(p2[1]))
+        desenhou = True
+    c.setStrokeColor(colors.HexColor("#dc2626"))
+    c.setLineWidth(0.42)
+    c.setDash(2.4, 1.6)
+    for p1, p2 in lt.get("linhas_projecao") or []:
+        c.line(px_fn(p1[0]), py_fn(p1[1]), px_fn(p2[0]), py_fn(p2[1]))
+        desenhou = True
+    c.setDash()
+    c.setStrokeColor(colors.HexColor("#1e3a8a"))
+    c.setLineWidth(1.75)
+    c.setLineCap(1)
+    for p1, p2 in lt.get("linhas_gesso_baixo") or []:
+        c.line(px_fn(p1[0]), py_fn(p1[1]), px_fn(p2[0]), py_fn(p2[1]))
+        desenhou = True
+    c.restoreState()
+    return desenhou
+
+
 def _desenhar_simbolo_luminaria_pdf(c, sub: str, x: float, y: float, rot_deg: float, comp_pt: float = 14.0, cor_borda=None):
     from reportlab.lib import colors
     cor_b = cor_borda or colors.HexColor("#b45309")
@@ -433,9 +472,10 @@ def desenhar_prancha_rcp_no_canvas(
     c.setDash()
 
     # 2. Destaque do Forro de Gesso & Sancas / LEDs Indiretos
+    _ambs_gc_pdf = {str(g.get("ambiente") or "").strip() for g in (dados.get("gesso_complexo") or []) if isinstance(g, dict) and g.get("ativo", True) and g.get("ambiente")}
     for a in dados.get("ambientes", []):
         pts_a = a.get("poligono") or []
-        if a.get("tem_gesso", True) and len(pts_a) >= 4:
+        if a.get("tem_gesso", True) and len(pts_a) >= 4 and str(a.get("nome") or "").strip() not in _ambs_gc_pdf:
             c.setStrokeColor(colors.HexColor("#0284c7"))
             c.setFillColor(colors.Color(0.88, 0.96, 1.0, alpha=0.28))
             c.setLineWidth(0.55)
@@ -467,18 +507,7 @@ def desenhar_prancha_rcp_no_canvas(
         if _mgl_pdf is not None and hasattr(_mgl_pdf, "obter_linhas_tecnicas_planta_gesso"):
             try:
                 lt_p = _mgl_pdf.obter_linhas_tecnicas_planta_gesso(gs, dados)
-                c.setStrokeColor(colors.HexColor("#dc2626"))
-                c.setLineWidth(0.45)
-                c.setDash(2.4, 1.6)
-                for p1, p2 in lt_p.get("linhas_projecao") or []:
-                    c.line(tx(p1[0]), ty(p1[1]), tx(p2[0]), ty(p2[1]))
-                    des_pdf = True
-                c.setDash()
-                c.setStrokeColor(colors.HexColor("#1d4ed8"))
-                c.setLineWidth(1.35)
-                for p1, p2 in lt_p.get("linhas_corte") or []:
-                    c.line(tx(p1[0]), ty(p1[1]), tx(p2[0]), ty(p2[1]))
-                    des_pdf = True
+                des_pdf = _desenhar_linhas_gesso_hierarquia_pdf(c, lt_p, tx, ty)
             except Exception:
                 des_pdf = False
         if not des_pdf:
@@ -1333,19 +1362,10 @@ def desenhar_pranchas_gesso_no_canvas(
             path_a.close()
             c.drawPath(path_a, fill=1, stroke=1)
 
-        # Peças de gesso complexo: linha cheia forte (corte visível) + tracejado fino (projeções ocultas) + LED
+        # Peças de gesso complexo: hierarquia completa de penas (Mais Baixo = Grossa, Mais Alto = Fina, Projeções = Tracej. Fina)
         for gs in lista_gs:
             lt_g = mgl.obter_linhas_tecnicas_planta_gesso(gs, dados)
-            c.setStrokeColor(colors.HexColor("#dc2626"))
-            c.setLineWidth(0.50)
-            c.setDash(2.6, 1.7)
-            for s1, s2 in lt_g.get("linhas_projecao") or []:
-                c.line(px(s1[0]), py(s1[1]), px(s2[0]), py(s2[1]))
-            c.setDash()
-            c.setStrokeColor(colors.HexColor("#1d4ed8"))
-            c.setLineWidth(1.50)
-            for s1, s2 in lt_g.get("linhas_corte") or []:
-                c.line(px(s1[0]), py(s1[1]), px(s2[0]), py(s2[1]))
+            _desenhar_linhas_gesso_hierarquia_pdf(c, lt_g, px, py)
             if gs.get("tem_led_indireto") and lt_g.get("led_segmentos"):
                 c.setStrokeColor(colors.HexColor("#d97706"))
                 c.setLineWidth(1.1)
@@ -2291,16 +2311,7 @@ def desenhar_pranchas_iluminacao_ambientes_no_canvas(
         for gs in gessos_amb:
             if _mgl_il is not None and hasattr(_mgl_il, "obter_linhas_tecnicas_planta_gesso"):
                 lt_i = _mgl_il.obter_linhas_tecnicas_planta_gesso(gs, dados)
-                c.setStrokeColor(colors.HexColor("#dc2626"))
-                c.setLineWidth(0.45)
-                c.setDash(2.5, 1.7)
-                for p1, p2 in lt_i.get("linhas_projecao") or []:
-                    c.line(px(p1[0]), py(p1[1]), px(p2[0]), py(p2[1]))
-                c.setDash()
-                c.setStrokeColor(colors.HexColor("#1d4ed8"))
-                c.setLineWidth(1.50)
-                for p1, p2 in lt_i.get("linhas_corte") or []:
-                    c.line(px(p1[0]), py(p1[1]), px(p2[0]), py(p2[1]))
+                _desenhar_linhas_gesso_hierarquia_pdf(c, lt_i, px, py)
 
         c.setFillColor(colors.HexColor("#1e3a8a"))
         c.setFont("Helvetica-Bold", 7.2)

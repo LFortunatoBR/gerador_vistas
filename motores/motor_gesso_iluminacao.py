@@ -822,84 +822,47 @@ def obter_geometria_2d_gesso(gs: dict, dados: dict | None = None) -> dict:
 # (Linha cheia forte = corte/mudança de altura visível | Linhas tracejadas finas = projeções ocultas)
 # ==============================================================================
 
-def _perfil_offsets_planta_gesso(gs: dict) -> tuple[list[float], list[float]]:
-    """
-    Retorna `(offsets_visiveis_m, offsets_ocultos_m)` medidos a partir da borda externa da faixa
-    (a partir do offset da parede, em direção ao centro do ambiente), 100% fiel ao detalhamento
-    construtivo 1:5 do perfil escolhido!
-    Ex. Det. 7 (Nicho Lateral, recuo 15cm, chapa 1.5cm, nicho 11cm):
-      - Visível (linha cheia forte): [0.15] (onde o forro abre / muda de altura)
-      - Ocultas (3 linhas tracejadas finas): [0.165, 0.275, 0.290] (face interna da testeira + 2 faces da divisória do nicho!)
-    """
-    tipo = str(gs.get("tipo_gesso") or OPCOES_TIPO_GESSO[0])
-    esp = _safe_float(gs.get("espessura_placa"), 0.015, 0.008, 0.08)
-    larg_s = _safe_float(gs.get("largura_sanca"), 0.25, 0.015, 3.0)
-    larg_r = _safe_float(gs.get("largura_rasgo_luz"), 0.12, 0.015, 2.5)
-    aba_led = _safe_float(gs.get("largura_aba_led"), 0.07, 0.015, 0.8)
-    larg_n = _safe_float(gs.get("largura_nicho_led"), 0.11, 0.03, 1.0)
-    fechar_n = _safe_bool(gs.get("fechar_nicho_interno", "Det. 7" in tipo), "Det. 7" in tipo)
+def _ret_arestas(x0: float, y0: float, x1: float, y1: float) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    if x1 <= x0 + 0.005 or y1 <= y0 + 0.005:
+        return []
+    a, b, c, d = (round(x0, 4), round(y0, 4)), (round(x1, 4), round(y0, 4)), (round(x1, 4), round(y1, 4)), (round(x0, 4), round(y1, 4))
+    return [(a, b), (b, c), (c, d), (d, a)]
 
-    if "Det. 7" in tipo or ("Invertida" in tipo and fechar_n):
-        d0 = larg_r
-        return [d0], [d0 + esp, d0 + esp + larg_n, d0 + esp + larg_n + esp]
 
-    if "Det. 9" in tipo or "Berços Laterais" in tipo:
-        b_e = _safe_float(gs.get("largura_berco_esq"), 0.10, 0.02, 1.0)
-        b_d = _safe_float(gs.get("largura_berco_dir"), 0.14, 0.02, 1.0)
-        # Borda do rasgo central = 2 linhas cheias fortes; faces externas dos 2 berços + testeiras = projeções ocultas!
-        d_r0 = b_e + esp
-        d_r1 = d_r0 + esp + larg_r
-        d_b1 = d_r1 + esp + b_d
-        return [d_r0 + esp, d_r1], [0.0, d_r0, d_r1 + esp, d_b1, d_b1 + esp]
+def _poly_para_arestas(geom) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    out = []
+    for pg in _iterar_poligonos_sh(geom):
+        try:
+            pg = pg.simplify(1e-4, preserve_topology=True)
+        except Exception:
+            pass
+        coords = list(pg.exterior.coords)
+        for k in range(len(coords) - 1):
+            p1, p2 = coords[k], coords[k + 1]
+            if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 0.005:
+                out.append(((round(float(p1[0]), 4), round(float(p1[1]), 4)), (round(float(p2[0]), 4), round(float(p2[1]), 4))))
+        for intr in pg.interiors:
+            ci = list(intr.coords)
+            for k in range(len(ci) - 1):
+                p1, p2 = ci[k], ci[k + 1]
+                if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 0.005:
+                    out.append(((round(float(p1[0]), 4), round(float(p1[1]), 4)), (round(float(p2[0]), 4), round(float(p2[1]), 4))))
+    return out
 
-    if "Det. 1 — Hall" in tipo or "Moldura Suspensa" in tipo:
-        qtd_m = _safe_int(gs.get("qtd_molduras"), 2, 1, 6)
-        w_m = max(0.12, larg_s)
-        vao_m = _safe_float(gs.get("vao_entre_molduras"), 0.30, 0.05, 3.0)
-        vis, ocu = [], []
-        for im in range(qtd_m):
-            x0 = im * (w_m + vao_m)
-            x1 = x0 + w_m
-            vis.extend([x0, x1])
-            ocu.extend([x0 + esp, x1 - esp])
-            if _safe_bool(gs.get("tem_haste_central", True), True):
-                xm = 0.5 * (x0 + x1)
-                ocu.extend([xm - esp * 0.5, xm + esp * 0.5])
-        if _safe_bool(gs.get("rebaixo_lateral_ativo", True), True):
-            xr = qtd_m * w_m + max(0, qtd_m - 1) * vao_m + _safe_float(gs.get("vao_moldura_rebaixo"), 0.20, 0.04, 2.0)
-            vis.append(xr)
-            ocu.append(xr + esp)
-        return vis, ocu
 
-    if "Elevação" in tipo:
-        return [0.0, larg_r], [esp, max(esp, larg_r - esp)]
-
-    if "Escamas" in tipo or "Inclinadas" in tipo:
-        n_e = _safe_int(gs.get("qtd_escamas"), 3, 2, 8)
-        w_e = _safe_float(gs.get("largura_escama"), 0.50, 0.15, 2.0)
-        vis = [i * w_e for i in range(n_e + 1)]
-        ocu = [i * w_e - 0.08 for i in range(1, n_e)]
-        return vis, ocu
-
-    if "Invertida" in tipo or "Cortineiro" in tipo or "Tabica" in tipo:
-        vis = [larg_r]
-        ocu = [larg_r + esp]
-        if abs(_safe_float(gs.get("altura_forro_principal"), 2.65) - _safe_float(gs.get("altura_z"), 2.65)) > 0.008 and larg_s > larg_r + 0.02:
-            vis.append(larg_s)
-            ocu.append(larg_s + esp)
-        return vis, ocu
-
-    if "Aberta" in tipo:
-        return [larg_s], [max(0.01, larg_s - esp), max(0.01, larg_s - esp - aba_led)]
-
-    if "Ilha" in tipo or "Flutuante" in tipo:
-        return [0.0], [aba_led]
-
-    if "Canaleta" in tipo or "Rasgo" in tipo:
-        return [0.0, larg_s], [max(0.0, -esp), larg_s + esp]
-
-    # Sanca Fechada
-    return [larg_s], [max(0.01, larg_s - esp)]
+def _dedup_segmentos_2d(segs: list[tuple[tuple[float, float], tuple[float, float]]]) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    vistos = set()
+    out = []
+    for p1, p2 in segs:
+        if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) < 0.005:
+            continue
+        k1 = (round(p1[0], 3), round(p1[1], 3))
+        k2 = (round(p2[0], 3), round(p2[1], 3))
+        chave = (k1, k2) if k1 <= k2 else (k2, k1)
+        if chave not in vistos:
+            vistos.add(chave)
+            out.append(((round(p1[0], 4), round(p1[1], 4)), (round(p2[0], 4), round(p2[1], 4))))
+    return out
 
 
 def _segmentos_paralelos_retangulo_lados(
@@ -909,7 +872,7 @@ def _segmentos_paralelos_retangulo_lados(
     eh_ilha: bool = False,
 ) -> list[tuple[tuple[float, float], tuple[float, float]]]:
     """
-    Gera segmentos contínuos com cantos em esquadria (miter perfeitamente unido em L, U ou 4 lados!)
+    Gera segmentos contínuos com cantos em esquadria (miter perfeitamente unido em L, U ou 4 lados)
     a uma distância `dist_m` para dentro do retângulo `(rx0, ry0, rx1, ry1)`.
     """
     d = max(0.0, float(dist_m))
@@ -918,117 +881,436 @@ def _segmentos_paralelos_retangulo_lados(
         y0, y1 = ry0 + d, ry1 - d
         if x1 <= x0 + 0.02 or y1 <= y0 + 0.02:
             return []
-        return [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))]
+        return _ret_arestas(x0, y0, x1, y1)
 
     segs = []
-    # Coordenadas com recuo de canto somente nos lados vizinhos ativos!
     xa = rx0 + (d if lo else 0.0)
     xb = rx1 - (d if ll else 0.0)
     ya = ry0 + (d if ls else 0.0)
     yb = ry1 - (d if ln else 0.0)
 
-    if ln and yb > ry0 + 0.01 and xb > xa + 0.01:
+    if ln and yb > ry0 + 0.008 and xb > xa + 0.008:
         segs.append(((round(xa, 4), round(yb, 4)), (round(xb, 4), round(yb, 4))))
-    if ls and ya < ry1 - 0.01 and xb > xa + 0.01:
+    if ls and ya < ry1 - 0.008 and xb > xa + 0.008:
         segs.append(((round(xa, 4), round(ya, 4)), (round(xb, 4), round(ya, 4))))
-    if ll and xb > rx0 + 0.01 and yb > ya + 0.01:
+    if ll and xb > rx0 + 0.008 and yb > ya + 0.008:
         segs.append(((round(xb, 4), round(ya, 4)), (round(xb, 4), round(yb, 4))))
-    if lo and xa < rx1 - 0.01 and yb > ya + 0.01:
+    if lo and xa < rx1 - 0.008 and yb > ya + 0.008:
         segs.append(((round(xa, 4), round(ya, 4)), (round(xa, 4), round(yb, 4))))
     return segs
 
 
+def _perfil_offsets_planta_gesso(gs: dict) -> tuple[list[float], list[float]]:
+    """Compatibilidade: retorna `(offsets_visiveis_m, offsets_ocultos_m)` para a peça."""
+    tipo = str(gs.get("tipo_gesso") or OPCOES_TIPO_GESSO[0])
+    esp = _safe_float(gs.get("espessura_placa"), 0.015, 0.008, 0.08)
+    larg_s = _safe_float(gs.get("largura_sanca"), 0.25, 0.015, 3.0)
+    larg_r = _safe_float(gs.get("largura_rasgo_luz"), 0.12, 0.015, 2.5)
+    aba_led = _safe_float(gs.get("largura_aba_led"), 0.07, 0.015, 0.8)
+    larg_n = _safe_float(gs.get("largura_nicho_led"), 0.11, 0.03, 1.0)
+    fechar_n = _safe_bool(gs.get("fechar_nicho_interno", "Det. 7" in tipo), "Det. 7" in tipo)
+
+    if "Det. 7" in tipo or ("Invertida" in tipo and fechar_n):
+        return [larg_r], [larg_r + esp, larg_r + esp + larg_n, larg_r + esp + larg_n + esp]
+    if "Det. 9" in tipo or "Berços Laterais" in tipo:
+        b_e = _safe_float(gs.get("largura_berco_esq"), 0.10, 0.02, 1.0)
+        b_d = _safe_float(gs.get("largura_berco_dir"), 0.14, 0.02, 1.0)
+        d_r0 = b_e + esp
+        d_r1 = d_r0 + esp + larg_r
+        d_b1 = d_r1 + esp + b_d
+        return [d_r0 + esp, d_r1], [0.0, d_r0, d_r1 + esp, d_b1, d_b1 + esp]
+    if "Det. 1 — Hall" in tipo or "Moldura Suspensa" in tipo:
+        qtd_m = _safe_int(gs.get("qtd_molduras"), 2, 1, 6)
+        w_m = max(0.12, larg_s)
+        vao_m = _safe_float(gs.get("vao_entre_molduras"), 0.30, 0.05, 3.0)
+        vis, ocu = [], []
+        for im in range(qtd_m):
+            x0, x1 = im * (w_m + vao_m), im * (w_m + vao_m) + w_m
+            vis.extend([x0, x1]); ocu.extend([x0 + esp, x1 - esp])
+            if _safe_bool(gs.get("tem_haste_central", True), True):
+                xm = 0.5 * (x0 + x1)
+                ocu.extend([xm - esp * 0.5, xm + esp * 0.5])
+        return vis, ocu
+    if "Elevação" in tipo:
+        return [0.0, larg_r], [esp, max(esp, larg_r - esp)]
+    if "Escamas" in tipo or "Inclinadas" in tipo:
+        n_e = _safe_int(gs.get("qtd_escamas"), 3, 2, 8)
+        w_e = _safe_float(gs.get("largura_escama"), 0.50, 0.15, 2.0)
+        return [i * w_e for i in range(n_e + 1)], [i * w_e - 0.08 for i in range(1, n_e)]
+    if "Invertida" in tipo or "Cortineiro" in tipo or "Tabica" in tipo:
+        return [larg_r], [larg_r + esp]
+    if "Aberta" in tipo:
+        return [larg_s], [max(0.01, larg_s - esp), max(0.01, larg_s - esp - aba_led)]
+    if "Ilha" in tipo or "Flutuante" in tipo:
+        return [0.0], [aba_led]
+    if "Canaleta" in tipo or "Rasgo" in tipo:
+        return [0.0, larg_s], [larg_s + esp]
+    return [larg_s], [max(0.01, larg_s - esp)]
+
+
 def obter_linhas_tecnicas_planta_gesso(gs: dict, dados: dict | None = None) -> dict:
     """
-    Calcula as linhas técnicas exatas do gesso em planta baixa / RCP fiéis ao detalhamento construtivo:
-    - `linhas_corte`: lista de segmentos `((x1,y1),(x2,y2))` em **linha cheia mais forte**
-      (borda real onde o gesso é cortado / há mudança de altura visível olhando para cima);
-    - `linhas_projecao`: lista de segmentos `((x1,y1),(x2,y2))` em **linha tracejada mais fina**
-      (projeções ocultas das faces internas de testeiras, divisórias de nicho e abas acima do forro);
-    - `led_segmentos`: eixo exato da luminária/fita LED/tubular no berço.
+    Motor de representação gráfica ABNT NBR 6492 para Planta Refletida de Teto (RCP),
+    fiel ao detalhamento construtivo 1:5 de TODOS os perfis de gesso:
+      - `linhas_gesso_baixo` (PENA MAIS GROSSA, linha cheia): perímetro completo e todas as
+        linhas de mudança de altura do **plano de gesso mais baixo** (menor cota Z = mais próximo
+        do observador olhando para cima).
+        Ex. Banheiro em L (Det. 7, Norte + Leste com recuo 15 cm, Sul e Oeste colados):
+        linhas mais grossas a 15 cm da parede Norte, 15 cm da parede Leste, colado na parede Sul
+        e colado na parede Oeste!
+      - `linhas_gesso_medio` (PENA MÉDIA, linha cheia): planos de gesso intermediários (quando há 3 níveis).
+      - `linhas_gesso_alto`  (PENA MAIS FINA, linha cheia): contornos visíveis do **gesso mais alto**
+        (ex.: Forro Técnico visto pela abertura de 15 cm, ou forro principal mais alto).
+      - `linhas_projecao`    (PENA BEM FINA TRACEJADA): todas as projeções ocultas acima do forro
+        mais baixo (faces internas de testeiras, divisórias de nicho, abas de berço LED e hastes).
+      - `led_segmentos`: eixo exato da luminária dentro do nicho/berço/calha.
     """
     dados_r = dados or {}
     gs_n = normalizar_gesso_complexo(dict(gs), dados=dados_r)
     tipo = gs_n["tipo_gesso"]
     modo = gs_n["modo_geometria"]
     eh_ilha = ("Ilha" in tipo) or ("Flutuante" in tipo)
+    esp = gs_n["espessura_placa"]
+    larg_s = gs_n["largura_sanca"]
+    larg_r = gs_n["largura_rasgo_luz"]
+    aba_led = gs_n["largura_aba_led"]
+    larg_n = gs_n["largura_nicho_led"]
+    fechar_n = gs_n["fechar_nicho_interno"] or ("Det. 7" in tipo)
+    z_forro = gs_n["altura_forro_principal"]
+    z_inf = gs_n["altura_z"]
+
     ax0, ay0, ax1, ay1, pts_amb = _bounds_do_ambiente(dados_r, gs_n["ambiente"])
-    d_vis, d_ocu = _perfil_offsets_planta_gesso(gs_n)
+    poly_amb = None
+    try:
+        if len(pts_amb) >= 3:
+            poly_amb = Polygon(pts_amb)
+            if not poly_amb.is_valid:
+                poly_amb = poly_amb.buffer(0)
+    except Exception:
+        poly_amb = None
+    if poly_amb is None or poly_amb.is_empty:
+        poly_amb = box(ax0, ay0, ax1, ay1)
+
     g2 = obter_geometria_2d_gesso(gs_n, dados_r)
+    rx0, ry0, rx1, ry1 = g2["quadro_ref"]
 
-    linhas_corte: list[tuple[tuple[float, float], tuple[float, float]]] = []
-    linhas_projecao: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    linhas_baixo: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    linhas_medio: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    linhas_alto: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    linhas_proj: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    poligonos_baixo: list[list[tuple[float, float]]] = []
+    led_segs_out = list(g2["led_segmentos"])
 
-    if modo in (OPCOES_MODO_GEOMETRIA_GESSO[0], OPCOES_MODO_GEOMETRIA_GESSO[1]):
-        rx0, ry0, rx1, ry1 = g2["quadro_ref"]
-        ln = gs_n["lado_norte"]
-        ls = gs_n["lado_sul"]
-        ll = gs_n["lado_leste"]
-        lo = gs_n["lado_oeste"]
-        if not eh_ilha and not any((ln, ls, ll, lo)):
-            ln = True
+    ln, ls, ll, lo = gs_n["lado_norte"], gs_n["lado_sul"], gs_n["lado_leste"], gs_n["lado_oeste"]
+    if not eh_ilha and not any((ln, ls, ll, lo)):
+        ln = True
 
-        # Se houve offset > 0 da parede em sanca invertida/nicho, a borda externa (d=0) também é corte visível!
-        if not eh_ilha and ("Invertida" in tipo or "Det. 7" in tipo or "Cortineiro" in tipo or "Tabica" in tipo):
-            off_n = gs_n["offset_norte"] if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else 0.0
-            off_s = gs_n["offset_sul"] if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else 0.0
-            off_l = gs_n["offset_leste"] if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else 0.0
-            off_o = gs_n["offset_oeste"] if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else 0.0
-            if ln and off_n > 0.008:
-                linhas_corte.append(((round(rx0, 4), round(ry1, 4)), (round(rx1, 4), round(ry1, 4))))
-            if ls and off_s > 0.008:
-                linhas_corte.append(((round(rx0, 4), round(ry0, 4)), (round(rx1, 4), round(ry0, 4))))
-            if ll and off_l > 0.008:
-                linhas_corte.append(((round(rx1, 4), round(ry0, 4)), (round(rx1, 4), round(ry1, 4))))
-            if lo and off_o > 0.008:
-                linhas_corte.append(((round(rx0, 4), round(ry0, 4)), (round(rx0, 4), round(ry1, 4))))
+    off_n = gs_n["offset_norte"] if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else 0.0
+    off_s = gs_n["offset_sul"] if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else 0.0
+    off_l = gs_n["offset_leste"] if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else 0.0
+    off_o = gs_n["offset_oeste"] if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else 0.0
 
-        for dv in d_vis:
-            linhas_corte.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, dv, eh_ilha=eh_ilha))
-        for do in d_ocu:
-            linhas_projecao.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, do, eh_ilha=eh_ilha))
-
-    elif modo == OPCOES_MODO_GEOMETRIA_GESSO[2]:
+    # ==========================================================================
+    # A) MODO POLÍGONO REAL DO AMBIENTE (4, 5, 6+ PAREDES) — GEOMETRIA EXATA SHAPELY
+    # ==========================================================================
+    if modo == OPCOES_MODO_GEOMETRIA_GESSO[2]:
         arestas_amb = _extrair_arestas_poligono_ambiente(pts_amb)
         cfg_arestas = gs_n.get("arestas_config") or []
         off_poly = gs_n["offset_poligono_m"]
-        for idx_a, ar in enumerate(arestas_amb):
-            cf = cfg_arestas[idx_a] if (idx_a < len(cfg_arestas) and isinstance(cfg_arestas[idx_a], dict)) else {}
-            if not _safe_bool(cf.get("ativo", True), True):
-                continue
-            off_a = _safe_float(cf.get("offset_m"), off_poly, 0.0, 5.0)
-            p1, p2 = ar["p1"], ar["p2"]
-            nx, ny = ar["nx"], ar["ny"]
-            if off_a > 0.008 and ("Invertida" in tipo or "Det. 7" in tipo):
-                linhas_corte.append(((round(p1[0] + nx * off_a, 4), round(p1[1] + ny * off_a, 4)), (round(p2[0] + nx * off_a, 4), round(p2[1] + ny * off_a, 4))))
-            for dv in d_vis:
-                dt = off_a + dv
-                linhas_corte.append(((round(p1[0] + nx * dt, 4), round(p1[1] + ny * dt, 4)), (round(p2[0] + nx * dt, 4), round(p2[1] + ny * dt, 4))))
+
+        if eh_ilha:
+            sh_ilha = unary_union([Polygon(r) for r in g2["poligonos_gesso"] if len(r) >= 3]) if g2["poligonos_gesso"] else None
+            if sh_ilha is not None and not sh_ilha.is_empty:
+                linhas_baixo.extend(_poly_para_arestas(sh_ilha))
+                poligonos_baixo = [list(pg.exterior.coords) for pg in _iterar_poligonos_sh(sh_ilha)]
+                try:
+                    p_in_led = sh_ilha.buffer(-aba_led, join_style=2)
+                    linhas_proj.extend(_poly_para_arestas(p_in_led))
+                except Exception:
+                    pass
+            linhas_alto.extend(_poly_para_arestas(poly_amb))
+        elif "Aberta" in tipo or "Fechada" in tipo or "Moldura" in tipo:
+            sh_sanca = unary_union([Polygon(r) for r in g2["poligonos_gesso"] if len(r) >= 3]) if g2["poligonos_gesso"] else None
+            if sh_sanca is not None and not sh_sanca.is_empty:
+                linhas_baixo.extend(_poly_para_arestas(sh_sanca))
+                poligonos_baixo = [list(pg.exterior.coords) for pg in _iterar_poligonos_sh(sh_sanca)]
+                sh_alto = poly_amb.difference(sh_sanca)
+                linhas_alto.extend(_poly_para_arestas(sh_alto))
+            else:
+                linhas_baixo.extend(_poly_para_arestas(poly_amb))
+            _, d_ocu = _perfil_offsets_planta_gesso(gs_n)
+            for idx_a, ar in enumerate(arestas_amb):
+                cf = cfg_arestas[idx_a] if (idx_a < len(cfg_arestas) and isinstance(cfg_arestas[idx_a], dict)) else {}
+                if not _safe_bool(cf.get("ativo", True), True):
+                    continue
+                off_a = _safe_float(cf.get("offset_m"), off_poly, 0.0, 5.0)
+                for do in d_ocu:
+                    dt = off_a + do
+                    linhas_proj.append(((ar["p1"][0] + ar["nx"] * dt, ar["p1"][1] + ar["ny"] * dt), (ar["p2"][0] + ar["nx"] * dt, ar["p2"][1] + ar["ny"] * dt)))
+        else:
+            # Det. 7 / Invertida / Cortineiro / Tabica: subtrai os rasgos do polígono real do ambiente!
+            faixas_rasgo = []
+            for idx_a, ar in enumerate(arestas_amb):
+                cf = cfg_arestas[idx_a] if (idx_a < len(cfg_arestas) and isinstance(cfg_arestas[idx_a], dict)) else {}
+                if not _safe_bool(cf.get("ativo", True), True):
+                    continue
+                off_a = _safe_float(cf.get("offset_m"), off_poly, 0.0, 5.0)
+                fr = _faixa_ao_longo_aresta(ar["p1"], ar["p2"], ar["nx"], ar["ny"], off_a, larg_r)
+                if fr is not None:
+                    faixas_rasgo.append(fr)
+            if faixas_rasgo:
+                sh_rasgos = unary_union(faixas_rasgo).intersection(poly_amb)
+                sh_baixo = poly_amb.difference(sh_rasgos)
+                linhas_baixo.extend(_poly_para_arestas(sh_baixo))
+                poligonos_baixo = [list(pg.exterior.coords) for pg in _iterar_poligonos_sh(sh_baixo)]
+                linhas_alto.extend(_poly_para_arestas(sh_rasgos))
+            else:
+                linhas_baixo.extend(_poly_para_arestas(poly_amb))
+            _, d_ocu = _perfil_offsets_planta_gesso(gs_n)
+            for idx_a, ar in enumerate(arestas_amb):
+                cf = cfg_arestas[idx_a] if (idx_a < len(cfg_arestas) and isinstance(cfg_arestas[idx_a], dict)) else {}
+                if not _safe_bool(cf.get("ativo", True), True):
+                    continue
+                off_a = _safe_float(cf.get("offset_m"), off_poly, 0.0, 5.0)
+                for do in d_ocu:
+                    dt = off_a + do
+                    linhas_proj.append(((ar["p1"][0] + ar["nx"] * dt, ar["p1"][1] + ar["ny"] * dt), (ar["p2"][0] + ar["nx"] * dt, ar["p2"][1] + ar["ny"] * dt)))
+
+    # ==========================================================================
+    # B) MODOS POR PAREDES (OFFSETS INDIVIDUAIS) E COORDENADAS EXATAS (X, Y)
+    # ==========================================================================
+    elif modo in (OPCOES_MODO_GEOMETRIA_GESSO[0], OPCOES_MODO_GEOMETRIA_GESSO[1]):
+        # 1. DET. 7 (NICHO LATERAL) / SANCA INVERTIDA / CORTINEIRO / TABICA
+        if "Det. 7" in tipo or "Invertida" in tipo or "Cortineiro" in tipo or "Tabica" in tipo:
+            # Limites exatos da placa principal do gesso (recuada `larg_r` nos lados ativos, COLADA na parede nos inativos!)
+            dn_r = (off_n + larg_r) if ln else 0.0
+            ds_r = (off_s + larg_r) if ls else 0.0
+            dl_r = (off_l + larg_r) if ll else 0.0
+            do_r = (off_o + larg_r) if lo else 0.0
+
+            x_b0 = (rx0 + larg_r if lo else rx0) if modo == OPCOES_MODO_GEOMETRIA_GESSO[1] else (ax0 + do_r)
+            x_b1 = (rx1 - larg_r if ll else rx1) if modo == OPCOES_MODO_GEOMETRIA_GESSO[1] else (ax1 - dl_r)
+            y_b0 = (ry0 + larg_r if ls else ry0) if modo == OPCOES_MODO_GEOMETRIA_GESSO[1] else (ay0 + ds_r)
+            y_b1 = (ry1 - larg_r if ln else ry1) if modo == OPCOES_MODO_GEOMETRIA_GESSO[1] else (ay1 - dn_r)
+
+            tem_degrau = (abs(z_forro - z_inf) > 0.008) and (larg_s > larg_r + 0.02)
+            sh_rasgos_l = []
+            if ln:
+                sh_rasgos_l.append(box(ax0 if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else rx0, y_b1, ax1 if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else rx1, y_b1 + larg_r))
+            if ls:
+                sh_rasgos_l.append(box(ax0 if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else rx0, y_b0 - larg_r, ax1 if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else rx1, y_b0))
+            if ll:
+                sh_rasgos_l.append(box(x_b1, ay0 if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else ry0, x_b1 + larg_r, ay1 if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else ry1))
+            if lo:
+                sh_rasgos_l.append(box(x_b0 - larg_r, ay0 if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else ry0, x_b0, ay1 if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else ry1))
+
+            sh_placa_in = box(x_b0, y_b0, x_b1, y_b1) if (x_b1 > x_b0 + 0.02 and y_b1 > y_b0 + 0.02) else None
+            if sh_placa_in is not None:
+                if tem_degrau:
+                    # 3 níveis: faixa rebaixada (mais baixa = GROSSA), forro central (MÉDIA), fundo rasgo (FINA)!
+                    w_reb = max(0.02, larg_s - larg_r)
+                    x_c0 = x_b0 + (w_reb if lo else 0.0)
+                    x_c1 = x_b1 - (w_reb if ll else 0.0)
+                    y_c0 = y_b0 + (w_reb if ls else 0.0)
+                    y_c1 = y_b1 - (w_reb if ln else 0.0)
+                    sh_centro = box(x_c0, y_c0, x_c1, y_c1) if (x_c1 > x_c0 + 0.02 and y_c1 > y_c0 + 0.02) else None
+                    sh_faixa_baixa = sh_placa_in.difference(sh_centro) if sh_centro is not None else sh_placa_in
+                    linhas_baixo.extend(_poly_para_arestas(sh_faixa_baixa))
+                    poligonos_baixo = [list(pg.exterior.coords) for pg in _iterar_poligonos_sh(sh_faixa_baixa)]
+                    if sh_centro is not None:
+                        linhas_medio.extend(_poly_para_arestas(sh_centro))
+                else:
+                    # 2 níveis (ex.: Det. 7 em L): TODO o contorno da placa mais baixa (+2.50m) em PENA GROSSA!
+                    # Norte a 15cm, Leste a 15cm, Sul colado na parede, Oeste colado na parede!
+                    linhas_baixo.extend(_ret_arestas(x_b0, y_b0, x_b1, y_b1))
+                    poligonos_baixo = [[(x_b0, y_b0), (x_b1, y_b0), (x_b1, y_b1), (x_b0, y_b1), (x_b0, y_b0)]]
+
+            # Faixas coladas nas paredes quando offset > 0 (mesma altura do forro principal)
+            if modo == OPCOES_MODO_GEOMETRIA_GESSO[0]:
+                dest_off = linhas_medio if tem_degrau else linhas_baixo
+                if ln and off_n > 0.008:
+                    dest_off.extend(_ret_arestas(ax0, ay1 - off_n, ax1, ay1))
+                    linhas_proj.extend(_segmentos_paralelos_retangulo_lados(ax0, ay0, ax1, ay1, True, False, False, False, max(0.005, off_n - esp)))
+                if ls and off_s > 0.008:
+                    dest_off.extend(_ret_arestas(ax0, ay0, ax1, ay0 + off_s))
+                    linhas_proj.extend(_segmentos_paralelos_retangulo_lados(ax0, ay0, ax1, ay1, False, True, False, False, max(0.005, off_s - esp)))
+                if ll and off_l > 0.008:
+                    dest_off.extend(_ret_arestas(ax1 - off_l, ay0, ax1, ay1))
+                    linhas_proj.extend(_segmentos_paralelos_retangulo_lados(ax0, ay0, ax1, ay1, False, False, True, False, max(0.005, off_l - esp)))
+                if lo and off_o > 0.008:
+                    dest_off.extend(_ret_arestas(ax0, ay0, ax0 + off_o, ay1))
+                    linhas_proj.extend(_segmentos_paralelos_retangulo_lados(ax0, ay0, ax1, ay1, False, False, False, True, max(0.005, off_o - esp)))
+
+            # Gesso MAIS ALTO (Forro Técnico / Fundo do Rasgo) -> PENA MAIS FINA (cheia)!
+            if sh_rasgos_l:
+                sh_r_un = unary_union(sh_rasgos_l).intersection(box(ax0, ay0, ax1, ay1))
+                linhas_alto.extend(_poly_para_arestas(sh_r_un))
+
+            # Projeções ocultas (TRACEJADO BEM FINO): face interna da testeira (+esp) e divisória do nicho (Det. 7)!
+            _, d_ocu = _perfil_offsets_planta_gesso(gs_n)
+            if tem_degrau:
+                d_ocu = list(d_ocu) + [larg_s + esp]
             for do in d_ocu:
-                dt = off_a + do
-                linhas_projecao.append(((round(p1[0] + nx * dt, 4), round(p1[1] + ny * dt, 4)), (round(p2[0] + nx * dt, 4), round(p2[1] + ny * dt, 4))))
+                linhas_proj.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, do, eh_ilha=False))
+
+            # Eixo exato da luminária dentro do nicho fechado (Det. 7) — centrado em 15 + 1.5 + 5.5 = 22.0 cm!
+            if fechar_n:
+                d_led = max(0.02, larg_r + esp + larg_n * 0.5 + (gs_n["desloc_lum_x_cm"] / 100.0))
+                led_segs_out = _segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, d_led, eh_ilha=False)
+
+        # 2. SANCA ABERTA / SANCA FECHADA (Sanca é MAIS BAIXA = GROSSA; forro central é MAIS ALTO = FINA!)
+        elif "Aberta" in tipo or "Fechada" in tipo or "Moldura" in tipo:
+            sh_sancas = []
+            if ln: sh_sancas.append(box(rx0, ry1 - larg_s, rx1, ry1))
+            if ls: sh_sancas.append(box(rx0, ry0, rx1, ry0 + larg_s))
+            if ll: sh_sancas.append(box(rx1 - larg_s, ry0, rx1, ry1))
+            if lo: sh_sancas.append(box(rx0, ry0, rx0 + larg_s, ry1))
+            if sh_sancas:
+                sh_sb = unary_union(sh_sancas)
+                linhas_baixo.extend(_poly_para_arestas(sh_sb))
+                poligonos_baixo = [list(pg.exterior.coords) for pg in _iterar_poligonos_sh(sh_sb)]
+                sh_alto = box(ax0, ay0, ax1, ay1).difference(sh_sb)
+                linhas_alto.extend(_poly_para_arestas(sh_alto))
+            _, d_ocu = _perfil_offsets_planta_gesso(gs_n)
+            for do in d_ocu:
+                linhas_proj.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, do, eh_ilha=False))
+
+        # 3. ILHA FLUTUANTE (Ilha é MAIS BAIXA = GROSSA; forro principal nas paredes é MAIS ALTO = FINA!)
+        elif eh_ilha:
+            linhas_baixo.extend(_ret_arestas(rx0, ry0, rx1, ry1))
+            poligonos_baixo = [[(rx0, ry0), (rx1, ry0), (rx1, ry1), (rx0, ry1), (rx0, ry0)]]
+            linhas_alto.extend(_ret_arestas(ax0, ay0, ax1, ay1))
+            linhas_proj.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, True, True, True, True, aba_led, eh_ilha=True))
+
+        # 4. DET. 9 — RASGO CENTRAL DUPLO C/ BERÇOS LATERAIS
+        elif "Det. 9" in tipo or "Berços Laterais" in tipo:
+            b_e = gs_n["largura_berco_esq"]
+            b_d = gs_n["largura_berco_dir"]
+            d_r0 = b_e + esp
+            d_r1 = d_r0 + esp + larg_r
+            d_b1 = d_r1 + esp + b_d
+            # Forro padrão (mais baixo) = paredes do ambiente + as 2 bordas do rasgo central!
+            linhas_baixo.extend(_ret_arestas(ax0, ay0, ax1, ay1))
+            for dv in (d_r0 + esp, d_r1):
+                linhas_baixo.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, dv, eh_ilha=False))
+            # Projeções ocultas dos 2 berços e testeiras
+            for do in (0.0, d_r0, d_r1 + esp, d_b1, d_b1 + esp):
+                linhas_proj.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, do, eh_ilha=False))
+            # Luminárias nos 2 berços
+            led_segs_out = (
+                _segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, max(0.02, esp + b_e * 0.5))
+                + _segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, max(0.02, d_r1 + esp + b_d * 0.5))
+            )
+
+        # 5. DET. 1 — MOLDURA SUSPENSA DUPLA / CALHA EM T (HALL + PENDENTE)
+        elif "Det. 1 — Hall" in tipo or "Moldura Suspensa" in tipo:
+            qtd_m = gs_n["qtd_molduras"]
+            w_m = max(0.12, larg_s)
+            vao_m = gs_n["vao_entre_molduras"]
+            # Forro Técnico (mais alto) nas paredes do ambiente
+            linhas_alto.extend(_ret_arestas(ax0, ay0, ax1, ay1))
+            # Cada moldura suspensa é o gesso MAIS BAIXO (pena mais grossa!)
+            for im in range(qtd_m):
+                d0 = im * (w_m + vao_m)
+                d1 = d0 + w_m
+                linhas_baixo.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, d0, eh_ilha=False))
+                linhas_baixo.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, d1, eh_ilha=False))
+                linhas_proj.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, d0 + esp, eh_ilha=False))
+                linhas_proj.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, max(0.01, d1 - esp), eh_ilha=False))
+                if gs_n["tem_haste_central"]:
+                    dm = 0.5 * (d0 + d1)
+                    linhas_proj.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, max(0.01, dm - esp * 0.5), eh_ilha=False))
+                    linhas_proj.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, dm + esp * 0.5, eh_ilha=False))
+            # Rebaixo lateral do apartamento (intermediário se desnível > 0, senão mais baixo)
+            if gs_n["rebaixo_lateral_ativo"]:
+                d_reb = qtd_m * w_m + max(0, qtd_m - 1) * vao_m + gs_n["vao_moldura_rebaixo"]
+                alvo_reb = linhas_medio if gs_n["desnivel_rebaixo_lateral"] > 0.005 else linhas_baixo
+                alvo_reb.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, d_reb, eh_ilha=False))
+                linhas_proj.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, d_reb + esp, eh_ilha=False))
+
+        # 6. DET. 1 — RECORTE / ELEVAÇÃO P/ PENDENTE (+5cm)
+        elif "Elevação" in tipo:
+            # Forro atual (mais baixo) = paredes do ambiente + contorno do recorte
+            linhas_baixo.extend(_ret_arestas(ax0, ay0, ax1, ay1))
+            linhas_baixo.extend(_ret_arestas(rx0, ry0, rx1, ry1))
+            # Chapa elevada (+5cm, mais alta) = linha interna fina
+            linhas_alto.extend(_ret_arestas(rx0 + esp, ry0 + esp, rx1 - esp, ry1 - esp))
+            # Caixão estrutural oculto acima do forro
+            linhas_proj.extend(_ret_arestas(max(ax0, rx0 - esp), max(ay0, ry0 - esp), min(ax1, rx1 + esp), min(ay1, ry1 + esp)))
+
+        # 7. DET. 8 — CHAPAS INCLINADAS EM ESCAMAS C/ PLAFON
+        elif "Escamas" in tipo or "Inclinadas" in tipo:
+            n_e = gs_n["qtd_escamas"]
+            w_e = gs_n["largura_escama"]
+            linhas_baixo.extend(_ret_arestas(ax0, ay0, ax1, ay1))
+            linhas_baixo.extend(_ret_arestas(rx0, ry0, rx1, ry1))
+            # Linhas de transição de cada escama ao longo do maior eixo do recorte
+            horiz = (rx1 - rx0) >= (ry1 - ry0)
+            for ie in range(1, n_e):
+                if horiz:
+                    xe = rx0 + (ie / n_e) * (rx1 - rx0)
+                    linhas_baixo.append(((round(xe, 4), round(ry0, 4)), (round(xe, 4), round(ry1, 4))))
+                    linhas_proj.append(((round(max(rx0, xe - 0.08), 4), round(ry0, 4)), (round(max(rx0, xe - 0.08), 4), round(ry1, 4))))
+                else:
+                    ye = ry0 + (ie / n_e) * (ry1 - ry0)
+                    linhas_baixo.append(((round(rx0, 4), round(ye, 4)), (round(rx1, 4), round(ye, 4))))
+                    linhas_proj.append(((round(rx0, 4), round(max(ry0, ye - 0.08), 4)), (round(rx1, 4), round(max(ry0, ye - 0.08), 4))))
+
+        # 8. RASGO / CANALETA EMBUTIDA
+        else:
+            linhas_baixo.extend(_ret_arestas(ax0, ay0, ax1, ay1))
+            for dv in (0.0, larg_s):
+                linhas_baixo.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, dv, eh_ilha=False))
+            linhas_proj.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, larg_s + esp, eh_ilha=False))
+
+    # ==========================================================================
+    # C) MODO TRAÇADO LIVRE (VÉRTICES X, Y)
+    # ==========================================================================
     else:
-        # Traçado livre: bordas externas como linha de corte visível e eixo/abas como projeção
+        linhas_alto.extend(_poly_para_arestas(poly_amb))
         for ring in g2["poligonos_gesso"]:
             for k in range(len(ring) - 1):
-                linhas_corte.append((ring[k], ring[k + 1]))
+                linhas_baixo.append((ring[k], ring[k + 1]))
         for ring_r in g2["poligonos_rasgo"]:
             for k in range(len(ring_r) - 1):
-                linhas_projecao.append((ring_r[k], ring_r[k + 1]))
+                linhas_proj.append((ring_r[k], ring_r[k + 1]))
 
-    # Calcula o eixo real da luminária no nicho/berço (para Det. 7 fica no meio do nicho oculto!)
-    led_segs_out = list(g2["led_segmentos"])
-    if ("Det. 7" in tipo or ("Invertida" in tipo and gs_n["fechar_nicho_interno"])) and modo in (OPCOES_MODO_GEOMETRIA_GESSO[0], OPCOES_MODO_GEOMETRIA_GESSO[1]):
-        rx0, ry0, rx1, ry1 = g2["quadro_ref"]
-        d_led_nicho = gs_n["largura_rasgo_luz"] + gs_n["espessura_placa"] + gs_n["largura_nicho_led"] * 0.5 + (gs_n["desloc_lum_x_cm"] / 100.0)
-        d_led_nicho = max(0.02, d_led_nicho)
-        ln, ls, ll, lo = gs_n["lado_norte"], gs_n["lado_sul"], gs_n["lado_leste"], gs_n["lado_oeste"]
-        if any((ln, ls, ll, lo)):
-            led_segs_out = _segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, d_led_nicho, eh_ilha=False)
+    # Remove da camada fina (`linhas_alto`) ou média (`linhas_medio`) qualquer aresta que já esteja
+    # em `linhas_baixo`, garantindo que a PENA GROSSA do gesso mais baixo SEMPRE prevaleça!
+    lb_clean = _dedup_segmentos_2d(linhas_baixo)
+    set_baixo = {
+        ((round(p1[0], 3), round(p1[1], 3)), (round(p2[0], 3), round(p2[1], 3)))
+        if (round(p1[0], 3), round(p1[1], 3)) <= (round(p2[0], 3), round(p2[1], 3))
+        else ((round(p2[0], 3), round(p2[1], 3)), (round(p1[0], 3), round(p1[1], 3)))
+        for p1, p2 in lb_clean
+    }
+
+    def _filtrar_contra(segs_in, set_proib):
+        res = []
+        for p1, p2 in _dedup_segmentos_2d(segs_in):
+            k1, k2 = (round(p1[0], 3), round(p1[1], 3)), (round(p2[0], 3), round(p2[1], 3))
+            ch = (k1, k2) if k1 <= k2 else (k2, k1)
+            if ch not in set_proib:
+                res.append((p1, p2))
+        return res
+
+    lm_clean = _filtrar_contra(linhas_medio, set_baixo)
+    set_bm = set_baixo | {
+        ((round(p1[0], 3), round(p1[1], 3)), (round(p2[0], 3), round(p2[1], 3)))
+        if (round(p1[0], 3), round(p1[1], 3)) <= (round(p2[0], 3), round(p2[1], 3))
+        else ((round(p2[0], 3), round(p2[1], 3)), (round(p1[0], 3), round(p1[1], 3)))
+        for p1, p2 in lm_clean
+    }
+    la_clean = _filtrar_contra(linhas_alto, set_bm)
+    lp_clean = _filtrar_contra(linhas_proj, set_bm)
 
     return {
-        "linhas_corte": linhas_corte,
-        "linhas_projecao": linhas_projecao,
+        "linhas_gesso_baixo": lb_clean,
+        "linhas_gesso_medio": lm_clean,
+        "linhas_gesso_alto": la_clean,
+        "linhas_projecao": lp_clean,
+        "poligonos_baixo": poligonos_baixo,
+        "linhas_corte": lb_clean + lm_clean,
         "led_segmentos": led_segs_out,
     }
 
@@ -1410,37 +1692,50 @@ def criar_figura_planta_gesso_ambiente(
         line_c = "#38bdf8" if dest else "#64748b"
 
         lt_g = obter_linhas_tecnicas_planta_gesso(gs, dados)
-        # Preenchimento suave do rasgo/rebaixo
-        for ring in g2["poligonos_gesso"]:
+        # 1) Gesso Mais Alto (pena mais fina, linha cheia)
+        if lt_g["linhas_gesso_alto"]:
+            ax_h, ay_h = [], []
+            for p1, p2 in lt_g["linhas_gesso_alto"]:
+                ax_h.extend([p1[0], p2[0], None]); ay_h.extend([p1[1], p2[1], None])
             fig.add_trace(go.Scatter(
-                x=[p[0] for p in ring], y=[p[1] for p in ring], mode="lines",
-                fill="toself", fillcolor="rgba(30,64,175,0.14)" if dest else "rgba(148,163,184,0.10)",
-                line=dict(width=0), showlegend=False, hoverinfo="skip",
+                x=ax_h, y=ay_h, mode="lines",
+                line=dict(color="#7dd3fc" if fundo_escuro else "#64748b", width=1.1),
+                name=f"{gs['id']} Gesso Mais Alto (Pena Fina)",
             ))
-        # Linha cheia mais forte: corte real / mudança de altura visível do gesso!
-        if lt_g["linhas_corte"]:
-            cx_v, cy_v = [], []
-            for p1, p2 in lt_g["linhas_corte"]:
-                cx_v.extend([p1[0], p2[0], None]); cy_v.extend([p1[1], p2[1], None])
+        # 2) Gesso Intermediário (pena média, linha cheia)
+        if lt_g["linhas_gesso_medio"]:
+            mx_h, my_h = [], []
+            for p1, p2 in lt_g["linhas_gesso_medio"]:
+                mx_h.extend([p1[0], p2[0], None]); my_h.extend([p1[1], p2[1], None])
             fig.add_trace(go.Scatter(
-                x=cx_v, y=cy_v, mode="lines",
-                line=dict(color="#38bdf8" if fundo_escuro else "#1e3a8a", width=3.0 if dest else 2.0),
-                name=f"{gs['id']} Corte Gesso (Linha Cheia)",
+                x=mx_h, y=my_h, mode="lines",
+                line=dict(color="#0ea5e9" if fundo_escuro else "#0369a1", width=2.0),
+                name=f"{gs['id']} Gesso Intermediário (Pena Média)",
             ))
-        # Linhas tracejadas mais finas: projeções ocultas do detalhamento construtivo!
+        # 3) Projeções ocultas do gesso (linha tracejada bem fina)
         if lt_g["linhas_projecao"]:
             px_o, py_o = [], []
             for p1, p2 in lt_g["linhas_projecao"]:
                 px_o.extend([p1[0], p2[0], None]); py_o.extend([p1[1], p2[1], None])
             fig.add_trace(go.Scatter(
                 x=px_o, y=py_o, mode="lines",
-                line=dict(color="#f87171" if fundo_escuro else "#dc2626", width=1.1, dash="dash"),
-                name=f"{gs['id']} Projeções Ocultas (Tracejado)",
+                line=dict(color="#f87171" if fundo_escuro else "#dc2626", width=1.0, dash="dash"),
+                name=f"{gs['id']} Projeções Ocultas (Tracej. Fina)",
+            ))
+        # 4) Gesso Mais Baixo (PENA MAIS GROSSA / FORTE, linha cheia — no topo!)
+        if lt_g["linhas_gesso_baixo"]:
+            cx_v, cy_v = [], []
+            for p1, p2 in lt_g["linhas_gesso_baixo"]:
+                cx_v.extend([p1[0], p2[0], None]); cy_v.extend([p1[1], p2[1], None])
+            fig.add_trace(go.Scatter(
+                x=cx_v, y=cy_v, mode="lines",
+                line=dict(color="#38bdf8" if fundo_escuro else "#1e3a8a", width=3.4 if dest else 2.4),
+                name=f"{gs['id']} Gesso Mais Baixo (Pena Grossa)",
             ))
 
-        if gs["tem_led_indireto"] and g2["led_segmentos"]:
+        if gs["tem_led_indireto"] and lt_g["led_segmentos"]:
             lx, ly = [], []
-            for p1, p2 in g2["led_segmentos"]:
+            for p1, p2 in lt_g["led_segmentos"]:
                 lx.extend([p1[0], p2[0], None])
                 ly.extend([p1[1], p2[1], None])
             fig.add_trace(go.Scatter(
@@ -2297,15 +2592,15 @@ def criar_figura_corte_detalhamento_gesso(
             _cota_vertical_plotly(fig, xc, z0c, z1c, txt_c, cor_c, 0.022 if lado_c == "dir" else -0.022)
 
         for zv, lbl_z, col_z in sec["niveis"]:
-            fig.add_hline(y=zv, line_dash="dot", line_color=col_z, line_width=0.9, opacity=0.50)
+            fig.add_hline(y=zv, line_dash="dot", line_color=col_z, line_width=0.9, opacity=0.45)
             fig.add_annotation(
-                x=sec["x_min"] + 0.01, y=zv + 0.010,
+                x=sec["x_max"] + 0.02, y=zv,
                 text=f"<b>{lbl_z}</b>", showarrow=False, xanchor="left",
-                font=dict(color=col_z, size=9.2),
+                font=dict(color=col_z, size=9.0),
             )
 
         fig.update_layout(
-            title=dict(text=f"🔍 Detalhamento Construtivo 1:5 — {gs['id']} ({gs['tipo_gesso']})", font=dict(size=12.5, color=cor_txt)),
+            title=dict(text=f"🔍 Detalhe 1:5 — {gs['id']} ({gs['tipo_gesso'][:38]})", font=dict(size=12.0, color=cor_txt)),
             paper_bgcolor=bg, plot_bgcolor=bg, font=dict(color=cor_txt),
             xaxis=dict(title="Corte Horizontal (m)", range=[sec["x_min"] - 0.14, sec["x_max"] + 0.36], gridcolor=cor_grid, zeroline=False, scaleanchor="y", scaleratio=1),
             yaxis=dict(title="Cota Z (m)", range=[sec["z_min"], sec["z_max"]], gridcolor=cor_grid, zeroline=False),

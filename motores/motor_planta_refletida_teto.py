@@ -2067,17 +2067,29 @@ def exportar_planta_refletida_teto_dxf(dados: dict) -> bytes:
         desenhou_exato = False
         if _mgl_dxf is not None and hasattr(_mgl_dxf, "obter_linhas_tecnicas_planta_gesso"):
             try:
-                if "ARQ_RCP_GESSO_PROJECAO" not in doc.layers:
-                    doc.layers.add("ARQ_RCP_GESSO_PROJECAO", color=1, lineweight=13)
+                for ly_g, cor_g, lw_g in (
+                    ("ARQ_RCP_GESSO_BAIXO", 5, 40),      # Pena grossa 0.40mm — Gesso mais baixo
+                    ("ARQ_RCP_GESSO_MEDIO", 140, 25),    # Pena média 0.25mm — Gesso intermediário
+                    ("ARQ_RCP_GESSO_ALTO", 8, 15),       # Pena fina 0.15mm — Gesso mais alto
+                    ("ARQ_RCP_GESSO_PROJECAO", 1, 9),    # Pena muito fina 0.09mm tracejada — Projeções ocultas
+                ):
+                    if ly_g not in doc.layers:
+                        doc.layers.add(ly_g, color=cor_g, lineweight=lw_g)
                 lt_d = _mgl_dxf.obter_linhas_tecnicas_planta_gesso(gs, dados)
-                for p1, p2 in lt_d.get("linhas_corte") or []:
-                    msp.add_line(p1, p2, dxfattribs={"layer": "ARQ_RCP_GESSO_SANCAS"})
+                for p1, p2 in lt_d.get("linhas_gesso_alto") or []:
+                    msp.add_line(p1, p2, dxfattribs={"layer": "ARQ_RCP_GESSO_ALTO"})
+                    desenhou_exato = True
+                for p1, p2 in lt_d.get("linhas_gesso_medio") or []:
+                    msp.add_line(p1, p2, dxfattribs={"layer": "ARQ_RCP_GESSO_MEDIO"})
                     desenhou_exato = True
                 att_proj = {"layer": "ARQ_RCP_GESSO_PROJECAO"}
                 if "DASHED" in doc.linetypes:
                     att_proj["linetype"] = "DASHED"
                 for p1, p2 in lt_d.get("linhas_projecao") or []:
                     msp.add_line(p1, p2, dxfattribs=att_proj)
+                    desenhou_exato = True
+                for p1, p2 in lt_d.get("linhas_gesso_baixo") or []:
+                    msp.add_line(p1, p2, dxfattribs={"layer": "ARQ_RCP_GESSO_BAIXO"})
                     desenhou_exato = True
             except Exception:
                 desenhou_exato = False
