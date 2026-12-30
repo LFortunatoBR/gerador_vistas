@@ -268,6 +268,7 @@ def renderizar_aba_gesso_luz(dados: dict, cfg: dict, limpar_cache_fn=None) -> No
         if c_amb3.button("➕ Adicionar Peça", type="primary", use_container_width=True, key="btn_add_gesso_novo"):
             nova_p = _criar_gesso_preset(dados, cfg, amb_sel, preset_sel)
             dados["gesso_complexo"].append(nova_p)
+            mgl.sincronizar_luminarias_gesso_no_projeto(dados, cfg)
             st.session_state["gesso_peca_sel_id"] = nova_p["id"]
             st.session_state["versao_editor_gesso"] = int(st.session_state.get("versao_editor_gesso", 0)) + 1
             if callable(limpar_cache_fn):
@@ -321,6 +322,7 @@ def renderizar_aba_gesso_luz(dados: dict, cfg: dict, limpar_cache_fn=None) -> No
             gs_sel = next((g for g in dados["gesso_complexo"] if g["id"] == gs_id_sel), None)
             if c_ps2.button("🗑️ Excluir Peça", use_container_width=True, key=f"btn_del_gs_{gs_id_sel}"):
                 dados["gesso_complexo"] = [g for g in dados["gesso_complexo"] if g["id"] != gs_id_sel]
+                mgl.sincronizar_luminarias_gesso_no_projeto(dados, cfg)
                 st.session_state["versao_editor_gesso"] = int(st.session_state.get("versao_editor_gesso", 0)) + 1
                 if callable(limpar_cache_fn):
                     limpar_cache_fn()
@@ -549,16 +551,27 @@ def renderizar_aba_gesso_luz(dados: dict, cfg: dict, limpar_cache_fn=None) -> No
 
                 # 4) POSIÇÃO & TIPO DA LUMINÁRIA DENTRO DO GESSO (AJUSTE LIVRE ΔX E ΔZ!)
                 st.markdown("**3️⃣ Posição & Tipo da Luminária dentro do Gesso (Ajuste Livre em X e Z):**")
-                lm1, lm2, lm3, lm4, lm5 = st.columns([1.35, 0.95, 0.95, 0.85, 0.70])
+                lm1, lm_dir, lm2, lm3, lm4, lm5 = st.columns([1.25, 1.15, 0.85, 0.85, 0.75, 0.55])
                 gs_sel["tipo_luminaria_interna"] = lm1.selectbox(
                     "Luminária no Detalhe:",
                     options=mgl.OPCOES_TIPO_LUMINARIA_GESSO,
                     index=mgl.OPCOES_TIPO_LUMINARIA_GESSO.index(gs_sel["tipo_luminaria_interna"]) if gs_sel["tipo_luminaria_interna"] in mgl.OPCOES_TIPO_LUMINARIA_GESSO else 0,
                     key=f"gs_tli_{gid}_{vg}",
                 )
-                gs_sel["desloc_lum_x_cm"] = lm2.number_input("Desloc. Horiz. ΔX (cm)", -60.0, 60.0, float(gs_sel["desloc_lum_x_cm"]), 0.5, format="%.1f", help="Move a luminária para esquerda (-) ou direita (+) dentro do rasgo/nicho", key=f"gs_dlx_{gid}_{vg}")
-                gs_sel["pos_lum_z_cm"] = lm3.number_input("Altura no Nicho ΔZ (cm)", 0.0, 60.0, float(gs_sel["pos_lum_z_cm"]), 0.5, format="%.1f", help="Altura da luminária acima da chapa inferior do gesso", key=f"gs_dlz_{gid}_{vg}")
-                gs_sel["diam_lum_cm"] = lm4.number_input("Diâm./Larg. (cm)", 0.8, 60.0, float(gs_sel["diam_lum_cm"]), 0.2, format="%.1f", key=f"gs_dlm_{gid}_{vg}")
+                if gs_sel["tipo_luminaria_interna"] == "Fita LED":
+                    gs_sel["direcao_fita_led"] = lm_dir.selectbox(
+                        "Direção Fita LED:",
+                        options=mgl.OPCOES_DIRECAO_FITA_LED,
+                        index=mgl.OPCOES_DIRECAO_FITA_LED.index(gs_sel.get("direcao_fita_led", mgl.OPCOES_DIRECAO_FITA_LED[0])) if gs_sel.get("direcao_fita_led") in mgl.OPCOES_DIRECAO_FITA_LED else 0,
+                        key=f"gs_dirl_{gid}_{vg}",
+                    )
+                elif gs_sel["tipo_luminaria_interna"] == "Tubular de LED / Fluorescente":
+                    lm_dir.text_input("Emissão Luminosa:", value="360° Omnidirecional", disabled=True, key=f"gs_dir360_{gid}_{vg}")
+                else:
+                    lm_dir.text_input("Emissão Luminosa:", value="Direta / Padrão", disabled=True, key=f"gs_dirpd_{gid}_{vg}")
+                gs_sel["desloc_lum_x_cm"] = lm2.number_input("Desloc. ΔX (cm)", -60.0, 60.0, float(gs_sel["desloc_lum_x_cm"]), 0.5, format="%.1f", help="Move a luminária para esquerda (-) ou direita (+) dentro do rasgo/nicho", key=f"gs_dlx_{gid}_{vg}")
+                gs_sel["pos_lum_z_cm"] = lm3.number_input("Altura ΔZ (cm)", 0.0, 60.0, float(gs_sel["pos_lum_z_cm"]), 0.5, format="%.1f", help="Altura da luminária acima da chapa inferior do gesso", key=f"gs_dlz_{gid}_{vg}")
+                gs_sel["diam_lum_cm"] = lm4.number_input("Diâm. (cm)", 0.8, 60.0, float(gs_sel["diam_lum_cm"]), 0.2, format="%.1f", key=f"gs_dlm_{gid}_{vg}")
                 gs_sel["tem_led_indireto"] = lm5.checkbox("Ativa", value=bool(gs_sel["tem_led_indireto"]), key=f"gs_tled_{gid}_{vg}")
 
                 # Controles da 2ª Luminária para perfis duplos (Det. 9 ou Moldura Dupla)
@@ -615,6 +628,9 @@ def renderizar_aba_gesso_luz(dados: dict, cfg: dict, limpar_cache_fn=None) -> No
                         ]
 
                 mgl.normalizar_gesso_complexo(gs_sel, dados=dados, cfg_global=cfg)
+                mgl.sincronizar_luminarias_gesso_no_projeto(dados, cfg)
+                if gs_sel.get("luminaria_rcp_id") and gs_sel.get("tem_led_indireto") and gs_sel.get("tipo_luminaria_interna") != "Nenhuma":
+                    st.caption(f"🔗 Luminária do gesso sincronizada em todo o projeto como **`{gs_sel['luminaria_rcp_id']}`** — pronta para ligar a um interruptor na aba **🌟 Planta Refletida de Teto (RCP)**!")
 
                 b_sync1, b_sync2, b_sync3 = st.columns([1.15, 0.95, 1.05])
                 if amb_obj and b_sync1.button(f"🔄 Aplicar Forro +{gs_sel['altura_forro_principal']:.2f}m em '{amb_sel}'", use_container_width=True, key=f"gs_sync_amb_{gid}"):

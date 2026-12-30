@@ -712,8 +712,11 @@ def montar_cena_passeio_json(
                 })
                 pts_luz_bim.append((ix, iy, iz))
 
+        origens_gs_p3 = {str(il.get("origem_gesso_id")) for il in il_list if il.get("ativo", True) and il.get("origem_gesso_id")}
         for gs in gs_list:
             if not gs.get("ativo", True) or not gs.get("tem_led_indireto", False):
+                continue
+            if str(gs.get("id") or "") in origens_gs_p3:
                 continue
             gx, gy = float(gs.get("cx", 0.0)), float(gs.get("cy", 0.0))
             gz = float(gs.get("altura_z", z_p_ref + 2.60)) - 0.10

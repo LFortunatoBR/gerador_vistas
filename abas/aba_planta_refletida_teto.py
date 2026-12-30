@@ -526,16 +526,27 @@ _TEMPLATE_HTML_RCP = r"""
         p.push(`<text x="${sx(a.cx)}" y="${sy(a.cy) + 12 * u}" fill="${corGesso}" font-size="${(8.2 * u).toFixed(4)}" text-anchor="middle" style="pointer-events:none;">${esc(fTxt)}</text>`);
       }
       for (const gs of (DATA.gesso_complexo || [])) {
-        if (Array.isArray(gs.poligonos) && gs.poligonos.length > 0) {
+        const corCorteG = DATA.tema_escuro ? '#38bdf8' : '#1d4ed8';
+        const corProjG = DATA.tema_escuro ? '#f87171' : '#dc2626';
+        if (Array.isArray(gs.linhas_corte) && gs.linhas_corte.length > 0) {
+          for (const ring of (gs.poligonos || [])) {
+            if (!Array.isArray(ring) || ring.length < 3) continue;
+            const ptsS = ring.map(pt => `${sx(pt[0]).toFixed(3)},${sy(pt[1]).toFixed(3)}`).join(' ');
+            p.push(`<polygon points="${ptsS}" fill="rgba(56,189,248,0.06)" stroke="none" style="pointer-events:none;" />`);
+          }
+          // Projeções ocultas do gesso (tracejadas e mais finas — fiéis ao corte 1:5!)
+          for (const seg of (gs.linhas_projecao || [])) {
+            p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corProjG}" stroke-width="${(0.95 * u).toFixed(4)}" stroke-dasharray="${(4.0*u).toFixed(4)} ${(2.4*u).toFixed(4)}" opacity="0.82" style="pointer-events:none;" />`);
+          }
+          // Linha cheia mais forte onde o gesso é realmente cortado / muda de altura!
+          for (const seg of gs.linhas_corte) {
+            p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corCorteG}" stroke-width="${(2.35 * u).toFixed(4)}" stroke-linecap="round" style="pointer-events:none;" />`);
+          }
+        } else if (Array.isArray(gs.poligonos) && gs.poligonos.length > 0) {
           for (const ring of gs.poligonos) {
             if (!Array.isArray(ring) || ring.length < 3) continue;
             const ptsS = ring.map(pt => `${sx(pt[0]).toFixed(3)},${sy(pt[1]).toFixed(3)}`).join(' ');
-            p.push(`<polygon points="${ptsS}" fill="rgba(56,189,248,0.12)" stroke="${corGesso}" stroke-width="${(1.8 * u).toFixed(4)}" />`);
-          }
-          if (gs.tem_led && Array.isArray(gs.led_segs)) {
-            for (const seg of gs.led_segs) {
-              p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="#facc15" stroke-width="${(1.7 * u).toFixed(4)}" stroke-dasharray="${(4*u).toFixed(4)} ${(2*u).toFixed(4)}" />`);
-            }
+            p.push(`<polygon points="${ptsS}" fill="rgba(56,189,248,0.10)" stroke="${corCorteG}" stroke-width="${(2.1 * u).toFixed(4)}" />`);
           }
         } else {
           const x0 = sx(gs.cx - gs.lx * 0.5), y0 = sy(gs.cy + gs.ly * 0.5);
@@ -1612,11 +1623,14 @@ def _serializar_gessos_para_rcp(dados: dict) -> list[dict]:
             "poligonos": [],
             "led_segs": [],
         }
-        if _mgl_r is not None and hasattr(_mgl_r, "obter_geometria_2d_gesso"):
+        if _mgl_r is not None and hasattr(_mgl_r, "obter_linhas_tecnicas_planta_gesso"):
             try:
+                lt = _mgl_r.obter_linhas_tecnicas_planta_gesso(g, dados)
+                item["linhas_corte"] = [[list(s[0]), list(s[1])] for s in (lt.get("linhas_corte") or [])]
+                item["linhas_projecao"] = [[list(s[0]), list(s[1])] for s in (lt.get("linhas_projecao") or [])]
                 g2 = _mgl_r.obter_geometria_2d_gesso(g, dados)
                 item["poligonos"] = [[list(pt) for pt in ring] for ring in (g2.get("poligonos_gesso") or [])]
-                item["led_segs"] = [[list(s[0]), list(s[1])] for s in (g2.get("led_segmentos") or [])]
+                item["led_segs"] = []
             except Exception:
                 pass
         out.append(item)
