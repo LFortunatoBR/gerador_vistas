@@ -2834,6 +2834,439 @@ def gerar_pdf_a3_escadas_rampas(dados: dict, cfg_global: dict, filtro_id: str | 
     return buf.getvalue()
 
 
+
+
+# ==============================================================================
+# PRANCHAS A3 CONDICIONAIS: FUNDAÇÃO & ESTRUTURA (`EST-01`, `EST-02`)
+# E TERRAPLANAGEM (`TER-01`) — GERADAS SE E SOMENTE SE A ETAPA EXISTIR NO PROJETO
+# ==============================================================================
+
+def desenhar_pranchas_estrutura_no_canvas(
+    c,
+    dados: dict,
+    cfg_global: dict,
+    escala_pref: str = "Auto (Melhor Escala ABNT)",
+    ja_tem_pagina_anterior: bool = False,
+) -> int:
+    """
+    Gera 2 pranchas A3 Paisagem ABNT SE E SOMENTE SE a etapa Fundação & Estrutura existir no projeto:
+      - EST-01: Planta de Fôrma, Locação de Fundações, Vigas (status), Pilares e Áreas de Influência;
+      - EST-02: Memória de Verificação (Panos de Laje, Vigas, Pilares, Fundações & Checklist ABNT).
+    """
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, Table, TableStyle
+
+    try:
+        from motores import motor_estrutura_fundacao as mest
+    except Exception:
+        return 0
+
+    if not mest.etapa_estrutura_existe(dados, cfg_global):
+        return 0
+
+    res = mest.executar_analise_estrutural_completa(dados, cfg_global)
+    b = dados.get("bounds_gerais") or [0.0, 0.0, 10.0, 8.0]
+    xmin, ymin, xmax, ymax = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+    larg_m = max(2.0, xmax - xmin + 1.2)
+    alt_m = max(2.0, ymax - ymin + 1.2)
+
+    den, rot90 = _otimizar_escala_e_rotacao_abnt(larg_m, alt_m, 268.0, 250.0, escala_pref, permitir_rot90=True)
+    escala_txt = f"1:{den}"
+
+    # -------------------- FOLHA EST-01: PLANTA DE FÔRMA & FUNDAÇÕES --------------------
+    if ja_tem_pagina_anterior:
+        c.showPage()
+    x0, y0, x1, y1, cx0, cy_top = _desenhar_moldura_e_carimbo_a3(
+        c, cfg_global,
+        titulo_prancha="PLANTA DE FÔRMA, FUNDAÇÕES & ÁREAS DE INFLUÊNCIA",
+        codigo_prancha="EST-01",
+        escala_txt=escala_txt,
+        subtitulo=f"Lajes: {res['materiais']['lajes']} • Vigas: {res['materiais']['vigas']} • Pilares: {res['materiais']['pilares']}",
+    )
+
+    pad = 4.0 * mm
+    draw_x0, draw_y0, draw_x1, draw_y1 = x0 + pad, y0 + 10 * mm, cx0 - pad, y1 - 9 * mm
+    pt_m = (1000.0 / float(den)) * mm
+
+    c.saveState()
+    c.setFillColor(colors.HexColor("#0f172a"))
+    c.setFont("Helvetica-Bold", 9.8)
+    c.drawString(draw_x0, y1 - 6.5 * mm, f"EST-01 — PLANTA DE FÔRMA, FUNDAÇÕES ({res['fundacao_eleita'].upper()}) & ÁREAS DE INFLUÊNCIA   [ESC. {escala_txt}]")
+    c.restoreState()
+
+    c.saveState()
+    if rot90:
+        cx_w, cy_w = 0.5 * (xmin + xmax), 0.5 * (ymin + ymax)
+        c.translate(0.5 * (draw_x0 + draw_x1), 0.5 * (draw_y0 + draw_y1))
+        c.rotate(90)
+        px = lambda xm: (float(xm) - cx_w) * pt_m
+        py = lambda ym: (float(ym) - cy_w) * pt_m
+    else:
+        off_x = draw_x0 + 0.5 * ((draw_x1 - draw_x0) - (xmax - xmin) * pt_m) - xmin * pt_m
+        off_y = draw_y0 + 0.5 * ((draw_y1 - draw_y0) - (ymax - ymin) * pt_m) - ymin * pt_m
+        px = lambda xm: off_x + float(xm) * pt_m
+        py = lambda ym: off_y + float(ym) * pt_m
+
+    # 1. Paredes de referência (cinza leve)
+    c.setStrokeColor(colors.HexColor("#cbd5e1"))
+    c.setLineWidth(0.55)
+    for w in dados.get("paredes") or []:
+        c.line(px(w["x1"]), py(w["y1"]), px(w["x2"]), py(w["y2"]))
+
+    # 2. Áreas de influência (tracejado azul-claro)
+    c.setStrokeColor(colors.HexColor("#38bdf8"))
+    c.setLineWidth(0.45)
+    c.setDash(2.5, 2.0)
+    for info in (res.get("areas_inf") or {}).values():
+        bx0_i, by0_i, bx1_i, by1_i = info["bbox"]
+        c.rect(px(bx0_i), py(by0_i), (bx1_i - bx0_i) * pt_m, (by1_i - by0_i) * pt_m, fill=0, stroke=1)
+    c.setDash()
+
+    # 3. Vigas (verde=aprovada, vermelho=revisar)
+    st_v = {r["Viga"]: r for r in res.get("vigas", [])}
+    for vg in res.get("vigas_raw") or []:
+        rv = st_v.get(vg["id"], {"ok": True, "Seção": ""})
+        c.setStrokeColor(colors.HexColor("#15803d") if rv.get("ok", True) else colors.HexColor("#dc2626"))
+        c.setLineWidth(1.6)
+        c.line(px(vg["x1"]), py(vg["y1"]), px(vg["x2"]), py(vg["y2"]))
+        c.setFillColor(colors.HexColor("#15803d") if rv.get("ok", True) else colors.HexColor("#dc2626"))
+        c.setFont("Helvetica-Bold", 5.5)
+        c.drawCentredString(px(0.5 * (vg["x1"] + vg["x2"])), py(0.5 * (vg["y1"] + vg["y2"])) + 2.5, f"{vg['id']} ({rv.get('Seção','')})")
+
+    # 4. Fundações (Sapatas/Blocos + Estacas) e Pilares
+    st_p = {r["Pilar"]: r for r in res.get("pilares", [])}
+    for f_it in res.get("fundacoes") or []:
+        g = f_it.get("_geo") or {}
+        cx_p, cy_p = float(g.get("cx", 0)), float(g.get("cy", 0))
+        bx_p, by_p = float(g.get("bx", 0.15)), float(g.get("by", 0.25))
+        lado = float(g.get("lado_m", 0.80))
+        c.setFillColor(colors.Color(0.85, 0.75, 0.98, alpha=0.28))
+        c.setStrokeColor(colors.HexColor("#7e22ce"))
+        c.setLineWidth(0.9)
+        c.rect(px(cx_p - lado * 0.5), py(cy_p - lado * 0.5), lado * pt_m, lado * pt_m, fill=1, stroke=1)
+        if not g.get("eh_sapata", True) and int(g.get("n_estacas", 0)) >= 1:
+            n_e = int(g["n_estacas"])
+            r_e = max(1.8, float(g.get("diam_est_cm", 30)) / 200.0 * pt_m)
+            c.setStrokeColor(colors.HexColor("#b91c1c"))
+            c.setLineWidth(0.75)
+            if n_e == 1:
+                c.circle(px(cx_p), py(cy_p), r_e, fill=0, stroke=1)
+            else:
+                for ke in range(n_e):
+                    ang = 2.0 * math.pi * ke / n_e
+                    c.circle(px(cx_p + lado * 0.22 * math.cos(ang)), py(cy_p + lado * 0.22 * math.sin(ang)), r_e, fill=0, stroke=1)
+        ok_p = st_p.get(f_it["Pilar"], {"ok": True}).get("ok", True)
+        c.setFillColor(colors.HexColor("#1d4ed8") if ok_p else colors.HexColor("#dc2626"))
+        c.setStrokeColor(colors.HexColor("#0f172a"))
+        c.rect(px(cx_p - bx_p * 0.5), py(cy_p - by_p * 0.5), max(3.5, bx_p * pt_m), max(3.5, by_p * pt_m), fill=1, stroke=1)
+        c.setFont("Helvetica-Bold", 5.4)
+        c.drawString(px(cx_p + lado * 0.5) + 2.0, py(cy_p) + 1.5, f"{f_it['Pilar']} ({f_it['Carga Nk (kN)']:.0f}kN)")
+    c.restoreState()
+
+    # Faixa lateral direita acima do carimbo: Resumo Geotécnico, Vento e Legenda
+    lx0, lw = cx0, x1 - cx0
+    ly_t = y1 - pad
+    c.saveState()
+    c.setFillColor(colors.HexColor("#0f172a"))
+    c.rect(lx0, ly_t - 6.5 * mm, lw, 6.5 * mm, fill=1, stroke=0)
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 6.8)
+    c.drawString(lx0 + 2.5 * mm, ly_t - 4.4 * mm, "PARÂMETROS GEOTÉCNICOS, VENTO & MATERIAIS")
+    c.setFillColor(colors.HexColor("#0f172a"))
+    c.setFont("Helvetica", 6.2)
+    y_cur = ly_t - 11.0 * mm
+    for lin_r in [
+        f"• Solo: {res['est']['solo'][:38]}",
+        f"• SPT Adotado: {res['spt_ef']} | σ_adm = {res['sigma_adm_kpa']:.0f} kPa",
+        f"• Fundação Eleita: {res['fundacao_eleita']}",
+        f"• Concreto Fundações: {res['vol_conc_fundacoes_m3']:.1f} m³" + (f" ({res['comp_estacas_tot_m']:.0f}m est.)" if res["comp_estacas_tot_m"] > 0 else ""),
+        f"• Pavimentos: {res['n_pav']} | Carga Total: {res['carga_total_obra_kn']:.0f} kN",
+        f"• Vento (NBR 6123): Vk={res['vento']['vk_ms']} m/s | q={res['vento']['q_kn_m2']} kN/m²",
+        f"• Força Horizontal Vento: {res['vento']['f_vento_max_kn']:.1f} kN",
+        f"• CAA: {res['est']['caa'][:36]}",
+        f"• Lajes: {res['materiais']['lajes']} ({res['est']['laje_sistema'][:26]})",
+        f"• Vigas: {res['materiais']['vigas']} | Pilares: {res['materiais']['pilares']}",
+        "• Legenda: Verde=Aprovado | Vermelho=Revisar | Roxo=Sapata/Bloco",
+        "• AVISO: Pré-dimensionamento BIM. Exige SPT + ART/RRT.",
+    ]:
+        c.drawString(lx0 + 2.5 * mm, y_cur, lin_r)
+        y_cur -= 5.0 * mm
+    c.restoreState()
+
+    # -------------------- FOLHA EST-02: MEMÓRIA DE VERIFICAÇÃO & CHECKLIST --------------------
+    c.showPage()
+    x0, y0, x1, y1, cx0, cy_top = _desenhar_moldura_e_carimbo_a3(
+        c, cfg_global,
+        titulo_prancha="MEMÓRIA DE VERIFICAÇÃO ESTRUTURAL & CHECKLIST ABNT",
+        codigo_prancha="EST-02",
+        escala_txt="S/ESC",
+        subtitulo="NBR 6118 • NBR 6120 • NBR 6122 • NBR 6123 • NBR 8800 • NBR 7190",
+    )
+
+    st_th = ParagraphStyle("es2_th", fontName="Helvetica-Bold", fontSize=5.8, leading=7.0, textColor=colors.white)
+    st_td = ParagraphStyle("es2_td", fontName="Helvetica", fontSize=5.4, leading=6.5, textColor=colors.HexColor("#0f172a"))
+    st_tdb = ParagraphStyle("es2_tdb", fontName="Helvetica-Bold", fontSize=5.4, leading=6.5, textColor=colors.HexColor("#0f172a"))
+
+    def _draw_tbl(rows_d, col_ws, bx, top_y, hdr_hex="#1e3a5f", max_h=80 * mm):
+        t = Table(rows_d, colWidths=col_ws, repeatRows=1)
+        t.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor(hdr_hex)),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
+            ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#cbd5e1")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 2.2), ("RIGHTPADDING", (0, 0), (-1, -1), 2.2),
+            ("TOPPADDING", (0, 0), (-1, -1), 1.8), ("BOTTOMPADDING", (0, 0), (-1, -1), 1.8),
+        ]))
+        _, th = t.wrap(sum(col_ws), max_h)
+        t.drawOn(c, bx, top_y - th)
+        return top_y - th - 4.0 * mm
+
+    w_col_esq = (x1 - x0 - 3 * pad) * 0.56
+    w_col_dir = (x1 - x0 - 3 * pad) - w_col_esq
+    y_e = y1 - pad - 4 * mm
+    y_d = y1 - pad - 4 * mm
+
+    # Esquerda: Vigas + Pilares
+    rows_v = [[Paragraph(h, st_th) for h in ("Viga", "Seção", "Vão", "Msd", "Flexão", "Cisalh.", "Barriga", "Especificação", "Status")]]
+    for rv in res["vigas"][:16]:
+        rows_v.append([
+            Paragraph(rv["Viga"], st_tdb), Paragraph(rv["Seção"], st_td), Paragraph(f"{rv['Vão L (m)']:.2f}m", st_td),
+            Paragraph(f"{rv['Msd (kN·m)']:.1f}", st_td), Paragraph(rv["Flexão (ELU)"].replace("🟢 ", "").replace("🔴 ", "!"), st_td),
+            Paragraph(rv["Cisalh. (ELU)"].replace("🟢 ", "").replace("🔴 ", "!"), st_td), Paragraph(rv["Barriga / Flecha"].replace("🟢 ", "").replace("🔴 ", "!"), st_td),
+            Paragraph(rv["Especificação / Armadura"][:24], st_td), Paragraph("OK" if rv["ok"] else "REVISAR", st_tdb),
+        ])
+    y_e = _draw_tbl(rows_v, [16*mm, 20*mm, 15*mm, 15*mm, 16*mm, 16*mm, 28*mm, w_col_esq - 144*mm, 18*mm], x0 + pad, y_e, "#1e3a5f", 115 * mm)
+
+    rows_p = [[Paragraph(h, st_th) for h in ("Pilar", "Seção", "Á.Infl.", "Nk (kN)", "Nrd (kN)", "λ", "Fundação Preliminar", "Status")]]
+    f_map = {f["Pilar"]: f["Dimensionamento Preliminar"] for f in res["fundacoes"]}
+    for rp in res["pilares"][:16]:
+        rows_p.append([
+            Paragraph(rp["Pilar"], st_tdb), Paragraph(rp["Seção"], st_td), Paragraph(f"{rp['Área Infl. (m²)']:.1f}m²", st_td),
+            Paragraph(f"{rp['Nk (kN)']:.0f}", st_td), Paragraph(f"{rp['Nrd (kN)']:.0f}", st_td), Paragraph(f"{rp['Esbeltez λ']:.0f}", st_td),
+            Paragraph(str(f_map.get(rp["Pilar"], "-"))[:34], st_td), Paragraph("OK" if rp["ok"] else "REVISAR", st_tdb),
+        ])
+    _draw_tbl(rows_p, [16*mm, 20*mm, 16*mm, 16*mm, 18*mm, 12*mm, w_col_esq - 116*mm, 18*mm], x0 + pad, y_e, "#0c4a6e", 115 * mm)
+
+    # Direita: Panos de Laje + Checklist Normativo (acima do carimbo)
+    rows_l = [[Paragraph(h, st_th) for h in ("Pano Laje", "Lx×Ly", "h", "Flecha/Lim", "Status")]]
+    for rl in res["panos_laje"][:10]:
+        rows_l.append([
+            Paragraph(rl["Pano"][:26], st_tdb), Paragraph(f"{rl['Lx (m)']:.2f}×{rl['Ly (m)']:.2f}", st_td),
+            Paragraph(f"{rl['h (cm)']:.0f}cm", st_td), Paragraph(f"{rl['Flecha (mm)']:.1f}/{rl['Lim L/250 (mm)']:.1f}mm", st_td),
+            Paragraph("OK" if rl["ok"] else "REVISAR", st_tdb),
+        ])
+    y_d = _draw_tbl(rows_l, [48*mm, 24*mm, 14*mm, 28*mm, w_col_dir - 114*mm], x0 + pad + w_col_esq + pad, y_d, "#0f766e", 85 * mm)
+
+    rows_ck = [[Paragraph(h, st_th) for h in ("Item Checklist Normativo", "Status", "Ação Recomendada")]]
+    for ck in res["checklist"]:
+        st_clean = ck["Status"].replace("🟢 ", "OK: ").replace("🔴 ", "REPROV: ").replace("🟡 ", "ATENÇÃO: ")
+        rows_ck.append([Paragraph(ck["Item"], st_tdb), Paragraph(st_clean[:26], st_td), Paragraph(ck["Ação Recomendada"][:46], st_td)])
+    _draw_tbl(rows_ck, [48*mm, 34*mm, w_col_dir - 82*mm], x0 + pad + w_col_esq + pad, y_d, "#7c2d12", max(50 * mm, y_d - cy_top - 4 * mm))
+
+    return 2
+
+
+def gerar_pdf_a3_estrutura_fundacao(dados: dict, cfg_global: dict, escala_pref: str = "Auto (Melhor Escala ABNT)") -> bytes:
+    from reportlab.lib.pagesizes import A3, landscape
+    from reportlab.pdfgen import canvas as rl_canvas
+    buf = io.BytesIO()
+    c = rl_canvas.Canvas(buf, pagesize=landscape(A3))
+    c.setTitle("Fundação & Estrutura — Pranchas A3 Executivas (EST-01 / EST-02)")
+    n = desenhar_pranchas_estrutura_no_canvas(c, dados, cfg_global, escala_pref=escala_pref, ja_tem_pagina_anterior=False)
+    if n == 0:
+        _desenhar_moldura_e_carimbo_a3(c, cfg_global, "FUNDAÇÃO & ESTRUTURA", "EST-01", "S/ESC", "Etapa não ativada neste projeto")
+    c.save()
+    return buf.getvalue()
+
+
+def desenhar_prancha_terraplanagem_no_canvas(
+    c,
+    dados: dict,
+    cfg_global: dict,
+    escala_pref: str = "Auto (Melhor Escala ABNT)",
+    ja_tem_pagina_anterior: bool = False,
+) -> int:
+    """
+    Gera a prancha A3 `TER-01` (Planta de Corte/Aterro + Perfil Longitudinal + Balanço de Massas)
+    SE E SOMENTE SE a etapa de Terraplanagem existir no projeto!
+    """
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, Table, TableStyle
+
+    try:
+        from motores import motor_terraplanagem as mter
+        from motores import motor_elementos_especiais as mesp
+    except Exception:
+        return 0
+
+    if not mter.etapa_terraplanagem_existe(dados, cfg_global):
+        return 0
+
+    tp = mter.garantir_cfg_terraplanagem(cfg_global)
+    bal = mter.calcular_balanco_terraplanagem(dados, cfg_global)
+
+    if ja_tem_pagina_anterior:
+        c.showPage()
+
+    # Bounds da planta de terraplanagem
+    xs_all, ys_all = [], []
+    for w in dados.get("paredes") or []:
+        xs_all.extend([float(w["x1"]), float(w["x2"])]); ys_all.extend([float(w["y1"]), float(w["y2"])])
+    for t_r in dados.get("terreno_platos") or []:
+        if t_r.get("ativo", True):
+            t = mesp.normalizar_plato_terreno(dict(t_r))
+            xs_all.extend([t["cx"] - t["largura_m"]*0.5, t["cx"] + t["largura_m"]*0.5])
+            ys_all.extend([t["cy"] - t["comprimento_m"]*0.5, t["cy"] + t["comprimento_m"]*0.5])
+    if not xs_all:
+        xs_all, ys_all = [0.0, float(tp["malha_larg_x_m"])], [0.0, float(tp["malha_comp_y_m"])]
+    xmin, xmax, ymin, ymax = min(xs_all), max(xs_all), min(ys_all), max(ys_all)
+    den = _escolher_escala_abnt(max(2.0, xmax - xmin + 1.0), max(2.0, ymax - ymin + 1.0), 175.0, 220.0, escala_pref)
+    escala_txt = f"1:{den}"
+
+    x0, y0, x1, y1, cx0, cy_top = _desenhar_moldura_e_carimbo_a3(
+        c, cfg_global,
+        titulo_prancha="PLANTA DE TERRAPLANAGEM, PERFIL & BALANÇO DE MASSAS",
+        codigo_prancha="TER-01",
+        escala_txt=escala_txt,
+        subtitulo=f"Corte {bal['corte_banco_m3']:.1f}m³ × Aterro {bal['aterro_compactado_m3']:.1f}m³",
+    )
+
+    pad = 4.0 * mm
+    w_esq = (x1 - x0 - 3 * pad) * 0.48
+    w_dir = (x1 - x0 - 3 * pad) - w_esq
+    x_dir = x0 + pad + w_esq + pad
+
+    # 1. ESQUERDA: PLANTA DE CORTE & ATERRO
+    pl_x0, pl_y0, pl_h = x0 + pad, y0 + pad, (y1 - y0) - 2 * pad
+    c.saveState()
+    c.setFillColor(colors.white)
+    c.setStrokeColor(colors.HexColor("#cbd5e1"))
+    c.rect(pl_x0, pl_y0, w_esq, pl_h, fill=1, stroke=1)
+    c.setFillColor(colors.HexColor("#3f6212"))
+    c.rect(pl_x0, pl_y0 + pl_h - 7.0 * mm, w_esq, 7.0 * mm, fill=1, stroke=0)
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 7.6)
+    c.drawString(pl_x0 + 2.5 * mm, pl_y0 + pl_h - 4.8 * mm, "PLANTA DE TERRAPLANAGEM — ZONAS DE CORTE (VERM.) × ATERRO (AZUL)")
+    c.drawRightString(pl_x0 + w_esq - 2.5 * mm, pl_y0 + pl_h - 4.8 * mm, f"ESC. {escala_txt}")
+
+    pt_m = min((1000.0 / float(den)) * mm, (w_esq - 18 * mm) / max(1.0, xmax - xmin), (pl_h - 24 * mm) / max(1.0, ymax - ymin))
+    ox_p = pl_x0 + 0.5 * (w_esq - (xmax - xmin) * pt_m) - xmin * pt_m
+    oy_p = pl_y0 + 0.5 * ((pl_h - 10 * mm) - (ymax - ymin) * pt_m) - ymin * pt_m
+    px = lambda xm: ox_p + float(xm) * pt_m
+    py = lambda ym: oy_p + float(ym) * pt_m
+
+    for i, t_r in enumerate(dados.get("terreno_platos") or [], start=1):
+        t = mesp.normalizar_plato_terreno(dict(t_r), idx=i)
+        if not t["ativo"]:
+            continue
+        hw, hl = t["largura_m"] * 0.5, t["comprimento_m"] * 0.5
+        pts = [mesp._tf_pt(t["cx"], t["cy"], t["rotacao_graus"], a, b) for a, b in ((-hw, -hl), (hw, -hl), (hw, hl), (-hw, hl))]
+        dz = t["z_natural"] - t["z_projeto"]
+        eh_c = dz > 0
+        c.setFillColor(colors.Color(0.94, 0.27, 0.27, alpha=0.22) if eh_c else colors.Color(0.23, 0.51, 0.96, alpha=0.22))
+        c.setStrokeColor(colors.HexColor("#dc2626") if eh_c else colors.HexColor("#2563eb"))
+        c.setLineWidth(1.0)
+        p_pl = c.beginPath()
+        p_pl.moveTo(px(pts[0][0]), py(pts[0][1]))
+        for pt in pts[1:]:
+            p_pl.lineTo(px(pt[0]), py(pt[1]))
+        p_pl.close()
+        c.drawPath(p_pl, fill=1, stroke=1)
+        c.setFillColor(colors.HexColor("#7f1d1d") if eh_c else colors.HexColor("#1e3a8a"))
+        c.setFont("Helvetica-Bold", 6.0)
+        c.drawCentredString(px(t["cx"]), py(t["cy"]), f"{t['id']} ({'CORTE' if eh_c else 'ATERRO'} {abs(dz):.2f}m)")
+
+    c.setStrokeColor(colors.HexColor("#334155"))
+    c.setLineWidth(0.7)
+    for w in dados.get("paredes") or []:
+        c.line(px(w["x1"]), py(w["y1"]), px(w["x2"]), py(w["y2"]))
+    c.restoreState()
+
+    # 2. DIREITA SUPERIOR: PERFIL LONGITUDINAL DO TERRENO
+    pf_h = 82 * mm
+    pf_y0 = (y1 - pad) - pf_h
+    c.saveState()
+    c.setFillColor(colors.HexColor("#f8fafc"))
+    c.setStrokeColor(colors.HexColor("#cbd5e1"))
+    c.rect(x_dir, pf_y0, w_dir, pf_h, fill=1, stroke=1)
+    c.setFillColor(colors.HexColor("#1e3a5f"))
+    c.rect(x_dir, pf_y0 + pf_h - 6.5 * mm, w_dir, 6.5 * mm, fill=1, stroke=0)
+    c.setFillColor(colors.white)
+    c.setFont("Helvetica-Bold", 7.2)
+    c.drawString(x_dir + 2.5 * mm, pf_y0 + pf_h - 4.5 * mm, "PERFIL LONGITUDINAL — TERRENO NATURAL × COTA DE PROJETO")
+
+    mr = bal["malha"]
+    ys_p = mr["ys"]
+    mid_c = mr["dz_grid"].shape[1] // 2
+    z_proj = float(tp.get("malha_cota_projeto_m", 0.0))
+    z_nats = [float(mr["dz_grid"][j, mid_c] + z_proj) for j in range(len(ys_p))]
+    z_lo = min(min(z_nats), z_proj) - 0.35
+    z_hi = max(max(z_nats), z_proj) + 0.35
+    ux = lambda yv: x_dir + 12 * mm + ((float(yv) - float(ys_p[0])) / max(0.5, float(ys_p[-1]) - float(ys_p[0]))) * (w_dir - 22 * mm)
+    uz = lambda zv: pf_y0 + 10 * mm + ((float(zv) - z_lo) / max(0.4, z_hi - z_lo)) * (pf_h - 24 * mm)
+
+    c.setStrokeColor(colors.HexColor("#0284c7"))
+    c.setLineWidth(1.1)
+    c.setDash(3.0, 2.0)
+    c.line(ux(ys_p[0]), uz(z_proj), ux(ys_p[-1]), uz(z_proj))
+    c.setDash()
+    c.setStrokeColor(colors.HexColor("#d97706"))
+    c.setLineWidth(1.5)
+    for k in range(len(ys_p) - 1):
+        c.line(ux(ys_p[k]), uz(z_nats[k]), ux(ys_p[k + 1]), uz(z_nats[k + 1]))
+    c.setFillColor(colors.HexColor("#0f172a"))
+    c.setFont("Helvetica-Bold", 6.0)
+    c.drawString(x_dir + 12 * mm, uz(z_proj) + 2.5, f"Platô Projeto Z = {z_proj:+.2f} m")
+    c.restoreState()
+
+    # 3. DIREITA INFERIOR (ACIMA DO CARIMBO): QUADRO DE BALANÇO DE MASSAS & VEREDICTO
+    st_th = ParagraphStyle("t_th", fontName="Helvetica-Bold", fontSize=6.0, leading=7.2, textColor=colors.white)
+    st_td = ParagraphStyle("t_td", fontName="Helvetica", fontSize=5.8, leading=7.0, textColor=colors.HexColor("#0f172a"))
+    st_tdb = ParagraphStyle("t_tdb", fontName="Helvetica-Bold", fontSize=5.8, leading=7.0, textColor=colors.HexColor("#0f172a"))
+
+    rows_t = [[Paragraph(h, st_th) for h in ("Serviço / Balanço de Massas", "Volume (m³)", "Logística / Obs.", "Subtotal (R$)")]]
+    for serv, vol_s, obs_s, rs_s in [
+        ("Escavação / Corte no Banco", f"{bal['corte_banco_m3']:.2f}", f"Empolamento +{tp['empolamento_pct']:.0f}%", f"R$ {bal['custo_corte_rs']:,.2f}"),
+        ("Aterro Compactado", f"{bal['aterro_compactado_m3']:.2f}", f"Compactação -{tp['compactacao_pct']:.0f}%", f"R$ {bal['custo_compactacao_rs']:,.2f}"),
+        ("Compensação Interna (Reaproveit.)", f"{bal['reaproveitamento_m3']:.2f}", "Terra reaproveitada na obra", "Incluso"),
+        ("Bota-Fora Empolado (Excesso)", f"{bal['bota_fora_empolado_m3']:.2f}", f"{bal['caminhoes_bota_fora']} viagens ({tp['capacidade_caminhao_m3']:.0f}m³)", f"R$ {bal['custo_bota_fora_rs']:,.2f}"),
+        ("Compra de Aterro Solto (Déficit)", f"{bal['compra_aterro_solto_m3']:.2f}", f"{bal['caminhoes_compra']} viagens ({tp['capacidade_caminhao_m3']:.0f}m³)", f"R$ {bal['custo_compra_aterro_rs']:,.2f}"),
+        ("TOTAL ESTIMADO TERRAPLANAGEM", f"Saldo {bal['saldo_geometrico_m3']:+.1f}", bal["veredicto"][:38], f"R$ {bal['custo_total_rs']:,.2f}"),
+    ]:
+        rows_t.append([Paragraph(serv, st_tdb if "TOTAL" in serv else st_td), Paragraph(vol_s, st_tdb), Paragraph(obs_s, st_td), Paragraph(rs_s.replace(",", "X").replace(".", ",").replace("X", "."), st_tdb)])
+
+    tbl_t = Table(rows_t, colWidths=[62 * mm, 24 * mm, w_dir - 114 * mm, 28 * mm], repeatRows=1)
+    tbl_t.setStyle(TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#3f6212")),
+        ("BACKGROUND", (0, -1), (-1, -1), colors.HexColor("#ecfccb")),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -2), [colors.white, colors.HexColor("#f8fafc")]),
+        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#cbd5e1")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 2.5), ("RIGHTPADDING", (0, 0), (-1, -1), 2.5),
+        ("TOPPADDING", (0, 0), (-1, -1), 2.2), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.2),
+    ]))
+    _, th_t = tbl_t.wrap(w_dir, max(45 * mm, pf_y0 - cy_top - 5 * mm))
+    tbl_t.drawOn(c, x_dir, max(cy_top + 3 * mm, pf_y0 - 3.5 * mm - th_t))
+    return 1
+
+
+def gerar_pdf_a3_terraplanagem(dados: dict, cfg_global: dict, escala_pref: str = "Auto (Melhor Escala ABNT)") -> bytes:
+    from reportlab.lib.pagesizes import A3, landscape
+    from reportlab.pdfgen import canvas as rl_canvas
+    buf = io.BytesIO()
+    c = rl_canvas.Canvas(buf, pagesize=landscape(A3))
+    c.setTitle("Terraplanagem — Prancha A3 Executiva (TER-01)")
+    n = desenhar_prancha_terraplanagem_no_canvas(c, dados, cfg_global, escala_pref=escala_pref, ja_tem_pagina_anterior=False)
+    if n == 0:
+        _desenhar_moldura_e_carimbo_a3(c, cfg_global, "TERRAPLANAGEM", "TER-01", "S/ESC", "Etapa não ativada neste projeto")
+    c.save()
+    return buf.getvalue()
+
+
 def gerar_pdf_a3_rcp_e_comandos(
     dados: dict,
     cfg_global: dict,
@@ -2853,9 +3286,23 @@ def gerar_pdf_a3_rcp_e_comandos(
     inc_ilu_det = bool(opt.get("incluir_iluminacao_detalhe_amb", False))
     tem_esc_rmp = any(isinstance(x, dict) and x.get("ativo", True) for x in ((dados.get("escadas") or []) + (dados.get("rampas") or [])))
     inc_esc_rmp = bool(opt.get("incluir_escadas_rampas_detalhe", tem_esc_rmp)) and tem_esc_rmp
+
+    try:
+        from motores import motor_estrutura_fundacao as _mest_chk
+        tem_est_etapa = _mest_chk.etapa_estrutura_existe(dados, cfg_global)
+    except Exception:
+        tem_est_etapa = False
+    try:
+        from motores import motor_terraplanagem as _mter_chk
+        tem_ter_etapa = _mter_chk.etapa_terraplanagem_existe(dados, cfg_global)
+    except Exception:
+        tem_ter_etapa = False
+
+    inc_est = bool(opt.get("incluir_estrutura_fundacao", tem_est_etapa)) and tem_est_etapa
+    inc_ter = bool(opt.get("incluir_terraplanagem", tem_ter_etapa)) and tem_ter_etapa
     ambs_filt = opt.get("ambientes_detalhamento") or None
 
-    if not any((inc_planta, inc_quadro, inc_gesso, inc_hidro_det, inc_ele_det, inc_ilu_det, inc_esc_rmp)):
+    if not any((inc_planta, inc_quadro, inc_gesso, inc_hidro_det, inc_ele_det, inc_ilu_det, inc_esc_rmp, inc_est, inc_ter)):
         inc_planta = True
 
     buf = io.BytesIO()
@@ -2915,6 +3362,22 @@ def gerar_pdf_a3_rcp_e_comandos(
             ja_tem_pagina_anterior=(not primeira),
         )
         if n_er > 0:
+            primeira = False
+
+    if inc_est:
+        n_es = desenhar_pranchas_estrutura_no_canvas(
+            c, dados, cfg_global, escala_pref=str(opt.get("escala_estrutura", "Auto (Melhor Escala ABNT)")),
+            ja_tem_pagina_anterior=(not primeira),
+        )
+        if n_es > 0:
+            primeira = False
+
+    if inc_ter:
+        n_tr = desenhar_prancha_terraplanagem_no_canvas(
+            c, dados, cfg_global, escala_pref=str(opt.get("escala_terraplanagem", "Auto (Melhor Escala ABNT)")),
+            ja_tem_pagina_anterior=(not primeira),
+        )
+        if n_tr > 0:
             primeira = False
 
     c.save()
@@ -3004,6 +3467,31 @@ def _renderizar_painel_rcp_caderno(st_mod, dados: dict, cfg_global: dict) -> dic
                 value=bool(opt["incluir_escadas_rampas_detalhe"]),
                 key="cad_rcp_inc_esc_rmp",
             )
+        try:
+            from motores import motor_estrutura_fundacao as _mest_ui
+            _tem_est_ui = _mest_ui.etapa_estrutura_existe(dados, cfg_global)
+        except Exception:
+            _tem_est_ui = False
+        try:
+            from motores import motor_terraplanagem as _mter_ui
+            _tem_ter_ui = _mter_ui.etapa_terraplanagem_existe(dados, cfg_global)
+        except Exception:
+            _tem_ter_ui = False
+
+        if _tem_est_ui or _tem_ter_ui:
+            c_et_a, c_et_b = st_mod.columns(2)
+            if _tem_est_ui:
+                opt["incluir_estrutura_fundacao"] = c_et_a.checkbox(
+                    "🏗️ Incluir Pranchas Fundação & Estrutura (EST-01 Fôrma/Fundações + EST-02 Memória & Checklist)",
+                    value=bool(opt.get("incluir_estrutura_fundacao", True)),
+                    key="cad_rcp_inc_est",
+                )
+            if _tem_ter_ui:
+                opt["incluir_terraplanagem"] = c_et_b.checkbox(
+                    "🚜 Incluir Prancha Terraplanagem (TER-01 Planta Corte/Aterro + Perfil + Balanço de Massas)",
+                    value=bool(opt.get("incluir_terraplanagem", True)),
+                    key="cad_rcp_inc_ter",
+                )
 
         st_mod.markdown("**2️⃣ Escala ABNT por Tipo de Projeto & Seleção de Ambientes para Detalhamento:**")
         s1, s2, s3, s4, s5 = st_mod.columns(5)
@@ -3103,6 +3591,16 @@ def renderizar_aba_caderno_com_rcp(
     opt = _renderizar_painel_rcp_caderno(st_mod, dados, cfg_global)
     tem_ges_at = any(isinstance(g, dict) and g.get("ativo", True) for g in (dados.get("gesso_complexo") or []))
     tem_er_at = any(isinstance(x, dict) and x.get("ativo", True) for x in ((dados.get("escadas") or []) + (dados.get("rampas") or [])))
+    try:
+        from motores import motor_estrutura_fundacao as _mest_dv
+        tem_est_dv = _mest_dv.etapa_estrutura_existe(dados, cfg_global)
+    except Exception:
+        tem_est_dv = False
+    try:
+        from motores import motor_terraplanagem as _mter_dv
+        tem_ter_dv = _mter_dv.etapa_terraplanagem_existe(dados, cfg_global)
+    except Exception:
+        tem_ter_dv = False
     deve_anexar = bool(
         opt.get("incluir_planta_rcp")
         or opt.get("incluir_quadro_comandos")
@@ -3111,6 +3609,8 @@ def renderizar_aba_caderno_com_rcp(
         or opt.get("incluir_eletrica_detalhe_amb")
         or opt.get("incluir_iluminacao_detalhe_amb")
         or (opt.get("incluir_escadas_rampas_detalhe") and tem_er_at)
+        or (opt.get("incluir_estrutura_fundacao", True) and tem_est_dv)
+        or (opt.get("incluir_terraplanagem", True) and tem_ter_dv)
     )
 
     if not deve_anexar:
@@ -3166,6 +3666,10 @@ def renderizar_aba_caderno_com_rcp(
                             desenhar_pranchas_iluminacao_ambientes_no_canvas(self_c, dados, cfg_global, ambientes_filtro=ambs_f, escala_pref=str(opt.get("escala_iluminacao", "1:25")), codigo_prefixo="ILU-DET", ja_tem_pagina_anterior=True)
                         if opt.get("incluir_escadas_rampas_detalhe") and tem_er_at:
                             desenhar_pranchas_escadas_rampas_no_canvas(self_c, dados, cfg_global, escala_pref=str(opt.get("escala_escadas", "1:25")), ja_tem_pagina_anterior=True)
+                        if opt.get("incluir_estrutura_fundacao", True) and tem_est_dv:
+                            desenhar_pranchas_estrutura_no_canvas(self_c, dados, cfg_global, ja_tem_pagina_anterior=True)
+                        if opt.get("incluir_terraplanagem", True) and tem_ter_dv:
+                            desenhar_prancha_terraplanagem_no_canvas(self_c, dados, cfg_global, ja_tem_pagina_anterior=True)
                         estado_hook["anexado_via_canvas"] = True
                 except Exception:
                     pass

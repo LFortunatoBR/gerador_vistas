@@ -554,10 +554,18 @@ def executar_analise_estrutural_completa(dados: dict, cfg_global: dict) -> dict:
             dim_fund = f"{n_est}× {fund_eleita} Ø{diam_est_cm}cm (L≈{prof_est_m:.0f}m)"
             verif_f = "🟢 Capacidade OK"
 
+        f_geo = {
+            "cx": float(pil["cx"]), "cy": float(pil["cy"]),
+            "bx": float(bx), "by": float(by),
+            "eh_sapata": ("Sapata" in fund_eleita or "Radier" in fund_eleita),
+            "lado_m": float(lado_s) if ("Sapata" in fund_eleita or "Radier" in fund_eleita) else round(max(0.55, n_est * 0.35), 2),
+            "n_estacas": 0 if ("Sapata" in fund_eleita or "Radier" in fund_eleita) else int(n_est),
+            "diam_est_cm": 0 if ("Sapata" in fund_eleita or "Radier" in fund_eleita) else int(diam_est_cm),
+        }
         fundacoes_res.append({
             "Pilar": pid, "Carga Nk (kN)": round(Nk_kn, 1), "σ_adm Solo (kPa)": round(sigma_adm, 0),
             "Solução Adotada": fund_eleita, "Dimensionamento Preliminar": dim_fund,
-            "Verificação": verif_f,
+            "Verificação": verif_f, "_geo": f_geo,
         })
 
     # ==========================================================================
@@ -700,3 +708,119 @@ def criar_mapa_areas_influencia_plotly(dados: dict, analise: dict) -> go.Figure:
         legend=dict(orientation="h", yanchor="bottom", y=1.01, x=0),
     )
     return fig
+
+
+def etapa_estrutura_existe(dados: dict, cfg_global: dict | None = None) -> bool:
+    """
+    Retorna True SE E SOMENTE SE a etapa de Fundação & Estrutura existir neste projeto:
+    - O usuário ativou explicitamente `cfg['estrutural']['etapa_ativa'] = True`, OU
+    - O projeto possui pilares ou vigas reais (`dados['pilares']` / `dados['vigas']`)
+      e o usuário não desativou explicitamente `etapa_ativa = False`.
+    """
+    cfg_g = cfg_global or {}
+    est_cfg = cfg_g.get("estrutural") or {}
+    if "etapa_ativa" in est_cfg:
+        return bool(est_cfg["etapa_ativa"])
+    tem_elem_reais = bool((dados or {}).get("pilares") or (dados or {}).get("vigas"))
+    return tem_elem_reais
+
+
+def exportar_planta_estrutura_fundacao_dxf(dados: dict, cfg_global: dict, analise: dict | None = None) -> bytes:
+    """
+    Exporta a Planta de Fôrma, Locação de Fundações, Áreas de Influência e Quadro Resumo
+    em arquivo AutoCAD `.DXF` (escala real 1:1 em metros) com layers técnicas dedicadas.
+    """
+    import io
+    try:
+        import ezdxf
+    except Exception:
+        return b""
+
+    res = analise if analise is not None else executar_analise_estrutural_completa(dados, cfg_global)
+    doc = ezdxf.new("R2010")
+    msp = doc.modelspace()
+    if "DASHED" not in doc.linetypes:
+        try:
+            doc.linetypes.add("DASHED", pattern=[0.20, 0.12, -0.08], description="Tracejado")
+        except Exception:
+            pass
+
+    for ly, cor, lw in (
+        ("EST_PAREDES_REF", 8, 13),
+        ("EST_PILARES", 5, 35),
+        ("EST_VIGAS_OK", 3, 25),
+        ("EST_VIGAS_REVISAR", 1, 30),
+        ("EST_FUNDACOES", 6, 25),
+        ("EST_ESTACAS", 1, 20),
+        ("EST_AREAS_INFLUENCIA", 4, 9),
+        ("EST_TEXTOS", 2, 18),
+        ("EST_QUADRO", 7, 18),
+    ):
+        if ly not in doc.layers:
+            doc.layers.add(ly, color=cor, lineweight=lw)
+
+    # 1. Paredes de referência
+    for w in dados.get("paredes") or []:
+        msp.add_line((float(w["x1"]), float(w["y1"])), (float(w["x2"]), float(w["y2"])), dxfattribs={"layer": "EST_PAREDES_REF"})
+
+    # 2. Áreas de influência dos pilares (tracejado fino)
+    att_inf = {"layer": "EST_AREAS_INFLUENCIA"}
+    if "DASHED" in doc.linetypes:
+        att_inf["linetype"] = "DASHED"
+    for pid, info in (res.get("areas_inf") or {}).items():
+        x0, y0, x1, y1 = info["bbox"]
+        msp.add_lwpolyline([(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)], dxfattribs=att_inf)
+
+    # 3. Vigas (coloridas por aprovação)
+    st_v = {r["Viga"]: r for r in res.get("vigas", [])}
+    for vg in res.get("vigas_raw") or []:
+        rv = st_v.get(vg["id"], {"ok": True, "Seção": "15x35"})
+        ly_v = "EST_VIGAS_OK" if rv.get("ok", True) else "EST_VIGAS_REVISAR"
+        x1, y1, x2, y2 = float(vg["x1"]), float(vg["y1"]), float(vg["x2"]), float(vg["y2"])
+        bw = max(0.12, float(vg.get("largura", 0.15)))
+        dx, dy = x2 - x1, y2 - y1
+        L = math.hypot(dx, dy)
+        if L > 0.05:
+            nx, ny = -dy / L * (bw * 0.5), dx / L * (bw * 0.5)
+            msp.add_lwpolyline([(x1 - nx, y1 - ny), (x2 - nx, y2 - ny), (x2 + nx, y2 + ny), (x1 + nx, y1 + ny), (x1 - nx, y1 - ny)], dxfattribs={"layer": ly_v})
+            msp.add_text(f"{vg['id']} ({rv.get('Seção','')})", dxfattribs={"layer": "EST_TEXTOS", "height": 0.10, "insert": (0.5 * (x1 + x2), 0.5 * (y1 + y2) + 0.08)})
+
+    # 4. Fundações (Sapatas ou Blocos + Estacas) e Pilares
+    for f_it in res.get("fundacoes") or []:
+        g = f_it.get("_geo") or {}
+        cx, cy = float(g.get("cx", 0.0)), float(g.get("cy", 0.0))
+        bx, by = float(g.get("bx", 0.15)), float(g.get("by", 0.25))
+        lado = float(g.get("lado_m", 0.80))
+        hl = lado * 0.5
+        msp.add_lwpolyline([(cx - hl, cy - hl), (cx + hl, cy - hl), (cx + hl, cy + hl), (cx - hl, cy + hl), (cx - hl, cy - hl)], dxfattribs={"layer": "EST_FUNDACOES"})
+        if not g.get("eh_sapata", True) and int(g.get("n_estacas", 0)) >= 1:
+            n_e = int(g["n_estacas"])
+            r_e = max(0.10, float(g.get("diam_est_cm", 30)) / 200.0)
+            if n_e == 1:
+                msp.add_circle((cx, cy), radius=r_e, dxfattribs={"layer": "EST_ESTACAS"})
+            else:
+                for ke in range(n_e):
+                    ang_e = 2.0 * math.pi * ke / n_e
+                    msp.add_circle((cx + (hl * 0.45) * math.cos(ang_e), cy + (hl * 0.45) * math.sin(ang_e)), radius=r_e, dxfattribs={"layer": "EST_ESTACAS"})
+        # Pilar sólido
+        msp.add_lwpolyline([(cx - bx*0.5, cy - by*0.5), (cx + bx*0.5, cy - by*0.5), (cx + bx*0.5, cy + by*0.5), (cx - bx*0.5, cy + by*0.5), (cx - bx*0.5, cy - by*0.5)], dxfattribs={"layer": "EST_PILARES"})
+        msp.add_text(f"{f_it['Pilar']} | {f_it['Carga Nk (kN)']:.0f}kN | {f_it['Dimensionamento Preliminar'][:22]}", dxfattribs={"layer": "EST_TEXTOS", "height": 0.09, "insert": (cx + hl + 0.06, cy + 0.05)})
+
+    # 5. Quadro Técnico Resumo à direita da planta
+    b_g = dados.get("bounds_gerais") or [0.0, 0.0, 10.0, 8.0]
+    xq = float(b_g[2]) + 1.5
+    yq = float(b_g[3])
+    linhas_q = [
+        f"PLANTA DE FORMA & FUNDACOES (PRE-DIMENSIONAMENTO ABNT)",
+        f"Sistema: Lajes={res['materiais']['lajes']} | Vigas={res['materiais']['vigas']} | Pilares={res['materiais']['pilares']}",
+        f"Solo: SPT={res['spt_ef']} (sigma_adm={res['sigma_adm_kpa']:.0f} kPa) | Fundacao Eleita: {res['fundacao_eleita']}",
+        f"Vento NBR 6123: Vk={res['vento']['vk_ms']} m/s | q={res['vento']['q_kn_m2']} kN/m2 | F_horiz={res['vento']['f_vento_max_kn']} kN",
+        f"Carga Total Obra ({res['n_pav']} pav.): {res['carga_total_obra_kn']:.0f} kN | Concreto Fundacoes: {res['vol_conc_fundacoes_m3']:.1f} m3",
+        "NOTA: Pre-dimensionamento BIM. Execucao exige sondagem SPT e ART/RRT de engenheiro calculista.",
+    ]
+    for idx_q, lq in enumerate(linhas_q):
+        msp.add_text(lq, dxfattribs={"layer": "EST_QUADRO", "height": 0.14 if idx_q == 0 else 0.10, "insert": (xq, yq - idx_q * 0.24)})
+
+    stream = io.StringIO()
+    doc.write(stream)
+    return stream.getvalue().encode("utf-8")

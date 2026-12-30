@@ -252,3 +252,146 @@ def criar_figuras_terraplanagem_plotly(balanco: dict, tp: dict) -> tuple[go.Figu
         legend=dict(orientation="h", yanchor="bottom", y=1.01, x=0),
     )
     return fig_hm, fig_pf
+
+
+def etapa_terraplanagem_existe(dados: dict, cfg_global: dict | None = None) -> bool:
+    """
+    Retorna True SE E SOMENTE SE a etapa de Terraplanagem existir neste projeto:
+    - Há ao menos um platô ativo com diferença de cota (corte/aterro) em `dados['terreno_platos']`, OU
+    - A Malha Topográfica foi ativada (`usar_malha_topografica=True`), OU
+    - Há piscinas ativas com escavação habilitada, OU
+    - O usuário ativou explicitamente `cfg['terraplanagem']['etapa_ativa'] = True`.
+    """
+    cfg_g = cfg_global or {}
+    tp = cfg_g.get("terraplanagem") or {}
+    if "etapa_ativa" in tp:
+        return bool(tp["etapa_ativa"])
+    platos_at = [
+        t for t in ((dados or {}).get("terreno_platos") or [])
+        if isinstance(t, dict) and t.get("ativo", True) and abs(float(t.get("z_projeto", 0.0)) - float(t.get("z_natural", 0.0))) > 0.005
+    ]
+    if platos_at:
+        return True
+    if bool(tp.get("usar_malha_topografica", False)):
+        return True
+    pisc_at = [p for p in ((dados or {}).get("piscinas") or []) if isinstance(p, dict) and p.get("ativo", True)]
+    if pisc_at and bool(tp.get("incluir_piscinas", True)):
+        return True
+    return False
+
+
+def exportar_terraplanagem_dxf(dados: dict, cfg_global: dict, balanco: dict | None = None) -> bytes:
+    """
+    Exporta a Planta de Terraplanagem (Platôs de Corte/Aterro + Malha Topográfica com ΔZ),
+    Perfil Longitudinal (Natural × Projeto) e Quadro de Balanço de Massas em `.DXF` 1:1.
+    """
+    import io
+    try:
+        import ezdxf
+    except Exception:
+        return b""
+
+    tp = garantir_cfg_terraplanagem(cfg_global)
+    bal = balanco if balanco is not None else calcular_balanco_terraplanagem(dados, cfg_global)
+
+    doc = ezdxf.new("R2010")
+    msp = doc.modelspace()
+    if "DASHED" not in doc.linetypes:
+        try:
+            doc.linetypes.add("DASHED", pattern=[0.20, 0.12, -0.08], description="Tracejado")
+        except Exception:
+            pass
+
+    for ly, cor, lw in (
+        ("TER_PAREDES_REF", 8, 13),
+        ("TER_CORTE", 1, 25),
+        ("TER_ATERRO", 5, 25),
+        ("TER_MALHA_TOPO", 9, 13),
+        ("TER_PERFIL_NATURAL", 30, 25),
+        ("TER_PERFIL_PROJETO", 4, 25),
+        ("TER_TEXTOS", 2, 18),
+        ("TER_QUADRO", 7, 18),
+    ):
+        if ly not in doc.layers:
+            doc.layers.add(ly, color=cor, lineweight=lw)
+
+    # 1. Paredes de referência
+    for w in dados.get("paredes") or []:
+        msp.add_line((float(w["x1"]), float(w["y1"])), (float(w["x2"]), float(w["y2"])), dxfattribs={"layer": "TER_PAREDES_REF"})
+
+    max_x_ref = float((dados.get("bounds_gerais") or [0, 0, 12, 10])[2])
+    max_y_ref = float((dados.get("bounds_gerais") or [0, 0, 12, 10])[3])
+
+    # 2. Platôs de Corte / Aterro com hachura diferenciada
+    for i, t_raw in enumerate(dados.get("terreno_platos") or [], start=1):
+        t = mesp.normalizar_plato_terreno(dict(t_raw), idx=i)
+        if not t["ativo"]:
+            continue
+        hw, hl = t["largura_m"] * 0.5, t["comprimento_m"] * 0.5
+        pts = [mesp._tf_pt(t["cx"], t["cy"], t["rotacao_graus"], px, py) for px, py in ((-hw, -hl), (hw, -hl), (hw, hl), (-hw, hl), (-hw, -hl))]
+        dz = t["z_natural"] - t["z_projeto"]
+        eh_corte = dz > 0
+        ly_p = "TER_CORTE" if eh_corte else "TER_ATERRO"
+        msp.add_lwpolyline(pts, dxfattribs={"layer": ly_p})
+        try:
+            ht = msp.add_hatch(dxfattribs={"layer": ly_p})
+            ht.set_pattern_fill("ANSI31" if eh_corte else "ANSI32", scale=0.40)
+            ht.paths.add_polyline_path(pts[:-1], is_closed=True)
+        except Exception:
+            pass
+        msp.add_text(
+            f"{t['id']} {t['nome']} ({'CORTE' if eh_corte else 'ATERRO'} {abs(dz):.2f}m)",
+            dxfattribs={"layer": "TER_TEXTOS", "height": 0.16, "insert": (t["cx"] - 1.5, t["cy"])},
+        )
+        max_x_ref = max(max_x_ref, max(p[0] for p in pts))
+        max_y_ref = max(max_y_ref, max(p[1] for p in pts))
+
+    # 3. Malha Topográfica (se ativa)
+    if bool(tp.get("usar_malha_topografica", False)):
+        mr = bal["malha"]
+        xs, ys, dz_g = mr["xs"], mr["ys"], mr["dz_grid"]
+        for xv in xs:
+            msp.add_line((float(xv), float(ys[0])), (float(xv), float(ys[-1])), dxfattribs={"layer": "TER_MALHA_TOPO"})
+        for yv in ys:
+            msp.add_line((float(xs[0]), float(yv)), (float(xs[-1]), float(yv)), dxfattribs={"layer": "TER_MALHA_TOPO"})
+        for j, yv in enumerate(ys):
+            for i, xv in enumerate(xs):
+                dv = float(dz_g[j, i])
+                msp.add_text(f"{dv:+.2f}", dxfattribs={"layer": "TER_CORTE" if dv > 0 else "TER_ATERRO", "height": 0.14, "insert": (float(xv) + 0.08, float(yv) + 0.08)})
+        max_x_ref = max(max_x_ref, float(xs[-1]))
+        max_y_ref = max(max_y_ref, float(ys[-1]))
+
+    # 4. Perfil Longitudinal ao lado da planta
+    ox_p = max_x_ref + 3.0
+    oy_p = 1.0
+    mr = bal["malha"]
+    ys_p = mr["ys"]
+    mid_c = mr["dz_grid"].shape[1] // 2
+    z_proj = float(tp.get("malha_cota_projeto_m", 0.0))
+    pts_nat = [(ox_p + float(y), oy_p + float(mr["dz_grid"][j, mid_c] + z_proj) * 2.0) for j, y in enumerate(ys_p)]
+    pts_prj = [(ox_p + float(ys_p[0]), oy_p + z_proj * 2.0), (ox_p + float(ys_p[-1]), oy_p + z_proj * 2.0)]
+    if len(pts_nat) >= 2:
+        msp.add_lwpolyline(pts_nat, dxfattribs={"layer": "TER_PERFIL_NATURAL"})
+        att_pr = {"layer": "TER_PERFIL_PROJETO"}
+        if "DASHED" in doc.linetypes:
+            att_pr["linetype"] = "DASHED"
+        msp.add_lwpolyline(pts_prj, dxfattribs=att_pr)
+        msp.add_text("PERFIL LONGITUDINAL (EXAGERO VERTICAL 2x)", dxfattribs={"layer": "TER_QUADRO", "height": 0.20, "insert": (ox_p, oy_p + 2.8)})
+
+    # 5. Quadro de Balanço de Massas
+    yq = max(max_y_ref, oy_p + 6.0)
+    linhas_b = [
+        "BALANCO DE MASSAS — TERRAPLANAGEM",
+        f"Volume Total Corte (Banco): {bal['corte_banco_m3']:.2f} m3",
+        f"Volume Total Aterro (Compactado): {bal['aterro_compactado_m3']:.2f} m3",
+        f"Compensacao Interna: {bal['reaproveitamento_m3']:.2f} m3",
+        f"Bota-Fora Empolado (+{tp['empolamento_pct']:.0f}%): {bal['bota_fora_empolado_m3']:.2f} m3 ({bal['caminhoes_bota_fora']} viagens)",
+        f"Compra Aterro Solto: {bal['compra_aterro_solto_m3']:.2f} m3 ({bal['caminhoes_compra']} viagens)",
+        f"Custo Total Estimado: R$ {bal['custo_total_rs']:.2f}",
+    ]
+    for idx_b, lb in enumerate(linhas_b):
+        msp.add_text(lb, dxfattribs={"layer": "TER_QUADRO", "height": 0.20 if idx_b == 0 else 0.14, "insert": (ox_p, yq - idx_b * 0.32)})
+
+    stream = io.StringIO()
+    doc.write(stream)
+    return stream.getvalue().encode("utf-8")
