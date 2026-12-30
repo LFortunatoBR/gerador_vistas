@@ -656,8 +656,14 @@ def _extrair_aneis_hatch(ent, escala: float) -> list[list[list[float]]]:
 
 
 def normalizar_campos_rcp_iluminacao(dados: dict) -> None:
-    """Garante campos de comando/ligação RCP em todos os pontos de `dados['iluminacao']`."""
+    """Garante campos de comando/ligação RCP em todos os pontos de `dados['iluminacao']` e sincroniza luminárias de gesso."""
     injetar_modelos_em_catalogo_infra()
+    try:
+        from motores import motor_gesso_iluminacao as _mgl_sync
+        if hasattr(_mgl_sync, "sincronizar_luminarias_gesso_no_projeto") and dados.get("gesso_complexo"):
+            _mgl_sync.sincronizar_luminarias_gesso_no_projeto(dados)
+    except Exception:
+        pass
     dados.setdefault("iluminacao", [])
     for idx, il in enumerate(dados["iluminacao"], start=1):
         il.setdefault("id", f"IL{idx:02d}")
@@ -2059,16 +2065,20 @@ def exportar_planta_refletida_teto_dxf(dados: dict) -> bytes:
         if not gs.get("ativo", True):
             continue
         desenhou_exato = False
-        if _mgl_dxf is not None and hasattr(_mgl_dxf, "obter_geometria_2d_gesso"):
+        if _mgl_dxf is not None and hasattr(_mgl_dxf, "obter_linhas_tecnicas_planta_gesso"):
             try:
-                g2d = _mgl_dxf.obter_geometria_2d_gesso(gs, dados)
-                for ring in g2d.get("poligonos_gesso") or []:
-                    if len(ring) >= 3:
-                        msp.add_lwpolyline(ring, dxfattribs={"layer": "ARQ_RCP_GESSO_SANCAS"})
-                        desenhou_exato = True
-                if gs.get("tem_led_indireto", False):
-                    for p1, p2 in g2d.get("led_segmentos") or []:
-                        msp.add_line(p1, p2, dxfattribs={"layer": "ARQ_RCP_LUMINARIAS"})
+                if "ARQ_RCP_GESSO_PROJECAO" not in doc.layers:
+                    doc.layers.add("ARQ_RCP_GESSO_PROJECAO", color=1, lineweight=13)
+                lt_d = _mgl_dxf.obter_linhas_tecnicas_planta_gesso(gs, dados)
+                for p1, p2 in lt_d.get("linhas_corte") or []:
+                    msp.add_line(p1, p2, dxfattribs={"layer": "ARQ_RCP_GESSO_SANCAS"})
+                    desenhou_exato = True
+                att_proj = {"layer": "ARQ_RCP_GESSO_PROJECAO"}
+                if "DASHED" in doc.linetypes:
+                    att_proj["linetype"] = "DASHED"
+                for p1, p2 in lt_d.get("linhas_projecao") or []:
+                    msp.add_line(p1, p2, dxfattribs=att_proj)
+                    desenhou_exato = True
             except Exception:
                 desenhou_exato = False
         if not desenhou_exato:

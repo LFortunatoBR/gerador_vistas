@@ -19,7 +19,11 @@ from core import escritorio_config as ecfg
 from motores import motor_planta_refletida_teto as mrcp
 
 
-ESCALAS_PADRAO_RCP = ["Auto (Melhor Ajuste)", "1:25", "1:50", "1:75", "1:100", "1:125", "1:150", "1:200"]
+ESCALAS_PADRAO_RCP = [
+    "Auto (Melhor Escala ABNT)",
+    "1:20", "1:25", "1:50", "1:75", "1:100", "1:125", "1:150", "1:200", "1:250",
+]
+ESCALAS_DETALHE_AMB = ["1:25", "1:20", "1:50", "Auto (Melhor Escala ABNT)"]
 
 _CORES_TECLA_HEX_PDF = [
     "#b45309",  # a - âmbar escuro (alta leitura em papel branco)
@@ -51,22 +55,40 @@ def _hex_to_rl_color(hex_str: str):
 
 
 def _escolher_escala_abnt(larg_m: float, alt_m: float, area_w_mm: float, area_h_mm: float, escala_pref: str) -> int:
-    """Retorna o denominador da escala (ex.: 50 para 1:50) garantindo encaixe com folga."""
+    """Retorna o denominador da escala ABNT NBR 6492 (ex.: 25, 50, 75, 100, 125) maximizando o aproveitamento sem sobras."""
     if escala_pref and ":" in str(escala_pref):
         try:
             den = int(str(escala_pref).split(":")[1].strip())
-            if den >= 10:
+            if den >= 5:
                 return den
         except Exception:
             pass
 
-    larg_mm = max(1000.0, float(larg_m) * 1000.0)
-    alt_mm = max(1000.0, float(alt_m) * 1000.0)
-    den_min = max(larg_mm / max(20.0, area_w_mm * 0.90), alt_mm / max(20.0, area_h_mm * 0.90))
-    for cand in (20, 25, 50, 75, 100, 125, 150, 200, 250, 300, 500):
+    larg_mm = max(500.0, float(larg_m) * 1000.0)
+    alt_mm = max(500.0, float(alt_m) * 1000.0)
+    den_min = max(larg_mm / max(20.0, area_w_mm * 0.95), alt_mm / max(20.0, area_h_mm * 0.95))
+    for cand in (10, 20, 25, 50, 75, 100, 125, 150, 200, 250, 300, 500):
         if cand >= den_min:
             return cand
     return max(50, int(math.ceil(den_min / 50.0) * 50))
+
+
+def _otimizar_escala_e_rotacao_abnt(
+    larg_m: float,
+    alt_m: float,
+    area_w_mm: float,
+    area_h_mm: float,
+    escala_pref: str,
+    permitir_rot90: bool = True,
+) -> tuple[int, bool]:
+    """Escolhe a melhor escala ABNT e verifica se rotacionar em 90° elimina sobras de espaço na folha A3."""
+    den_0 = _escolher_escala_abnt(larg_m, alt_m, area_w_mm, area_h_mm, escala_pref)
+    if (not permitir_rot90) or (escala_pref and ":" in str(escala_pref)):
+        return den_0, False
+    den_90 = _escolher_escala_abnt(alt_m, larg_m, area_w_mm, area_h_mm, escala_pref)
+    if den_90 < den_0:
+        return den_90, True
+    return den_0, False
 
 
 def _desenhar_moldura_e_carimbo_a3(
@@ -318,9 +340,10 @@ def desenhar_prancha_rcp_no_canvas(
 
     # Espaço disponível para o desenho à esquerda da faixa lateral (105 mm do carimbo/legenda)
     # 420 - 25 - 10 - 105 - 8 = 272 mm largura; 297 - 20 - 14 = 263 mm altura
-    area_w_mm = 268.0
-    area_h_mm = 250.0
-    den = _escolher_escala_abnt(larg_m, alt_m, area_w_mm, area_h_mm, escala_pref)
+    area_w_mm = 272.0
+    area_h_mm = 256.0
+    rot_auto = bool(opt.get("auto_rotacionar_planta_geral", True))
+    den, rot90 = _otimizar_escala_e_rotacao_abnt(larg_m, alt_m, area_w_mm, area_h_mm, escala_pref, permitir_rot90=rot_auto)
     escala_txt = f"1:{den}"
 
     x0, y0, x1, y1, cx0, cy_top = _desenhar_moldura_e_carimbo_a3(
@@ -328,20 +351,26 @@ def desenhar_prancha_rcp_no_canvas(
         titulo_prancha="PLANTA BAIXA REFLETIDA DE TETO (RCP)",
         codigo_prancha=codigo_prancha,
         escala_txt=escala_txt,
-        subtitulo="Forro, Luminárias & Comandos",
+        subtitulo="Forro, Luminárias & Comandos" + (" (Rot. 90°)" if rot90 else ""),
     )
 
-    # Área do desenho (esquerda) e faixa lateral da Legenda (direita acima do carimbo)
-    draw_x0 = x0 + 5 * mm
-    draw_y0 = y0 + 16 * mm
-    draw_x1 = cx0 - 5 * mm
-    draw_y1 = y1 - 10 * mm
+    draw_x0 = x0 + 4 * mm
+    draw_y0 = y0 + 10 * mm
+    draw_x1 = cx0 - 4 * mm
+    draw_y1 = y1 - 9 * mm
 
     pt_por_m = (1000.0 / float(den)) * mm
-    des_w_pt = larg_m * pt_por_m
-    des_h_pt = alt_m * pt_por_m
-    off_x = draw_x0 + 0.5 * ((draw_x1 - draw_x0) - des_w_pt) - xmin * pt_por_m
-    off_y = draw_y0 + 0.5 * ((draw_y1 - draw_y0) - des_h_pt) - ymin * pt_por_m
+    rot90_ctx = bool(rot90)
+    if rot90_ctx:
+        cx_world, cy_world = 0.5 * (xmin + xmax), 0.5 * (ymin + ymax)
+        cx_paper, cy_paper = 0.5 * (draw_x0 + draw_x1), 0.5 * (draw_y0 + draw_y1)
+        off_x = -cx_world * pt_por_m
+        off_y = -cy_world * pt_por_m
+    else:
+        des_w_pt = larg_m * pt_por_m
+        des_h_pt = alt_m * pt_por_m
+        off_x = draw_x0 + 0.5 * ((draw_x1 - draw_x0) - des_w_pt) - xmin * pt_por_m
+        off_y = draw_y0 + 0.5 * ((draw_y1 - draw_y0) - des_h_pt) - ymin * pt_por_m
 
     def tx(xm):
         return off_x + float(xm) * pt_por_m
@@ -349,12 +378,17 @@ def desenhar_prancha_rcp_no_canvas(
     def ty(ym):
         return off_y + float(ym) * pt_por_m
 
-    # Cabeçalho discreto da vista
     c.saveState()
     c.setFillColor(colors.HexColor("#0f172a"))
     c.setFont("Helvetica-Bold", 10.5)
-    c.drawString(draw_x0, y1 - 6.5 * mm, f"PLANTA BAIXA REFLETIDA DE TETO (RCP) — ILUMINAÇÃO, GESSO & INTERRUPTORES   [ESC. {escala_txt}]")
+    suf_rot = "  •  ROT. 90° (MELHOR APROVEITAMENTO A3)" if rot90_ctx else ""
+    c.drawString(draw_x0, y1 - 6.5 * mm, f"PLANTA BAIXA REFLETIDA DE TETO (RCP) — ILUMINAÇÃO, GESSO & INTERRUPTORES   [ESC. {escala_txt}]{suf_rot}")
     c.restoreState()
+
+    if rot90_ctx:
+        c.saveState()
+        c.translate(cx_paper, cy_paper)
+        c.rotate(90)
 
     # Recorte de segurança da área de desenho
     c.saveState()
@@ -430,27 +464,21 @@ def desenhar_prancha_rcp_no_canvas(
         if not gs.get("ativo", True):
             continue
         des_pdf = False
-        if _mgl_pdf is not None and hasattr(_mgl_pdf, "obter_geometria_2d_gesso"):
+        if _mgl_pdf is not None and hasattr(_mgl_pdf, "obter_linhas_tecnicas_planta_gesso"):
             try:
-                g2p = _mgl_pdf.obter_geometria_2d_gesso(gs, dados)
-                c.setStrokeColor(colors.HexColor("#0284c7"))
-                c.setLineWidth(1.0)
-                for ring in g2p.get("poligonos_gesso") or []:
-                    if len(ring) >= 3:
-                        p_pdf = c.beginPath()
-                        p_pdf.moveTo(tx(ring[0][0]), ty(ring[0][1]))
-                        for pt in ring[1:]:
-                            p_pdf.lineTo(tx(pt[0]), ty(pt[1]))
-                        p_pdf.close()
-                        c.drawPath(p_pdf, stroke=1, fill=0)
-                        des_pdf = True
-                if gs.get("tem_led_indireto", False):
-                    c.setStrokeColor(colors.HexColor("#d97706"))
-                    c.setLineWidth(0.9)
-                    c.setDash(3.0, 1.8)
-                    for p1, p2 in g2p.get("led_segmentos") or []:
-                        c.line(tx(p1[0]), ty(p1[1]), tx(p2[0]), ty(p2[1]))
-                    c.setDash()
+                lt_p = _mgl_pdf.obter_linhas_tecnicas_planta_gesso(gs, dados)
+                c.setStrokeColor(colors.HexColor("#dc2626"))
+                c.setLineWidth(0.45)
+                c.setDash(2.4, 1.6)
+                for p1, p2 in lt_p.get("linhas_projecao") or []:
+                    c.line(tx(p1[0]), ty(p1[1]), tx(p2[0]), ty(p2[1]))
+                    des_pdf = True
+                c.setDash()
+                c.setStrokeColor(colors.HexColor("#1d4ed8"))
+                c.setLineWidth(1.35)
+                for p1, p2 in lt_p.get("linhas_corte") or []:
+                    c.line(tx(p1[0]), ty(p1[1]), tx(p2[0]), ty(p2[1]))
+                    des_pdf = True
             except Exception:
                 des_pdf = False
         if not des_pdf:
@@ -557,6 +585,9 @@ def desenhar_prancha_rcp_no_canvas(
         c.restoreState()
 
     c.restoreState()  # fim do clip
+
+    if rot90_ctx:
+        c.restoreState()
 
     # 6. Escala Gráfica + Símbolo de Norte no rodapé esquerdo da área de desenho
     c.saveState()
@@ -1084,7 +1115,16 @@ def _desenhar_corte_gesso_ampliado_pdf(
 
     # 5. Luminárias internas (Tubular, Fita LED, Pendente, Plafon inclinado, Spot)
     for lum in sec["luminarias"]:
-        if lum.get("facho") and len(lum["facho"]) >= 3:
+        if lum.get("facho_360"):
+            c.saveState()
+            c.setFillColor(colors.Color(0.98, 0.80, 0.08, alpha=0.22))
+            c.setStrokeColor(colors.HexColor("#eab308"))
+            c.setLineWidth(0.45)
+            c.setDash(1.6, 1.4)
+            c.circle(tx(lum["x"]), tz(lum["z"]), max(8.0, float(lum.get("raio_360", 0.09)) * pt_m), fill=1, stroke=1)
+            c.setDash()
+            c.restoreState()
+        elif lum.get("facho") and len(lum["facho"]) >= 3:
             c.saveState()
             c.setFillColor(colors.Color(0.98, 0.80, 0.08, alpha=0.22))
             pf = c.beginPath()
@@ -1160,9 +1200,10 @@ def desenhar_pranchas_gesso_no_canvas(
     c,
     dados: dict,
     cfg_global: dict,
-    ambiente_filtro: str | None = None,
+    ambiente_filtro: str | list[str] | None = None,
     codigo_prefixo: str = "ARQ-GES",
     ja_tem_pagina_anterior: bool = False,
+    escala_pref: str = "Auto (Melhor Escala ABNT)",
 ) -> int:
     """
     Desenha 1 prancha A3 Paisagem ABNT por ambiente com Gesso Complexo ativo:
@@ -1185,8 +1226,10 @@ def desenhar_pranchas_gesso_no_canvas(
     for idx_g, gs_raw in enumerate(dados.get("gesso_complexo") or [], start=1):
         if isinstance(gs_raw, dict) and mgl._safe_bool(gs_raw.get("ativo", True), True):
             gs_n = mgl.normalizar_gesso_complexo(dict(gs_raw), dados=dados, cfg_global=cfg_global, idx=idx_g)
-            if ambiente_filtro and str(gs_n.get("ambiente") or "").strip() != str(ambiente_filtro).strip():
-                continue
+            if ambiente_filtro:
+                f_set = {str(x).strip() for x in ambiente_filtro} if isinstance(ambiente_filtro, (list, tuple, set)) else {str(ambiente_filtro).strip()}
+                if f_set and str(gs_n.get("ambiente") or "").strip() not in f_set:
+                    continue
             gessos_ativos.append(gs_n)
 
     if not gessos_ativos:
@@ -1213,8 +1256,8 @@ def desenhar_pranchas_gesso_no_canvas(
         alt_m = max(0.8, ay1 - ay0)
 
         # Calcula escala arquitetônica da planta do ambiente no painel esquerdo (~185 x 225 mm úteis)
-        esc_pl = _escolher_escala_abnt(larg_m + 0.6, alt_m + 0.6, 175.0, 215.0, "Auto (Melhor Ajuste)")
-        if esc_pl < 20:
+        esc_pl = _escolher_escala_abnt(larg_m + 0.4, alt_m + 0.4, 178.0, 222.0, escala_pref)
+        if esc_pl < 20 and (not escala_pref or ":" not in str(escala_pref)):
             esc_pl = 20
 
         # Moldura e Carimbo A3
@@ -1290,38 +1333,24 @@ def desenhar_pranchas_gesso_no_canvas(
             path_a.close()
             c.drawPath(path_a, fill=1, stroke=1)
 
-        # Peças de gesso complexo + rasgos + fitas LED
+        # Peças de gesso complexo: linha cheia forte (corte visível) + tracejado fino (projeções ocultas) + LED
         for gs in lista_gs:
-            g2 = mgl.obter_geometria_2d_gesso(gs, dados)
-            for ring in g2.get("poligonos_gesso") or []:
-                if len(ring) >= 3:
-                    c.setFillColor(colors.Color(0.22, 0.74, 0.97, alpha=0.28))
-                    c.setStrokeColor(colors.HexColor("#0284c7"))
-                    c.setLineWidth(1.1)
-                    pg_p = c.beginPath()
-                    pg_p.moveTo(px(ring[0][0]), py(ring[0][1]))
-                    for pt in ring[1:]:
-                        pg_p.lineTo(px(pt[0]), py(pt[1]))
-                    pg_p.close()
-                    c.drawPath(pg_p, fill=1, stroke=1)
-
-            for ring_r in g2.get("poligonos_rasgo") or []:
-                if len(ring_r) >= 3:
-                    c.setFillColor(colors.Color(0.94, 0.27, 0.27, alpha=0.22))
-                    c.setStrokeColor(colors.HexColor("#dc2626"))
-                    c.setLineWidth(0.8)
-                    pr_p = c.beginPath()
-                    pr_p.moveTo(px(ring_r[0][0]), py(ring_r[0][1]))
-                    for pt in ring_r[1:]:
-                        pr_p.lineTo(px(pt[0]), py(pt[1]))
-                    pr_p.close()
-                    c.drawPath(pr_p, fill=1, stroke=1)
-
-            if gs.get("tem_led_indireto") and g2.get("led_segmentos"):
+            lt_g = mgl.obter_linhas_tecnicas_planta_gesso(gs, dados)
+            c.setStrokeColor(colors.HexColor("#dc2626"))
+            c.setLineWidth(0.50)
+            c.setDash(2.6, 1.7)
+            for s1, s2 in lt_g.get("linhas_projecao") or []:
+                c.line(px(s1[0]), py(s1[1]), px(s2[0]), py(s2[1]))
+            c.setDash()
+            c.setStrokeColor(colors.HexColor("#1d4ed8"))
+            c.setLineWidth(1.50)
+            for s1, s2 in lt_g.get("linhas_corte") or []:
+                c.line(px(s1[0]), py(s1[1]), px(s2[0]), py(s2[1]))
+            if gs.get("tem_led_indireto") and lt_g.get("led_segmentos"):
                 c.setStrokeColor(colors.HexColor("#d97706"))
-                c.setLineWidth(1.3)
-                c.setDash(3.2, 1.8)
-                for s1, s2 in g2["led_segmentos"]:
+                c.setLineWidth(1.1)
+                c.setDash(3.0, 1.8)
+                for s1, s2 in lt_g["led_segmentos"]:
                     c.line(px(s1[0]), py(s1[1]), px(s2[0]), py(s2[1]))
                 c.setDash()
 
@@ -1470,6 +1499,976 @@ def gerar_pdf_a3_detalhamento_gesso(
     return buf.getvalue()
 
 
+
+
+# ==============================================================================
+# UTILITÁRIOS COMPARTILHADOS PARA PRANCHAS DE DETALHAMENTO POR AMBIENTE (1:25)
+# ==============================================================================
+
+def _filtrar_ambientes_detalhamento(dados: dict, ambientes_filtro=None) -> list[dict]:
+    ambs = [a for a in (dados.get("ambientes") or []) if isinstance(a, dict) and a.get("nome")]
+    if not ambientes_filtro:
+        return ambs
+    f_set = {str(x).strip() for x in ambientes_filtro} if isinstance(ambientes_filtro, (list, tuple, set)) else {str(ambientes_filtro).strip()}
+    if not f_set:
+        return ambs
+    return [a for a in ambs if str(a.get("nome") or "").strip() in f_set]
+
+
+def _bounds_amb_seguro(amb: dict) -> tuple[float, float, float, float, list[tuple[float, float]]]:
+    poly = amb.get("poligono") or []
+    pts = [(float(p[0]), float(p[1])) for p in poly if isinstance(p, (list, tuple)) and len(p) >= 2]
+    if len(pts) >= 3:
+        xs = [p[0] for p in pts]
+        ys = [p[1] for p in pts]
+        return min(xs), min(ys), max(xs), max(ys), pts
+    b = amb.get("bounds") or [0.0, 0.0, 3.0, 3.0]
+    x0, y0, x1, y1 = float(b[0]), float(b[1]), float(b[2]), float(b[3])
+    return x0, y0, x1, y1, [(x0, y0), (x1, y0), (x1, y1), (x0, y1), (x0, y0)]
+
+
+def _ponto_no_ambiente(x: float, y: float, amb: dict, tol: float = 0.28) -> bool:
+    ax0, ay0, ax1, ay1, _ = _bounds_amb_seguro(amb)
+    return (ax0 - tol) <= float(x) <= (ax1 + tol) and (ay0 - tol) <= float(y) <= (ay1 + tol)
+
+
+def _desenhar_mobiliario_leve_ambiente_pdf(c, dados: dict, amb: dict, px_fn, py_fn, lw_pt: float = 0.28, cor_hex: str = "#cbd5e1"):
+    from reportlab.lib import colors
+    c.saveState()
+    c.setStrokeColor(colors.HexColor(cor_hex))
+    c.setLineWidth(lw_pt)
+    for lista_k in ("moveis", "humanizacao"):
+        for mv in dados.get(lista_k) or []:
+            if not isinstance(mv, dict) or not mv.get("ativo", True):
+                continue
+            mx, my = float(mv.get("cx", 0.0)), float(mv.get("cy", 0.0))
+            if not _ponto_no_ambiente(mx, my, amb, tol=0.30):
+                continue
+            lx, ly = float(mv.get("largura", 0.6)) * 0.5, float(mv.get("profundidade", 0.55)) * 0.5
+            rot = math.radians(float(mv.get("rotacao_graus", 0.0)))
+            cr, sr = math.cos(rot), math.sin(rot)
+            pts = [(mx + ux * cr - uy * sr, my + ux * sr + uy * cr) for ux, uy in ((-lx, -ly), (lx, -ly), (lx, ly), (-lx, ly))]
+            p = c.beginPath()
+            p.moveTo(px_fn(pts[0][0]), py_fn(pts[0][1]))
+            for pt in pts[1:]:
+                p.lineTo(px_fn(pt[0]), py_fn(pt[1]))
+            p.close()
+            c.drawPath(p, fill=0, stroke=1)
+    c.restoreState()
+
+
+def _desenhar_paredes_e_esquadrias_ambiente_pdf(
+    c, dados: dict, amb: dict, px_fn, py_fn,
+    lw_par: float = 1.45, cor_par: str = "#0f172a",
+    lw_esq: float = 0.95, cor_esq: str = "#1e293b",
+):
+    from reportlab.lib import colors
+    ax0, ay0, ax1, ay1, pts_amb = _bounds_amb_seguro(amb)
+    c.saveState()
+    if len(pts_amb) >= 3:
+        pr = list(pts_amb)
+        if pr[0] != pr[-1]:
+            pr.append(pr[0])
+        c.setFillColor(colors.HexColor("#ffffff"))
+        c.setStrokeColor(colors.HexColor(cor_par))
+        c.setLineWidth(lw_par)
+        pa = c.beginPath()
+        pa.moveTo(px_fn(pr[0][0]), py_fn(pr[0][1]))
+        for pt in pr[1:]:
+            pa.lineTo(px_fn(pt[0]), py_fn(pt[1]))
+        pa.close()
+        c.drawPath(pa, fill=1, stroke=1)
+
+    c.setStrokeColor(colors.HexColor(cor_par))
+    c.setLineWidth(lw_par)
+    tol_w = 0.45
+    for w in dados.get("paredes") or []:
+        x1, y1, x2, y2 = float(w["x1"]), float(w["y1"]), float(w["x2"]), float(w["y2"])
+        if max(x1, x2) < ax0 - tol_w or min(x1, x2) > ax1 + tol_w or max(y1, y2) < ay0 - tol_w or min(y1, y2) > ay1 + tol_w:
+            continue
+        c.line(px_fn(x1), py_fn(y1), px_fn(x2), py_fn(y2))
+
+    for esq in dados.get("esquadrias") or []:
+        if not esq.get("ativa", True):
+            continue
+        p1, p2 = esq.get("p1_vao"), esq.get("p2_vao")
+        if not (p1 and p2):
+            continue
+        mx, my = 0.5 * (float(p1[0]) + float(p2[0])), 0.5 * (float(p1[1]) + float(p2[1]))
+        if not _ponto_no_ambiente(mx, my, amb, tol=0.35):
+            continue
+        eh_p = str(esq.get("tipo") or "") == "Porta"
+        c.setStrokeColor(colors.HexColor("#b45309" if eh_p else "#0369a1"))
+        c.setLineWidth(lw_esq * 1.15)
+        c.line(px_fn(p1[0]), py_fn(p1[1]), px_fn(p2[0]), py_fn(p2[1]))
+        if eh_p:
+            dx_e, dy_e = float(p2[0]) - float(p1[0]), float(p2[1]) - float(p1[1])
+            L_e = math.hypot(dx_e, dy_e)
+            if L_e > 0.25:
+                nx_e, ny_e = -dy_e / L_e, dx_e / L_e
+                cx_a, cy_a = 0.5 * (ax0 + ax1), 0.5 * (ay0 + ay1)
+                if (cx_a - float(p1[0])) * nx_e + (cy_a - float(p1[1])) * ny_e < 0:
+                    nx_e, ny_e = -nx_e, -ny_e
+                c.setLineWidth(lw_esq * 0.75)
+                c.line(px_fn(p1[0]), py_fn(p1[1]), px_fn(float(p1[0]) + nx_e * L_e), py_fn(float(p1[1]) + ny_e * L_e))
+                c.setDash(2.0, 1.5)
+                c.line(px_fn(float(p1[0]) + nx_e * L_e), py_fn(float(p1[1]) + ny_e * L_e), px_fn(p2[0]), py_fn(p2[1]))
+                c.setDash()
+        c.setFillColor(colors.HexColor(cor_esq))
+        c.setFont("Helvetica-Bold", 5.8)
+        c.drawCentredString(px_fn(mx), py_fn(my) + 2.5, str(esq.get("id") or ""))
+    c.restoreState()
+
+
+def _desenhar_quadros_ambiente_pdf(c, dados: dict, amb: dict, px_fn, py_fn):
+    from reportlab.lib import colors
+    c.saveState()
+    for q in dados.get("quadros_eletricos") or []:
+        if not isinstance(q, dict) or not q.get("ativo", True):
+            continue
+        qx, qy = float(q.get("cx", 0.0)), float(q.get("cy", 0.0))
+        if not _ponto_no_ambiente(qx, qy, amb, tol=0.35):
+            continue
+        c.setFillColor(colors.HexColor("#dbeafe"))
+        c.setStrokeColor(colors.HexColor("#1d4ed8"))
+        c.setLineWidth(1.3)
+        c.rect(px_fn(qx) - 6.0, py_fn(qy) - 4.0, 12.0, 8.0, fill=1, stroke=1)
+        p_t = c.beginPath()
+        p_t.moveTo(px_fn(qx) - 6.0, py_fn(qy) - 4.0)
+        p_t.lineTo(px_fn(qx) + 6.0, py_fn(qy) - 4.0)
+        p_t.lineTo(px_fn(qx) + 6.0, py_fn(qy) + 4.0)
+        p_t.close()
+        c.setFillColor(colors.HexColor("#1d4ed8"))
+        c.drawPath(p_t, fill=1, stroke=0)
+        c.setFont("Helvetica-Bold", 6.2)
+        c.drawString(px_fn(qx) + 7.5, py_fn(qy) - 2.0, str(q.get("id") or "QDG"))
+    c.restoreState()
+
+
+_CORES_SISTEMA_HIDRO = {
+    "AF": ("#2563eb", "Água Fria (AF)"),
+    "AQ": ("#dc2626", "Água Quente (AQ)"),
+    "ESG": ("#92400e", "Esgoto (ESG)"),
+    "AP": ("#0d9488", "Águas Pluviais (AP)"),
+}
+
+
+def _coletar_tubos_hidro_ambiente(dados: dict, cfg_global: dict, amb: dict) -> tuple[list[dict], list[dict], list[dict]]:
+    amb_nome = str(amb.get("nome") or "").strip()
+    z_piso = float(amb.get("nivel_piso", cfg_global.get("nivel_piso_base", 0.0)))
+    z_forro = z_piso + float(amb.get("altura_gesso", 2.60)) if amb.get("tem_gesso", True) else float(cfg_global.get("nivel_laje_sup", 2.90))
+
+    pts_amb = [
+        hp for hp in (dados.get("hidro_pontos") or [])
+        if isinstance(hp, dict) and hp.get("ativo", True)
+        and ((str(hp.get("ambiente") or "").strip() == amb_nome) or _ponto_no_ambiente(float(hp.get("cx", 0)), float(hp.get("cy", 0)), amb, tol=0.28))
+    ]
+    nos_amb = [
+        hn for hn in (dados.get("hidro_nos") or [])
+        if isinstance(hn, dict) and hn.get("ativo", True)
+        and ((str(hn.get("ambiente") or "").strip() == amb_nome) or _ponto_no_ambiente(float(hn.get("cx", 0)), float(hn.get("cy", 0)), amb, tol=0.35))
+    ]
+
+    segs_3d: list[dict] = []
+    try:
+        from motores import motor_hidraulica as _mhid
+        if hasattr(_mhid, "gerar_malhas_3d_hidraulica") and (dados.get("hidro_pontos") or dados.get("hidro_nos")):
+            h3 = _mhid.gerar_malhas_3d_hidraulica(dados, cfg_global) or {}
+            t3 = h3.get("tubulacoes_3d") or {}
+            for ch_s, sis_u in (("af", "AF"), ("aq", "AQ"), ("esg", "ESG"), ("ap", "AP")):
+                for rota in t3.get(ch_s) or []:
+                    pts_r = rota.get("pts") or []
+                    dn_r = int(rota.get("dn_mm") or rota.get("dn") or (25 if sis_u in ("AF", "AQ") else 50))
+                    for k in range(len(pts_r) - 1):
+                        p1, p2 = pts_r[k], pts_r[k + 1]
+                        if _ponto_no_ambiente(p1[0], p1[1], amb, tol=0.38) or _ponto_no_ambiente(p2[0], p2[1], amb, tol=0.38):
+                            segs_3d.append({"sistema": sis_u, "p1": (float(p1[0]), float(p1[1]), float(p1[2])), "p2": (float(p2[0]), float(p2[1]), float(p2[2])), "dn": dn_r})
+    except Exception:
+        pass
+
+    if not segs_3d and pts_amb:
+        z_bar_af = min(z_forro + 0.08, z_piso + 2.70)
+        for hp in pts_amb:
+            hx, hy = float(hp.get("cx", 0.0)), float(hp.get("cy", 0.0))
+            zh = z_piso + float(hp.get("altura_m", 0.60))
+            if hp.get("usa_af", True):
+                segs_3d.append({"sistema": "AF", "p1": (hx, hy, z_bar_af), "p2": (hx, hy, zh), "dn": int(hp.get("dn_af_manual_mm") or 25)})
+            if hp.get("usa_aq", False):
+                segs_3d.append({"sistema": "AQ", "p1": (hx + 0.08, hy, z_bar_af), "p2": (hx + 0.08, hy, zh), "dn": int(hp.get("dn_aq_manual_mm") or 22)})
+            if hp.get("usa_esg", True):
+                segs_3d.append({"sistema": "ESG", "p1": (hx, hy, zh), "p2": (hx, hy, z_piso - 0.12), "dn": int(hp.get("dn_esg_manual_mm") or 50)})
+
+    return pts_amb, nos_amb, segs_3d
+
+
+def _desenhar_faixa_perigo_furo_pdf(c, x1: float, y1: float, x2: float, y2: float, raio_pt: float):
+    """Desenha a Faixa de Perigo de Furo (±10 cm de cada lado do eixo) com hachura leve diagonal."""
+    from reportlab.lib import colors
+    dx, dy = x2 - x1, y2 - y1
+    L = math.hypot(dx, dy)
+    if L < 1.5:
+        return
+    nx, ny = -dy / L * raio_pt, dx / L * raio_pt
+    pts = [(x1 - nx, y1 - ny), (x2 - nx, y2 - ny), (x2 + nx, y2 + ny), (x1 + nx, y1 + ny)]
+
+    c.saveState()
+    p = c.beginPath()
+    p.moveTo(pts[0][0], pts[0][1])
+    for pt in pts[1:]:
+        p.lineTo(pt[0], pt[1])
+    p.close()
+
+    c.setFillColor(colors.Color(0.99, 0.65, 0.65, alpha=0.18))
+    c.drawPath(p, fill=1, stroke=0)
+
+    c.saveState()
+    c.clipPath(p, stroke=0, fill=0)
+    xs_b = [pt[0] for pt in pts]
+    ys_b = [pt[1] for pt in pts]
+    bx0, bx1, by0, by1 = min(xs_b), max(xs_b), min(ys_b), max(ys_b)
+    c.setStrokeColor(colors.Color(0.86, 0.15, 0.15, alpha=0.32))
+    c.setLineWidth(0.32)
+    step = 4.5
+    pos = -(by1 - by0)
+    while pos < (bx1 - bx0) + (by1 - by0):
+        c.line(bx0 + pos, by0, bx0 + pos + (by1 - by0), by1)
+        pos += step
+    c.restoreState()
+
+    c.setStrokeColor(colors.Color(0.86, 0.15, 0.15, alpha=0.55))
+    c.setLineWidth(0.38)
+    c.setDash(2.2, 1.8)
+    c.drawPath(p, fill=0, stroke=1)
+    c.setDash()
+    c.restoreState()
+
+
+def desenhar_pranchas_hidro_ambientes_no_canvas(
+    c,
+    dados: dict,
+    cfg_global: dict,
+    ambientes_filtro=None,
+    escala_pref: str = "1:25",
+    codigo_prefixo: str = "HID-DET",
+    ja_tem_pagina_anterior: bool = False,
+) -> int:
+    """Pranchas A3 de Hidráulica por Ambiente em 1:25: Planta + Vistas das Paredes c/ Faixa ±10cm de Perigo de Furo."""
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, Table, TableStyle
+
+    ambs = _filtrar_ambientes_detalhamento(dados, ambientes_filtro)
+    st_th = ParagraphStyle("h_th", fontName="Helvetica-Bold", fontSize=5.8, leading=7.0, textColor=colors.white)
+    st_td = ParagraphStyle("h_td", fontName="Helvetica", fontSize=5.6, leading=6.8, textColor=colors.HexColor("#0f172a"))
+    st_tdb = ParagraphStyle("h_tdb", fontName="Helvetica-Bold", fontSize=5.6, leading=6.8, textColor=colors.HexColor("#0f172a"))
+
+    folhas = 0
+    for amb in ambs:
+        pts_amb, nos_amb, segs_3d = _coletar_tubos_hidro_ambiente(dados, cfg_global, amb)
+        if not pts_amb and not nos_amb and not segs_3d and not ambientes_filtro:
+            continue
+        if ja_tem_pagina_anterior or folhas > 0:
+            c.showPage()
+
+        amb_nome = str(amb.get("nome") or "Ambiente")
+        ax0, ay0, ax1, ay1, _ = _bounds_amb_seguro(amb)
+        larg_m = max(0.8, ax1 - ax0)
+        alt_m = max(0.8, ay1 - ay0)
+        z_piso = float(amb.get("nivel_piso", cfg_global.get("nivel_piso_base", 0.0)))
+        pd_m = float(amb.get("altura_gesso", 2.60)) if amb.get("tem_gesso", True) else max(2.20, float(cfg_global.get("nivel_laje_sup", 2.90)) - z_piso)
+        z_teto = z_piso + pd_m
+
+        den = _escolher_escala_abnt(larg_m + 0.4, alt_m + 0.4, 150.0, 210.0, escala_pref or "1:25")
+        escala_txt = f"1:{den}"
+        cod_prancha = f"{codigo_prefixo}-{folhas + 1:02d}"
+
+        x0, y0, x1, y1, cx0, cy_top = _desenhar_moldura_e_carimbo_a3(
+            c, cfg_global,
+            titulo_prancha=f"DETALHAMENTO HIDROSSANITÁRIO — {amb_nome.upper()}",
+            codigo_prancha=cod_prancha,
+            escala_txt=escala_txt,
+            subtitulo="Planta + Vistas c/ Faixa de Perigo de Furo (±10cm)",
+        )
+
+        pad = 4.0 * mm
+        pt_m_nom = (1000.0 / float(den)) * mm
+
+        pl_x0, pl_y0 = x0 + pad, y0 + pad
+        pl_w, pl_h = (x1 - x0) * 0.36, (y1 - y0) - 2 * pad
+
+        c.saveState()
+        c.setFillColor(colors.white)
+        c.setStrokeColor(colors.HexColor("#cbd5e1"))
+        c.setLineWidth(0.7)
+        c.rect(pl_x0, pl_y0, pl_w, pl_h, fill=1, stroke=1)
+        c.setFillColor(colors.HexColor("#0c4a6e"))
+        c.rect(pl_x0, pl_y0 + pl_h - 7.0 * mm, pl_w, 7.0 * mm, fill=1, stroke=0)
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica-Bold", 7.4)
+        c.drawString(pl_x0 + 2.5 * mm, pl_y0 + pl_h - 4.8 * mm, f"PLANTA HIDRÁULICA — {amb_nome.upper()}")
+        c.drawRightString(pl_x0 + pl_w - 2.5 * mm, pl_y0 + pl_h - 4.8 * mm, f"ESC. {escala_txt}")
+
+        pt_m_pl = min(pt_m_nom, (pl_w - 22 * mm) / max(0.6, larg_m), (pl_h - 32 * mm) / max(0.6, alt_m))
+        cx_pl, cy_pl = pl_x0 + pl_w * 0.50, pl_y0 + (pl_h - 14 * mm) * 0.50
+        mid_x, mid_y = 0.5 * (ax0 + ax1), 0.5 * (ay0 + ay1)
+
+        def px(xm: float) -> float:
+            return cx_pl + (float(xm) - mid_x) * pt_m_pl
+
+        def py(ym: float) -> float:
+            return cy_pl + (float(ym) - mid_y) * pt_m_pl
+
+        _desenhar_mobiliario_leve_ambiente_pdf(c, dados, amb, px, py, lw_pt=0.25, cor_hex="#cbd5e1")
+        _desenhar_paredes_e_esquadrias_ambiente_pdf(c, dados, amb, px, py, lw_par=1.35, lw_esq=0.85)
+
+        for sg in segs_3d:
+            cor_s = _CORES_SISTEMA_HIDRO.get(sg["sistema"], ("#2563eb", ""))[0]
+            p1, p2 = sg["p1"], sg["p2"]
+            if math.hypot(p2[0] - p1[0], p2[1] - p1[1]) > 0.02:
+                c.setStrokeColor(colors.HexColor(cor_s))
+                c.setLineWidth(1.3)
+                c.line(px(p1[0]), py(p1[1]), px(p2[0]), py(p2[1]))
+
+        for hp in pts_amb:
+            hx, hy = float(hp.get("cx", 0.0)), float(hp.get("cy", 0.0))
+            cor_p = "#dc2626" if hp.get("usa_aq") else ("#2563eb" if hp.get("usa_af", True) else "#92400e")
+            c.setFillColor(colors.HexColor(cor_p))
+            c.setStrokeColor(colors.HexColor("#0f172a"))
+            c.setLineWidth(0.7)
+            c.circle(px(hx), py(hy), 3.0, fill=1, stroke=1)
+            c.setFont("Helvetica-Bold", 5.8)
+            c.drawString(px(hx) + 4.0, py(hy) + 1.5, f"{hp.get('id')} (h={float(hp.get('altura_m', 0.6)):.2f})")
+
+        for hn in nos_amb:
+            nx_h, ny_h = float(hn.get("cx", 0.0)), float(hn.get("cy", 0.0))
+            cor_n = _CORES_SISTEMA_HIDRO.get(str(hn.get("sistema") or "AF").upper(), ("#0284c7", ""))[0]
+            c.setFillColor(colors.white)
+            c.setStrokeColor(colors.HexColor(cor_n))
+            c.setLineWidth(1.0)
+            c.rect(px(nx_h) - 3.0, py(ny_h) - 3.0, 6.0, 6.0, fill=1, stroke=1)
+            c.setFillColor(colors.HexColor(cor_n))
+            c.setFont("Helvetica-Bold", 5.5)
+            c.drawString(px(nx_h) + 4.0, py(ny_h) - 2.0, str(hn.get("id") or "HN"))
+
+        c.setFillColor(colors.HexColor("#0369a1"))
+        c.setFont("Helvetica-Bold", 6.2)
+        c.drawCentredString(px(mid_x), py(ay1) + 2.5 * mm, "VISTA NORTE (+Y)")
+        c.drawCentredString(px(mid_x), py(ay0) - 5.5 * mm, "VISTA SUL (-Y)")
+        c.drawString(px(ax1) + 2.0 * mm, py(mid_y), "LESTE")
+        c.drawRightString(px(ax0) - 2.0 * mm, py(mid_y), "OESTE")
+        _cota_h_pdf(c, px(ax0), px(ax1), py(ay1) + 7.5 * mm, f"{larg_m:.2f} m", colors.HexColor("#0f172a"), 2.6)
+        _cota_v_pdf(c, px(ax0) - 8.0 * mm, py(ay0), py(ay1), f"{alt_m:.2f} m", colors.HexColor("#0f172a"), lado="esq")
+
+        ly_l = pl_y0 + 3.2 * mm
+        _desenhar_faixa_perigo_furo_pdf(c, pl_x0 + 4 * mm, ly_l + 1.8 * mm, pl_x0 + 13 * mm, ly_l + 1.8 * mm, 2.2 * mm)
+        c.setFillColor(colors.HexColor("#991b1b"))
+        c.setFont("Helvetica-Bold", 5.8)
+        c.drawString(pl_x0 + 15 * mm, ly_l + 0.8 * mm, "ÁREA DE PERIGO DE FURO (±10 cm do eixo da tubulação)")
+        c.restoreState()
+
+        # Vistas das paredes com tubulações (Escala 1:25) + Faixa ±10cm!
+        rt_x0 = pl_x0 + pl_w + 3.5 * mm
+        rt_w = (x1 - pad) - rt_x0
+        vis_y0 = cy_top + 40 * mm
+        vis_h = (y1 - pad) - vis_y0
+
+        paredes_defs = [
+            ("VISTA PAREDE NORTE (+Y)", larg_m, lambda x, y: (x - ax0, ay1 - y)),
+            ("VISTA PAREDE LESTE (+X)", alt_m, lambda x, y: (ay1 - y, ax1 - x)),
+            ("VISTA PAREDE SUL (-Y)", larg_m, lambda x, y: (ax1 - x, y - ay0)),
+            ("VISTA PAREDE OESTE (-X)", alt_m, lambda x, y: (y - ay0, x - ax0)),
+        ]
+        paredes_ativas = []
+        for tit_p, L_p, fn_uv in paredes_defs:
+            pts_p = []
+            for hp in pts_amb:
+                up, dist_p = fn_uv(float(hp.get("cx", 0)), float(hp.get("cy", 0)))
+                if -0.15 <= up <= L_p + 0.15 and -0.25 <= dist_p <= 0.45:
+                    pts_p.append((up, hp))
+            segs_p = []
+            for sg in segs_3d:
+                u1, d1 = fn_uv(sg["p1"][0], sg["p1"][1])
+                u2, d2 = fn_uv(sg["p2"][0], sg["p2"][1])
+                if max(d1, d2) <= 0.48 and min(d1, d2) >= -0.30 and max(u1, u2) >= -0.10 and min(u1, u2) <= L_p + 0.10:
+                    segs_p.append((max(0.0, min(L_p, u1)), sg["p1"][2], max(0.0, min(L_p, u2)), sg["p2"][2], sg))
+            if pts_p or segs_p:
+                paredes_ativas.append((tit_p, L_p, pts_p, segs_p))
+        if not paredes_ativas:
+            paredes_ativas = [(paredes_defs[0][0], paredes_defs[0][1], [], [])]
+
+        n_v = min(4, len(paredes_ativas))
+        n_cols_v = 1 if n_v == 1 else 2
+        n_rows_v = 1 if n_v <= 2 else 2
+        gap_v = 3.0 * mm
+        cell_w = (rt_w - (n_cols_v - 1) * gap_v) / n_cols_v
+        cell_h = (vis_h - (n_rows_v - 1) * gap_v) / n_rows_v
+
+        for iv, (tit_p, L_p, pts_p, segs_p) in enumerate(paredes_ativas[:4]):
+            col_i, row_i = iv % n_cols_v, iv // n_cols_v
+            vx0 = rt_x0 + col_i * (cell_w + gap_v)
+            vy0 = vis_y0 + (n_rows_v - 1 - row_i) * (cell_h + gap_v)
+
+            c.saveState()
+            c.setFillColor(colors.HexColor("#f8fafc"))
+            c.setStrokeColor(colors.HexColor("#cbd5e1"))
+            c.setLineWidth(0.65)
+            c.rect(vx0, vy0, cell_w, cell_h, fill=1, stroke=1)
+            c.setFillColor(colors.HexColor("#1e3a5f"))
+            c.rect(vx0, vy0 + cell_h - 6.0 * mm, cell_w, 6.0 * mm, fill=1, stroke=0)
+            c.setFillColor(colors.white)
+            c.setFont("Helvetica-Bold", 6.6)
+            c.drawString(vx0 + 2.2 * mm, vy0 + cell_h - 4.2 * mm, f"{tit_p}  •  HACHURA = PERIGO FURO ±10cm")
+            c.drawRightString(vx0 + cell_w - 2.2 * mm, vy0 + cell_h - 4.2 * mm, f"ESC. {escala_txt}")
+
+            pt_m_v = min(pt_m_nom, (cell_w - 20 * mm) / max(0.6, L_p), (cell_h - 24 * mm) / max(1.5, pd_m + 0.25))
+            ox_v = vx0 + 0.5 * (cell_w - L_p * pt_m_v)
+            oy_v = vy0 + 9.5 * mm
+
+            def ux(u_m: float) -> float:
+                return ox_v + float(u_m) * pt_m_v
+
+            def uz(z_m: float) -> float:
+                return oy_v + (float(z_m) - z_piso) * pt_m_v
+
+            c.setFillColor(colors.white)
+            c.setStrokeColor(colors.HexColor("#334155"))
+            c.setLineWidth(1.0)
+            c.rect(ux(0.0), uz(z_piso), L_p * pt_m_v, pd_m * pt_m_v, fill=1, stroke=1)
+
+            raio_10cm_pt = 0.10 * pt_m_v
+            for u1, z1, u2, z2, _ in segs_p:
+                z1c = max(z_piso - 0.10, min(z_teto + 0.15, z1))
+                z2c = max(z_piso - 0.10, min(z_teto + 0.15, z2))
+                _desenhar_faixa_perigo_furo_pdf(c, ux(u1), uz(z1c), ux(u2), uz(z2c), raio_10cm_pt)
+
+            for u1, z1, u2, z2, sg in segs_p:
+                cor_s = _CORES_SISTEMA_HIDRO.get(sg["sistema"], ("#2563eb", ""))[0]
+                z1c = max(z_piso - 0.10, min(z_teto + 0.15, z1))
+                z2c = max(z_piso - 0.10, min(z_teto + 0.15, z2))
+                c.setStrokeColor(colors.HexColor(cor_s))
+                c.setLineWidth(1.65)
+                c.line(ux(u1), uz(z1c), ux(u2), uz(z2c))
+                if math.hypot(u2 - u1, z2c - z1c) > 0.25:
+                    c.setFillColor(colors.HexColor(cor_s))
+                    c.setFont("Helvetica-Bold", 5.0)
+                    c.drawString(ux(0.5 * (u1 + u2)) + 2.0, uz(0.5 * (z1c + z2c)), f"{sg['sistema']} Ø{sg['dn']}")
+
+            for idx_pt, (up, hp) in enumerate(sorted(pts_p, key=lambda t: t[0])):
+                zh = z_piso + float(hp.get("altura_m", 0.60))
+                cor_p = "#dc2626" if hp.get("usa_aq") else ("#2563eb" if hp.get("usa_af", True) else "#92400e")
+                c.setFillColor(colors.white)
+                c.setStrokeColor(colors.HexColor(cor_p))
+                c.setLineWidth(1.1)
+                c.circle(ux(up), uz(zh), 2.8, fill=1, stroke=1)
+                c.setFillColor(colors.HexColor(cor_p))
+                c.circle(ux(up), uz(zh), 1.1, fill=1, stroke=0)
+                con_txt = str(hp.get("tipo_conexao_af") or hp.get("tipo_conexao_esg") or "Joelho 90°")[:16]
+                c.setFont("Helvetica-Bold", 5.2)
+                c.drawString(ux(up) + 3.6, uz(zh) + 1.5, f"{hp.get('id')} ({str(hp.get('peca',''))[:14]})")
+                c.setFont("Helvetica", 4.7)
+                c.drawString(ux(up) + 3.6, uz(zh) - 3.6, f"{con_txt} • h={float(hp.get('altura_m',0.6)):.2f}m")
+                _cota_h_pdf(c, ux(0.0), ux(up), uz(z_piso) - (4.5 + (idx_pt % 2) * 3.8) * mm, f"{up:.2f}m", colors.HexColor("#0f766e"), 1.6)
+                _cota_v_pdf(c, ux(up) - 4.2 * mm, uz(z_piso), uz(zh), f"{float(hp.get('altura_m', 0.6)):.2f}", colors.HexColor("#0369a1"), lado="esq")
+
+            _cota_v_pdf(c, ux(L_p) + 3.5 * mm, uz(z_piso), uz(z_teto), f"PD {pd_m:.2f}m", colors.HexColor("#334155"))
+            c.restoreState()
+
+        # Tabela de Pontos & Conexões acima do carimbo
+        rows_h = [[Paragraph("ID", st_th), Paragraph("Peça / Ponto", st_th), Paragraph("Sistemas / DN", st_th), Paragraph("Altura (m)", st_th), Paragraph("Conexões / Segurança", st_th)]]
+        for hp in pts_amb[:7]:
+            sis_l = []
+            if hp.get("usa_af", True): sis_l.append(f"AF Ø{int(hp.get('dn_af_manual_mm') or 25)}")
+            if hp.get("usa_aq", False): sis_l.append(f"AQ Ø{int(hp.get('dn_aq_manual_mm') or 22)}")
+            if hp.get("usa_esg", True): sis_l.append(f"ESG Ø{int(hp.get('dn_esg_manual_mm') or 50)}")
+            if hp.get("usa_ap", False): sis_l.append("AP Ø75")
+            rows_h.append([
+                Paragraph(str(hp.get("id") or ""), st_tdb),
+                Paragraph(str(hp.get("peca") or "-")[:26], st_td),
+                Paragraph(" • ".join(sis_l), st_td),
+                Paragraph(f"{float(hp.get('altura_m', 0.60)):.2f} m", st_tdb),
+                Paragraph(f"{str(hp.get('tipo_conexao_af') or 'Joelho 90°')[:24]} | Faixa ±10cm", st_td),
+            ])
+        if len(rows_h) == 1:
+            rows_h.append([Paragraph("-", st_td), Paragraph("Sem pontos hidráulicos", st_td), Paragraph("-", st_td), Paragraph("-", st_td), Paragraph("Faixa ±10cm ativa", st_td)])
+
+        cw_h = [16 * mm, 42 * mm, 44 * mm, 20 * mm, rt_w - 122 * mm]
+        tbl_h = Table(rows_h, colWidths=cw_h, repeatRows=1)
+        tbl_h.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#0c4a6e")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
+            ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#cbd5e1")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 2.5), ("RIGHTPADDING", (0, 0), (-1, -1), 2.5),
+            ("TOPPADDING", (0, 0), (-1, -1), 2.0), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.0),
+        ]))
+        _, th_h = tbl_h.wrap(rt_w, 36 * mm)
+        tbl_h.drawOn(c, rt_x0, max(cy_top + 2 * mm, vis_y0 - 2.5 * mm - th_h))
+
+        notas_w = (cx0 - 3.5 * mm) - rt_x0
+        if notas_w >= 45 * mm:
+            c.saveState()
+            c.setFillColor(colors.HexColor("#fef2f2"))
+            c.setStrokeColor(colors.HexColor("#dc2626"))
+            c.setLineWidth(0.75)
+            c.rect(rt_x0, y0 + pad, notas_w, cy_top - (y0 + pad), fill=1, stroke=1)
+            c.setFillColor(colors.HexColor("#991b1b"))
+            c.setFont("Helvetica-Bold", 6.4)
+            c.drawString(rt_x0 + 2.5 * mm, cy_top - 4.5 * mm, "ATENÇÃO — ÁREA DE PERIGO DE PERFURAÇÃO (±10 cm):")
+            c.setFillColor(colors.HexColor("#334155"))
+            c.setFont("Helvetica", 5.5)
+            for idx_n, nl in enumerate([
+                "1. A hachura vermelha leve indica 10 cm para cada lado do eixo de TODA tubulação.",
+                "2. PROIBIDO furar paredes dentro da faixa hachurada (instalação de móveis/acessórios).",
+                "3. Conferir alturas (h) a partir do piso acabado antes do chumbamento das conexões.",
+                "4. Testar estanqueidade sob pressão (NBR 5626 / NBR 8160) antes de fechar os rasgos.",
+            ]):
+                c.drawString(rt_x0 + 2.5 * mm, cy_top - (9.0 + idx_n * 3.8) * mm, nl[:74])
+            c.restoreState()
+
+        folhas += 1
+    return folhas
+
+
+def desenhar_pranchas_eletrica_ambientes_no_canvas(
+    c,
+    dados: dict,
+    cfg_global: dict,
+    ambientes_filtro=None,
+    escala_pref: str = "1:25",
+    codigo_prefixo: str = "ELE-DET",
+    ja_tem_pagina_anterior: bool = False,
+) -> int:
+    """Pranchas A3 de Elétrica por Ambiente em 1:25 (SOMENTE Planta Baixa — sem vistas de paredes)."""
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, Table, TableStyle
+
+    ambs = _filtrar_ambientes_detalhamento(dados, ambientes_filtro)
+    st_th = ParagraphStyle("e_th", fontName="Helvetica-Bold", fontSize=5.8, leading=7.0, textColor=colors.white)
+    st_td = ParagraphStyle("e_td", fontName="Helvetica", fontSize=5.5, leading=6.7, textColor=colors.HexColor("#0f172a"))
+    st_tdb = ParagraphStyle("e_tdb", fontName="Helvetica-Bold", fontSize=5.5, leading=6.7, textColor=colors.HexColor("#0f172a"))
+
+    folhas = 0
+    for amb in ambs:
+        amb_nome = str(amb.get("nome") or "Ambiente")
+        pts_el = [
+            el for el in (dados.get("eletrica") or [])
+            if isinstance(el, dict) and el.get("ativa", True)
+            and ((str(el.get("ambiente") or "").strip() == amb_nome) or _ponto_no_ambiente(float(el.get("x", 0)), float(el.get("y", 0)), amb, tol=0.28))
+        ]
+        if not pts_el and not ambientes_filtro:
+            continue
+        if ja_tem_pagina_anterior or folhas > 0:
+            c.showPage()
+
+        ax0, ay0, ax1, ay1, _ = _bounds_amb_seguro(amb)
+        larg_m, alt_m = max(0.8, ax1 - ax0), max(0.8, ay1 - ay0)
+        den = _escolher_escala_abnt(larg_m + 0.6, alt_m + 0.6, 250.0, 235.0, escala_pref or "1:25")
+        escala_txt = f"1:{den}"
+        cod_prancha = f"{codigo_prefixo}-{folhas + 1:02d}"
+
+        x0, y0, x1, y1, cx0, cy_top = _desenhar_moldura_e_carimbo_a3(
+            c, cfg_global,
+            titulo_prancha=f"DETALHAMENTO ELÉTRICO — {amb_nome.upper()}",
+            codigo_prancha=cod_prancha,
+            escala_txt=escala_txt,
+            subtitulo="Planta Baixa Tomadas, Interruptores & Cotas (NBR 5410)",
+        )
+
+        pad = 4.0 * mm
+        pl_x0, pl_y0 = x0 + pad, y0 + pad
+        pl_w, pl_h = (cx0 - 4.0 * mm) - pl_x0, (y1 - pad) - pl_y0
+
+        c.saveState()
+        c.setFillColor(colors.white)
+        c.setStrokeColor(colors.HexColor("#cbd5e1"))
+        c.setLineWidth(0.7)
+        c.rect(pl_x0, pl_y0, pl_w, pl_h, fill=1, stroke=1)
+        c.setFillColor(colors.HexColor("#991b1b"))
+        c.rect(pl_x0, pl_y0 + pl_h - 7.5 * mm, pl_w, 7.5 * mm, fill=1, stroke=0)
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica-Bold", 8.0)
+        c.drawString(pl_x0 + 3 * mm, pl_y0 + pl_h - 5.1 * mm, f"PLANTA BAIXA ELÉTRICA — {amb_nome.upper()} (TOMADAS, INTERRUPTORES, QUADROS & COTAS)")
+        c.drawRightString(pl_x0 + pl_w - 3 * mm, pl_y0 + pl_h - 5.1 * mm, f"ESC. {escala_txt}")
+
+        pt_m = min((1000.0 / float(den)) * mm, (pl_w - 34 * mm) / max(0.6, larg_m), (pl_h - 40 * mm) / max(0.6, alt_m))
+        cx_box, cy_box = pl_x0 + pl_w * 0.50, pl_y0 + (pl_h - 10 * mm) * 0.50
+        mid_x, mid_y = 0.5 * (ax0 + ax1), 0.5 * (ay0 + ay1)
+
+        def px(xm: float) -> float:
+            return cx_box + (float(xm) - mid_x) * pt_m
+
+        def py(ym: float) -> float:
+            return cy_box + (float(ym) - mid_y) * pt_m
+
+        # Penas finas no fundo + Penas fortes nas paredes, esquadrias, quadros, tomadas e interruptores
+        _desenhar_mobiliario_leve_ambiente_pdf(c, dados, amb, px, py, lw_pt=0.25, cor_hex="#d1d5db")
+        _desenhar_paredes_e_esquadrias_ambiente_pdf(c, dados, amb, px, py, lw_par=1.50, cor_par="#0f172a", lw_esq=1.00, cor_esq="#1e293b")
+        _desenhar_quadros_ambiente_pdf(c, dados, amb, px, py)
+
+        xs_cota_el, ys_cota_el = [], []
+        for el in pts_el:
+            ex, ey = float(el.get("x", 0.0)), float(el.get("y", 0.0))
+            alt_m_e = float(el.get("altura_m", 0.30))
+            func = str(el.get("funcao") or "Tomada")
+            fu = func.upper()
+            circ_e = str(el.get("circuito") or "").strip()
+            qdr_e = str(el.get("quadro_id") or "").strip()
+            eh_int = "INTERR" in fu
+            eh_tom = "TOMAD" in fu or (not eh_int)
+
+            xs_cota_el.append(ex)
+            ys_cota_el.append(ey)
+
+            c.setStrokeColor(colors.HexColor("#dc2626"))
+            c.setLineWidth(1.25)
+            if eh_int and not eh_tom:
+                c.setFillColor(colors.HexColor("#fee2e2"))
+                c.circle(px(ex), py(ey), 4.2, fill=1, stroke=1)
+                c.line(px(ex) - 1.5, py(ey) + 1.5, px(ex) + 5.5, py(ey) + 5.5)
+            else:
+                p_tm = c.beginPath()
+                p_tm.moveTo(px(ex), py(ey) + 4.8); p_tm.lineTo(px(ex) - 4.4, py(ey) - 3.6); p_tm.lineTo(px(ex) + 4.4, py(ey) - 3.6); p_tm.close()
+                c.setFillColor(colors.HexColor("#dc2626") if alt_m_e > 1.50 else (colors.HexColor("#fca5a5") if alt_m_e > 0.50 else colors.white))
+                c.drawPath(p_tm, fill=1, stroke=1)
+                if eh_int:
+                    c.setFillColor(colors.HexColor("#fee2e2"))
+                    c.circle(px(ex) + 5.0, py(ey), 2.8, fill=1, stroke=1)
+
+            c.setFillColor(colors.HexColor("#991b1b"))
+            c.setFont("Helvetica-Bold", 6.0)
+            c.drawString(px(ex) + 6.5, py(ey) + 2.2, f"{el.get('id')} [{circ_e or '-'}] h={alt_m_e:.2f}m")
+            c.setFillColor(colors.HexColor("#334155"))
+            c.setFont("Helvetica", 5.0)
+            c.drawString(px(ex) + 6.5, py(ey) - 3.2, f"{el.get('caixa','4x2')} • {func[:22]}" + (f" ({qdr_e})" if qdr_e and "Sem" not in qdr_e else ""))
+
+        xs_un = sorted({round(x, 2) for x in xs_cota_el if ax0 + 0.04 < x < ax1 - 0.04})
+        ys_un = sorted({round(y, 2) for y in ys_cota_el if ay0 + 0.04 < y < ay1 - 0.04})
+        pts_x_cad = [ax0] + xs_un + [ax1]
+        for k in range(len(pts_x_cad) - 1):
+            if pts_x_cad[k + 1] - pts_x_cad[k] >= 0.05:
+                _cota_h_pdf(c, px(pts_x_cad[k]), px(pts_x_cad[k + 1]), py(ay1) + 5.5 * mm, f"{pts_x_cad[k+1]-pts_x_cad[k]:.2f}", colors.HexColor("#dc2626"), 2.4)
+        _cota_h_pdf(c, px(ax0), px(ax1), py(ay1) + 12.0 * mm, f"TOTAL X = {larg_m:.2f} m", colors.HexColor("#0f172a"), 2.6)
+
+        pts_y_cad = [ay0] + ys_un + [ay1]
+        for k in range(len(pts_y_cad) - 1):
+            if pts_y_cad[k + 1] - pts_y_cad[k] >= 0.05:
+                _cota_v_pdf(c, px(ax0) - 5.5 * mm, py(pts_y_cad[k]), py(pts_y_cad[k + 1]), f"{pts_y_cad[k+1]-pts_y_cad[k]:.2f}", colors.HexColor("#dc2626"), lado="esq")
+        _cota_v_pdf(c, px(ax0) - 13.5 * mm, py(ay0), py(ay1), f"{alt_m:.2f} m", colors.HexColor("#0f172a"), lado="esq")
+        c.restoreState()
+
+        lx0, lw_box, ly_top, ly_bot = cx0, x1 - cx0, y1 - pad, cy_top + 3.0 * mm
+        rows_e = [[Paragraph("ID", st_th), Paragraph("Cx / Função", st_th), Paragraph("Alt.", st_th), Paragraph("Qdr/Circ", st_th), Paragraph("Carga", st_th)]]
+        for el in pts_el[:18]:
+            rows_e.append([
+                Paragraph(str(el.get("id") or ""), st_tdb),
+                Paragraph(f"{el.get('caixa','4x2')} • {str(el.get('funcao',''))[:20]}", st_td),
+                Paragraph(f"{float(el.get('altura_m', 0.3)):.2f}m", st_tdb),
+                Paragraph(f"{str(el.get('quadro_id','QDG'))[:6]}/{str(el.get('circuito','-'))[:5]}", st_td),
+                Paragraph(f"{float(el.get('potencia_w', 0)):.0f}W", st_td),
+            ])
+        cw_e = [13 * mm, 38 * mm, 14 * mm, 22 * mm, lw_box - 87 * mm]
+        tbl_e = Table(rows_e, colWidths=cw_e, repeatRows=1)
+        tbl_e.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#991b1b")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
+            ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#cbd5e1")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 2.2), ("RIGHTPADDING", (0, 0), (-1, -1), 2.2),
+            ("TOPPADDING", (0, 0), (-1, -1), 2.0), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.0),
+        ]))
+        _, th_e = tbl_e.wrap(lw_box, ly_top - ly_bot)
+        tbl_e.drawOn(c, lx0, max(ly_bot, ly_top - th_e))
+
+        folhas += 1
+    return folhas
+
+
+def desenhar_pranchas_iluminacao_ambientes_no_canvas(
+    c,
+    dados: dict,
+    cfg_global: dict,
+    ambientes_filtro=None,
+    escala_pref: str = "1:25",
+    codigo_prefixo: str = "ILU-DET",
+    ja_tem_pagina_anterior: bool = False,
+) -> int:
+    """Pranchas A3 de Iluminação / RCP por Ambiente em 1:25 (SOMENTE Planta Refletida de Teto)."""
+    from reportlab.lib import colors
+    from reportlab.lib.styles import ParagraphStyle
+    from reportlab.lib.units import mm
+    from reportlab.platypus import Paragraph, Table, TableStyle
+
+    mrcp.normalizar_campos_rcp_iluminacao(dados)
+    try:
+        from motores import motor_gesso_iluminacao as _mgl_il
+    except Exception:
+        _mgl_il = None
+
+    ambs = _filtrar_ambientes_detalhamento(dados, ambientes_filtro)
+    interruptores_all = mrcp.obter_interruptores_planta(dados)
+    int_map = {it["id"]: it for it in interruptores_all}
+
+    st_th = ParagraphStyle("i_th", fontName="Helvetica-Bold", fontSize=5.8, leading=7.0, textColor=colors.white)
+    st_td = ParagraphStyle("i_td", fontName="Helvetica", fontSize=5.5, leading=6.7, textColor=colors.HexColor("#0f172a"))
+    st_tdb = ParagraphStyle("i_tdb", fontName="Helvetica-Bold", fontSize=5.5, leading=6.7, textColor=colors.HexColor("#0f172a"))
+
+    folhas = 0
+    for amb in ambs:
+        amb_nome = str(amb.get("nome") or "Ambiente")
+        ilums_amb = [
+            il for il in (dados.get("iluminacao") or [])
+            if isinstance(il, dict) and il.get("ativo", True)
+            and ((str(il.get("ambiente") or "").strip() == amb_nome) or _ponto_no_ambiente(float(il.get("cx", 0)), float(il.get("cy", 0)), amb, tol=0.25))
+        ]
+        gessos_amb = [
+            gs for gs in (dados.get("gesso_complexo") or [])
+            if isinstance(gs, dict) and gs.get("ativo", True) and str(gs.get("ambiente") or "").strip() == amb_nome
+        ]
+        if not ilums_amb and not gessos_amb and not ambientes_filtro:
+            continue
+        if ja_tem_pagina_anterior or folhas > 0:
+            c.showPage()
+
+        ax0, ay0, ax1, ay1, _ = _bounds_amb_seguro(amb)
+        larg_m, alt_m = max(0.8, ax1 - ax0), max(0.8, ay1 - ay0)
+        den = _escolher_escala_abnt(larg_m + 0.6, alt_m + 0.6, 250.0, 235.0, escala_pref or "1:25")
+        escala_txt = f"1:{den}"
+        cod_prancha = f"{codigo_prefixo}-{folhas + 1:02d}"
+
+        x0, y0, x1, y1, cx0, cy_top = _desenhar_moldura_e_carimbo_a3(
+            c, cfg_global,
+            titulo_prancha=f"DETALHAMENTO DE ILUMINAÇÃO (RCP) — {amb_nome.upper()}",
+            codigo_prancha=cod_prancha,
+            escala_txt=escala_txt,
+            subtitulo="Planta Refletida de Teto, Gesso, Interruptores & Comandos",
+        )
+
+        pad = 4.0 * mm
+        pl_x0, pl_y0 = x0 + pad, y0 + pad
+        pl_w, pl_h = (cx0 - 4.0 * mm) - pl_x0, (y1 - pad) - pl_y0
+
+        c.saveState()
+        c.setFillColor(colors.white)
+        c.setStrokeColor(colors.HexColor("#cbd5e1"))
+        c.setLineWidth(0.7)
+        c.rect(pl_x0, pl_y0, pl_w, pl_h, fill=1, stroke=1)
+        c.setFillColor(colors.HexColor("#1e3a5f"))
+        c.rect(pl_x0, pl_y0 + pl_h - 7.5 * mm, pl_w, 7.5 * mm, fill=1, stroke=0)
+        c.setFillColor(colors.white)
+        c.setFont("Helvetica-Bold", 8.0)
+        c.drawString(pl_x0 + 3 * mm, pl_y0 + pl_h - 5.1 * mm, f"PLANTA REFLETIDA DE TETO (ILUMINAÇÃO & GESSO) — {amb_nome.upper()}")
+        c.drawRightString(pl_x0 + pl_w - 3 * mm, pl_y0 + pl_h - 5.1 * mm, f"ESC. {escala_txt}")
+
+        pt_m = min((1000.0 / float(den)) * mm, (pl_w - 34 * mm) / max(0.6, larg_m), (pl_h - 40 * mm) / max(0.6, alt_m))
+        cx_box, cy_box = pl_x0 + pl_w * 0.50, pl_y0 + (pl_h - 10 * mm) * 0.50
+        mid_x, mid_y = 0.5 * (ax0 + ax1), 0.5 * (ay0 + ay1)
+
+        def px(xm: float) -> float:
+            return cx_box + (float(xm) - mid_x) * pt_m
+
+        def py(ym: float) -> float:
+            return cy_box + (float(ym) - mid_y) * pt_m
+
+        # Resto em pena bem mais leve + Destaque forte em paredes, esquadrias, quadros, gesso, luminárias e interruptores
+        _desenhar_mobiliario_leve_ambiente_pdf(c, dados, amb, px, py, lw_pt=0.22, cor_hex="#e2e8f0")
+        c.saveState()
+        c.setStrokeColor(colors.HexColor("#cbd5e1"))
+        c.setLineWidth(0.28)
+        for el in dados.get("eletrica") or []:
+            if not isinstance(el, dict) or not el.get("ativa", True) or "INTERR" in str(el.get("funcao", "")).upper():
+                continue
+            ex, ey = float(el.get("x", 0.0)), float(el.get("y", 0.0))
+            if _ponto_no_ambiente(ex, ey, amb, tol=0.25):
+                c.circle(px(ex), py(ey), 2.0, fill=0, stroke=1)
+        c.restoreState()
+
+        _desenhar_paredes_e_esquadrias_ambiente_pdf(c, dados, amb, px, py, lw_par=1.50, cor_par="#0f172a", lw_esq=1.00, cor_esq="#1e293b")
+        _desenhar_quadros_ambiente_pdf(c, dados, amb, px, py)
+
+        for gs in gessos_amb:
+            if _mgl_il is not None and hasattr(_mgl_il, "obter_linhas_tecnicas_planta_gesso"):
+                lt_i = _mgl_il.obter_linhas_tecnicas_planta_gesso(gs, dados)
+                c.setStrokeColor(colors.HexColor("#dc2626"))
+                c.setLineWidth(0.45)
+                c.setDash(2.5, 1.7)
+                for p1, p2 in lt_i.get("linhas_projecao") or []:
+                    c.line(px(p1[0]), py(p1[1]), px(p2[0]), py(p2[1]))
+                c.setDash()
+                c.setStrokeColor(colors.HexColor("#1d4ed8"))
+                c.setLineWidth(1.50)
+                for p1, p2 in lt_i.get("linhas_corte") or []:
+                    c.line(px(p1[0]), py(p1[1]), px(p2[0]), py(p2[1]))
+
+        c.setFillColor(colors.HexColor("#1e3a8a"))
+        c.setFont("Helvetica-Bold", 7.2)
+        c.drawCentredString(px(mid_x), py(mid_y) + 2.0, amb_nome.upper())
+        c.setFont("Helvetica", 6.0)
+        pd_t = f"PD Forro: {float(amb.get('altura_gesso', 2.65)):.2f}m" if amb.get("tem_gesso", True) else "Sem Forro"
+        c.drawCentredString(px(mid_x), py(mid_y) - 5.0, f"{float(amb.get('area', larg_m * alt_m)):.2f} m² • {pd_t}")
+
+        il_map_a = {il["id"]: il for il in ilums_amb}
+        ints_usados_ids = set()
+        for il in ilums_amb:
+            cor_c = _hex_to_rl_color(_cor_tecla_pdf(il.get("tecla_comando", "")))
+            tecla_s = str(il.get("tecla_comando") or "").strip()
+            ant_id = str(il.get("serie_anterior_id") or "").strip()
+
+            def _curva_cmd(xa, ya, xb, yb):
+                x1p, y1p, x2p, y2p = px(xa), py(ya), px(xb), py(yb)
+                dx_c, dy_c = x2p - x1p, y2p - y1p
+                L_c = math.hypot(dx_c, dy_c)
+                if L_c < 3.0:
+                    return
+                off_c = min(22.0, max(6.0, L_c * 0.20))
+                mx_c, my_c = 0.5 * (x1p + x2p) - (dy_c / L_c) * off_c, 0.5 * (y1p + y2p) + (dx_c / L_c) * off_c
+                c.saveState()
+                c.setStrokeColor(cor_c)
+                c.setLineWidth(0.95)
+                c.setDash(3.0, 1.8)
+                bp = c.beginPath()
+                bp.moveTo(x1p, y1p); bp.curveTo(mx_c, my_c, mx_c, my_c, x2p, y2p)
+                c.drawPath(bp, stroke=1, fill=0)
+                c.setDash()
+                if tecla_s:
+                    c.setFillColor(cor_c)
+                    c.setFont("Helvetica-Bold", 6.2)
+                    c.drawCentredString(mx_c, my_c + 2.0, tecla_s)
+                c.restoreState()
+
+            if ant_id and ant_id in il_map_a:
+                ant = il_map_a[ant_id]
+                _curva_cmd(ant["cx"], ant["cy"], il["cx"], il["cy"])
+            else:
+                for iid in il.get("interruptores_ids") or []:
+                    it = int_map.get(iid)
+                    if it:
+                        ints_usados_ids.add(iid)
+                        _curva_cmd(it["x"], it["y"], il["cx"], il["cy"])
+
+        xs_lum, ys_lum = [], []
+        for il in ilums_amb:
+            sub = il.get("subtipo") or mrcp.classificar_subtipo_luminaria(il.get("modelo", ""), bool(il.get("linear", False)))
+            lx_i, ly_i = float(il.get("cx", 0.0)), float(il.get("cy", 0.0))
+            pts_p = il.get("pontos_path") or []
+            if sub == "linear" and len(pts_p) >= 2:
+                c.saveState()
+                c.setStrokeColor(colors.HexColor("#d97706"))
+                c.setLineWidth(2.4)
+                pl_l = c.beginPath()
+                pl_l.moveTo(px(pts_p[0][0]), py(pts_p[0][1]))
+                for pt in pts_p[1:]:
+                    pl_l.lineTo(px(pt[0]), py(pt[1]))
+                if il.get("fechado") and len(pts_p) >= 3:
+                    pl_l.close()
+                c.drawPath(pl_l, stroke=1, fill=0)
+                c.restoreState()
+            else:
+                _desenhar_simbolo_luminaria_pdf(c, sub, px(lx_i), py(ly_i), float(il.get("rotacao_graus", 0.0)), comp_pt=max(10.0, float(il.get("comprimento_m", 1.2)) * pt_m))
+                xs_lum.append(lx_i)
+                ys_lum.append(ly_i)
+            t_tag = f" [{il.get('tecla_comando')}]" if il.get("tecla_comando") else ""
+            c.setFillColor(colors.HexColor("#0f172a"))
+            c.setFont("Helvetica-Bold", 5.8)
+            c.drawString(px(lx_i) + 6.5, py(ly_i) + 2.0, f"{il['id']}{t_tag} ({il.get('circuito','IL01')})")
+
+        for it in interruptores_all:
+            if (it["id"] in ints_usados_ids) or (str(it.get("ambiente") or "") == amb_nome) or _ponto_no_ambiente(it["x"], it["y"], amb, tol=0.28):
+                c.saveState()
+                c.setFillColor(colors.HexColor("#fee2e2"))
+                c.setStrokeColor(colors.HexColor("#dc2626"))
+                c.setLineWidth(1.2)
+                c.circle(px(it["x"]), py(it["y"]), 4.2, fill=1, stroke=1)
+                c.line(px(it["x"]) - 1.5, py(it["y"]) + 1.5, px(it["x"]) + 5.5, py(it["y"]) + 5.5)
+                c.setFillColor(colors.HexColor("#b91c1c"))
+                c.setFont("Helvetica-Bold", 6.0)
+                c.drawString(px(it["x"]) + 6.5, py(it["y"]) - 2.0, f"{it['id']} ({it.get('n_teclas',1)}T • h={float(it.get('altura_m',1.1)):.2f}m)")
+                c.restoreState()
+
+        xs_lu = sorted({round(x, 2) for x in xs_lum if ax0 + 0.05 < x < ax1 - 0.05})
+        ys_lu = sorted({round(y, 2) for y in ys_lum if ay0 + 0.05 < y < ay1 - 0.05})
+        px_cad = [ax0] + xs_lu + [ax1]
+        for k in range(len(px_cad) - 1):
+            if px_cad[k + 1] - px_cad[k] >= 0.05:
+                _cota_h_pdf(c, px(px_cad[k]), px(px_cad[k + 1]), py(ay1) + 5.5 * mm, f"{px_cad[k+1]-px_cad[k]:.2f}", colors.HexColor("#1d4ed8"), 2.4)
+        _cota_h_pdf(c, px(ax0), px(ax1), py(ay1) + 12.0 * mm, f"TOTAL X = {larg_m:.2f} m", colors.HexColor("#0f172a"), 2.6)
+
+        py_cad = [ay0] + ys_lu + [ay1]
+        for k in range(len(py_cad) - 1):
+            if py_cad[k + 1] - py_cad[k] >= 0.05:
+                _cota_v_pdf(c, px(ax0) - 5.5 * mm, py(py_cad[k]), py(py_cad[k + 1]), f"{py_cad[k+1]-py_cad[k]:.2f}", colors.HexColor("#1d4ed8"), lado="esq")
+        _cota_v_pdf(c, px(ax0) - 13.5 * mm, py(ay0), py(ay1), f"{alt_m:.2f} m", colors.HexColor("#0f172a"), lado="esq")
+        c.restoreState()
+
+        lx0, lw_box, ly_top, ly_bot = cx0, x1 - cx0, y1 - pad, cy_top + 3.0 * mm
+        rows_i = [[Paragraph("ID", st_th), Paragraph("Modelo / Tipo", st_th), Paragraph("Pot/Cor", st_th), Paragraph("Tecla/Int.", st_th), Paragraph("Qdr/Circ", st_th)]]
+        for il in ilums_amb[:16]:
+            cor_k = str(il.get("temp_cor") or "").split(" ")[0]
+            ints_s = ",".join(il.get("interruptores_ids") or []) or "-"
+            rows_i.append([
+                Paragraph(str(il.get("id") or ""), st_tdb),
+                Paragraph(str(il.get("modelo") or "")[:24], st_td),
+                Paragraph(f"{float(il.get('potencia_w',0)):.0f}W {cor_k}", st_td),
+                Paragraph(f"[{il.get('tecla_comando') or '-'}] {ints_s[:10]}", st_tdb),
+                Paragraph(f"{str(il.get('quadro_id','QDG'))[:5]}/{str(il.get('circuito','IL01'))[:5]}", st_td),
+            ])
+        cw_i = [12 * mm, 36 * mm, 18 * mm, 21 * mm, lw_box - 87 * mm]
+        tbl_i = Table(rows_i, colWidths=cw_i, repeatRows=1)
+        tbl_i.setStyle(TableStyle([
+            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a5f")),
+            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
+            ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#cbd5e1")),
+            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+            ("LEFTPADDING", (0, 0), (-1, -1), 2.0), ("RIGHTPADDING", (0, 0), (-1, -1), 2.0),
+            ("TOPPADDING", (0, 0), (-1, -1), 2.0), ("BOTTOMPADDING", (0, 0), (-1, -1), 2.0),
+        ]))
+        _, th_i = tbl_i.wrap(lw_box, ly_top - ly_bot)
+        tbl_i.drawOn(c, lx0, max(ly_bot, ly_top - th_i))
+
+        folhas += 1
+    return folhas
+
+
+def gerar_pdf_a3_detalhamento_hidraulica(dados: dict, cfg_global: dict, ambientes_filtro=None, escala_pref: str = "1:25") -> bytes:
+    from reportlab.lib.pagesizes import A3, landscape
+    from reportlab.pdfgen import canvas as rl_canvas
+    buf = io.BytesIO()
+    c = rl_canvas.Canvas(buf, pagesize=landscape(A3))
+    c.setTitle("Detalhamento Hidrossanitário por Ambiente (1:25)")
+    n = desenhar_pranchas_hidro_ambientes_no_canvas(c, dados, cfg_global, ambientes_filtro=ambientes_filtro, escala_pref=escala_pref)
+    if n == 0:
+        _desenhar_moldura_e_carimbo_a3(c, cfg_global, "DETALHAMENTO HIDROSSANITÁRIO", "HID-DET-01", escala_pref or "1:25", "Sem pontos hidráulicos")
+    c.save()
+    return buf.getvalue()
+
+
+def gerar_pdf_a3_detalhamento_eletrica_iluminacao(
+    dados: dict, cfg_global: dict, ambientes_filtro=None,
+    incluir_eletrica: bool = True, incluir_iluminacao: bool = True,
+    escala_eletrica: str = "1:25", escala_iluminacao: str = "1:25",
+) -> bytes:
+    from reportlab.lib.pagesizes import A3, landscape
+    from reportlab.pdfgen import canvas as rl_canvas
+    buf = io.BytesIO()
+    c = rl_canvas.Canvas(buf, pagesize=landscape(A3))
+    c.setTitle("Detalhamento Elétrico e Iluminação por Ambiente (1:25)")
+    prim = True
+    if incluir_eletrica:
+        n_e = desenhar_pranchas_eletrica_ambientes_no_canvas(c, dados, cfg_global, ambientes_filtro=ambientes_filtro, escala_pref=escala_eletrica, ja_tem_pagina_anterior=False)
+        if n_e > 0:
+            prim = False
+    if incluir_iluminacao:
+        n_i = desenhar_pranchas_iluminacao_ambientes_no_canvas(c, dados, cfg_global, ambientes_filtro=ambientes_filtro, escala_pref=escala_iluminacao, ja_tem_pagina_anterior=(not prim))
+        if n_i > 0:
+            prim = False
+    if prim:
+        _desenhar_moldura_e_carimbo_a3(c, cfg_global, "DETALHAMENTO ELÉTRICO / ILUMINAÇÃO", "ELE-DET-01", "1:25", "Sem pontos cadastrados")
+    c.save()
+    return buf.getvalue()
+
+
 def gerar_pdf_a3_rcp_e_comandos(
     dados: dict,
     cfg_global: dict,
@@ -1484,12 +2483,17 @@ def gerar_pdf_a3_rcp_e_comandos(
     inc_quadro = bool(opt.get("incluir_quadro_comandos", True))
     tem_gesso_ativo = any(isinstance(g, dict) and g.get("ativo", True) for g in (dados.get("gesso_complexo") or []))
     inc_gesso = bool(opt.get("incluir_gesso_detalhe", tem_gesso_ativo)) and tem_gesso_ativo
-    if not inc_planta and not inc_quadro and not inc_gesso:
+    inc_hidro_det = bool(opt.get("incluir_hidro_detalhe_amb", False))
+    inc_ele_det = bool(opt.get("incluir_eletrica_detalhe_amb", False))
+    inc_ilu_det = bool(opt.get("incluir_iluminacao_detalhe_amb", False))
+    ambs_filt = opt.get("ambientes_detalhamento") or None
+
+    if not any((inc_planta, inc_quadro, inc_gesso, inc_hidro_det, inc_ele_det, inc_ilu_det)):
         inc_planta = True
 
     buf = io.BytesIO()
     c = rl_canvas.Canvas(buf, pagesize=landscape(A3))
-    c.setTitle("Planta Refletida de Teto (RCP), Quadro de Comandos e Detalhamento de Gesso")
+    c.setTitle("Pranchas Executivas A3 — RCP, Gesso, Hidráulica, Elétrica e Iluminação")
     c.setAuthor(str(ecfg.normalizar_cfg_escritorio(cfg_global).get("nome_escritorio") or "Gerador BIM"))
 
     primeira = True
@@ -1505,9 +2509,37 @@ def gerar_pdf_a3_rcp_e_comandos(
 
     if inc_gesso:
         n_ges = desenhar_pranchas_gesso_no_canvas(
-            c, dados, cfg_global, codigo_prefixo="ARQ-GES", ja_tem_pagina_anterior=(not primeira)
+            c, dados, cfg_global, ambiente_filtro=ambs_filt, codigo_prefixo="ARQ-GES",
+            ja_tem_pagina_anterior=(not primeira), escala_pref=str(opt.get("escala_gesso", "Auto (Melhor Escala ABNT)")),
         )
         if n_ges > 0:
+            primeira = False
+
+    if inc_hidro_det:
+        n_hd = desenhar_pranchas_hidro_ambientes_no_canvas(
+            c, dados, cfg_global, ambientes_filtro=ambs_filt,
+            escala_pref=str(opt.get("escala_hidro", "1:25")),
+            codigo_prefixo="HID-DET", ja_tem_pagina_anterior=(not primeira),
+        )
+        if n_hd > 0:
+            primeira = False
+
+    if inc_ele_det:
+        n_ed = desenhar_pranchas_eletrica_ambientes_no_canvas(
+            c, dados, cfg_global, ambientes_filtro=ambs_filt,
+            escala_pref=str(opt.get("escala_eletrica", "1:25")),
+            codigo_prefixo="ELE-DET", ja_tem_pagina_anterior=(not primeira),
+        )
+        if n_ed > 0:
+            primeira = False
+
+    if inc_ilu_det:
+        n_id = desenhar_pranchas_iluminacao_ambientes_no_canvas(
+            c, dados, cfg_global, ambientes_filtro=ambs_filt,
+            escala_pref=str(opt.get("escala_iluminacao", "1:25")),
+            codigo_prefixo="ILU-DET", ja_tem_pagina_anterior=(not primeira),
+        )
+        if n_id > 0:
             primeira = False
 
     c.save()
@@ -1548,85 +2580,123 @@ def mesclar_pdfs_bytes(pdf_base: bytes, pdf_anexo: bytes) -> tuple[bytes, bool]:
 
 
 def _renderizar_painel_rcp_caderno(st_mod, dados: dict, cfg_global: dict) -> dict:
-    """Painel de configuração e download avulso das pranchas A3 RCP dentro da aba Caderno Executivo PDF (A3)."""
+    """Painel unificado de pranchas A3 com escalas independentes por disciplina e detalhamento por ambiente (1:25)."""
     mrcp.normalizar_campos_rcp_iluminacao(dados)
     opt = cfg_global.setdefault("estado_ui", {}).setdefault("caderno_rcp", {})
+
     gessos_at = [g for g in (dados.get("gesso_complexo") or []) if isinstance(g, dict) and g.get("ativo", True)]
     n_gesso_p = len(gessos_at)
     n_gesso_ambs = len({str(g.get("ambiente") or "Geral") for g in gessos_at})
+    n_hidro_p = sum(1 for x in (dados.get("hidro_pontos") or []) if isinstance(x, dict) and x.get("ativo", True))
+    n_ele_p = sum(1 for x in (dados.get("eletrica") or []) if isinstance(x, dict) and x.get("ativa", True))
+    n_ilum = sum(1 for x in (dados.get("iluminacao") or []) if isinstance(x, dict) and x.get("ativo", True))
+    ambs_nomes = [str(a["nome"]) for a in (dados.get("ambientes") or []) if isinstance(a, dict) and a.get("nome")]
 
     opt.setdefault("incluir_planta_rcp", True)
     opt.setdefault("incluir_quadro_comandos", True)
     opt.setdefault("incluir_gesso_detalhe", True)
-    opt.setdefault("escala", "Auto (Melhor Ajuste)")
+    opt.setdefault("incluir_hidro_detalhe_amb", n_hidro_p > 0)
+    opt.setdefault("incluir_eletrica_detalhe_amb", n_ele_p > 0)
+    opt.setdefault("incluir_iluminacao_detalhe_amb", n_ilum > 0)
+    opt.setdefault("escala", "Auto (Melhor Escala ABNT)")
+    opt.setdefault("escala_gesso", "Auto (Melhor Escala ABNT)")
+    opt.setdefault("escala_hidro", "1:25")
+    opt.setdefault("escala_eletrica", "1:25")
+    opt.setdefault("escala_iluminacao", "1:25")
+    opt.setdefault("auto_rotacionar_planta_geral", True)
     opt.setdefault("mostrar_mobiliario_cinza", True)
     opt.setdefault("mostrar_comandos", True)
-
-    n_ilum = sum(1 for x in dados.get("iluminacao", []) if x.get("ativo", True))
-    n_int = len(mrcp.obter_interruptores_planta(dados))
-    n_grp = len(mrcp.resumir_ligacoes_rcp(dados))
+    opt.setdefault("ambientes_detalhamento", [])
 
     with st_mod.expander(
-        f"🌟 Pranchas A3 Automáticas: RCP, Comandos & Detalhamento de Gesso ({n_ilum} lum. • {n_int} int. • {n_gesso_p} gesso em {n_gesso_ambs} amb.)",
+        f"🌟 Pranchas A3 Executivas: RCP, Gesso, Hidráulica 1:25 (c/ Vistas ±10cm), Elétrica 1:25 & Iluminação 1:25 ({n_ilum} lum. • {n_ele_p} elét. • {n_hidro_p} hidro)",
         expanded=True,
     ):
-        c1, c2, c3, c4, c5, c6 = st_mod.columns([1.15, 1.25, 1.25, 0.95, 0.80, 0.85])
-        opt["incluir_planta_rcp"] = c1.checkbox(
-            "Planta RCP (EL-RCP-01)",
-            value=bool(opt["incluir_planta_rcp"]),
-            key="cad_rcp_inc_planta",
+        st_mod.markdown("**1️⃣ Pranchas Gerais & Detalhamentos por Ambiente (anexadas automaticamente ao Caderno A3):**")
+        r1a, r1b, r1c, r1d, r1e, r1f = st_mod.columns(6)
+        opt["incluir_planta_rcp"] = r1a.checkbox("Planta Geral RCP (EL-RCP-01)", value=bool(opt["incluir_planta_rcp"]), key="cad_rcp_inc_planta")
+        opt["incluir_quadro_comandos"] = r1b.checkbox("Quadro Comandos (EL-RCP-02)", value=bool(opt["incluir_quadro_comandos"]), key="cad_rcp_inc_quadro")
+        opt["incluir_gesso_detalhe"] = r1c.checkbox(f"Detalhe Gesso ({n_gesso_ambs} amb.)", value=bool(opt["incluir_gesso_detalhe"]), disabled=(n_gesso_p == 0), key="cad_rcp_inc_gesso")
+        opt["incluir_hidro_detalhe_amb"] = r1d.checkbox("Hidráulica p/ Amb. (HID-DET 1:25)", value=bool(opt["incluir_hidro_detalhe_amb"]), help="Planta + Vistas das paredes com tubulações, conexões, cotas e faixa de perigo de furo ±10cm", key="cad_rcp_inc_hidro_det")
+        opt["incluir_eletrica_detalhe_amb"] = r1e.checkbox("Elétrica p/ Amb. (ELE-DET 1:25)", value=bool(opt["incluir_eletrica_detalhe_amb"]), help="Somente Planta Baixa 1:25 com tomadas, interruptores, quadros, alturas e cotas em pena forte", key="cad_rcp_inc_ele_det")
+        opt["incluir_iluminacao_detalhe_amb"] = r1f.checkbox("Iluminação p/ Amb. (ILU-DET 1:25)", value=bool(opt["incluir_iluminacao_detalhe_amb"]), help="Somente Planta Refletida 1:25 com gesso, luminárias, interruptores, circuitos e cotas em pena forte", key="cad_rcp_inc_ilu_det")
+
+        st_mod.markdown("**2️⃣ Escala ABNT por Tipo de Projeto & Seleção de Ambientes para Detalhamento:**")
+        s1, s2, s3, s4, s5 = st_mod.columns(5)
+        idx_e0 = ESCALAS_PADRAO_RCP.index(opt["escala"]) if opt["escala"] in ESCALAS_PADRAO_RCP else 0
+        opt["escala"] = s1.selectbox("Escala Planta Geral RCP:", ESCALAS_PADRAO_RCP, index=idx_e0, key="cad_rcp_escala")
+        idx_eg = ESCALAS_DETALHE_AMB.index(opt["escala_gesso"]) if opt["escala_gesso"] in ESCALAS_DETALHE_AMB else 3
+        opt["escala_gesso"] = s2.selectbox("Escala Detalhe Gesso:", ESCALAS_DETALHE_AMB, index=idx_eg, key="cad_esc_gesso")
+        idx_eh = ESCALAS_DETALHE_AMB.index(opt["escala_hidro"]) if opt["escala_hidro"] in ESCALAS_DETALHE_AMB else 0
+        opt["escala_hidro"] = s3.selectbox("Escala Det. Hidráulica:", ESCALAS_DETALHE_AMB, index=idx_eh, key="cad_esc_hidro")
+        idx_ee = ESCALAS_DETALHE_AMB.index(opt["escala_eletrica"]) if opt["escala_eletrica"] in ESCALAS_DETALHE_AMB else 0
+        opt["escala_eletrica"] = s4.selectbox("Escala Det. Elétrica:", ESCALAS_DETALHE_AMB, index=idx_ee, key="cad_esc_eletrica")
+        idx_ei = ESCALAS_DETALHE_AMB.index(opt["escala_iluminacao"]) if opt["escala_iluminacao"] in ESCALAS_DETALHE_AMB else 0
+        opt["escala_iluminacao"] = s5.selectbox("Escala Det. Iluminação:", ESCALAS_DETALHE_AMB, index=idx_ei, key="cad_esc_iluminacao")
+
+        f1, f2, f3, f4 = st_mod.columns([2.2, 0.9, 0.75, 0.75])
+        def_ambs = [a for a in (opt.get("ambientes_detalhamento") or []) if a in ambs_nomes]
+        opt["ambientes_detalhamento"] = f1.multiselect(
+            "Filtrar ambientes p/ pranchas de detalhamento (vazio = gera automaticamente todos os ambientes com elementos):",
+            options=ambs_nomes,
+            default=def_ambs,
+            key="cad_ambs_det_sel",
         )
-        opt["incluir_quadro_comandos"] = c2.checkbox(
-            "Quadro Comandos (EL-RCP-02)",
-            value=bool(opt["incluir_quadro_comandos"]),
-            key="cad_rcp_inc_quadro",
-        )
-        opt["incluir_gesso_detalhe"] = c3.checkbox(
-            f"Detalhe Gesso (ARQ-GES • {n_gesso_ambs} fl.)",
-            value=bool(opt["incluir_gesso_detalhe"]),
-            disabled=(n_gesso_p == 0),
-            help="Gera 1 prancha A3 por ambiente com Planta do Forro + Corte Construtivo 1:5 do Gesso Complexo.",
-            key="cad_rcp_inc_gesso",
-        )
-        idx_e = ESCALAS_PADRAO_RCP.index(opt["escala"]) if opt["escala"] in ESCALAS_PADRAO_RCP else 0
-        opt["escala"] = c4.selectbox("Escala RCP", ESCALAS_PADRAO_RCP, index=idx_e, key="cad_rcp_escala")
-        opt["mostrar_mobiliario_cinza"] = c5.checkbox("Móveis Cinza", value=bool(opt["mostrar_mobiliario_cinza"]), key="cad_rcp_mob")
-        opt["mostrar_comandos"] = c6.checkbox("Linhas Cmd.", value=bool(opt["mostrar_comandos"]), key="cad_rcp_cmd")
+        opt["auto_rotacionar_planta_geral"] = f2.checkbox("Auto-Rot. 90° (s/ sobras)", value=bool(opt["auto_rotacionar_planta_geral"]), key="cad_rcp_rot90")
+        opt["mostrar_mobiliario_cinza"] = f3.checkbox("Móveis Cinza", value=bool(opt["mostrar_mobiliario_cinza"]), key="cad_rcp_mob")
+        opt["mostrar_comandos"] = f4.checkbox("Linhas Cmd.", value=bool(opt["mostrar_comandos"]), key="cad_rcp_cmd")
 
         inc_ges_ef = bool(opt.get("incluir_gesso_detalhe") and n_gesso_p > 0)
-        ativo_algum = bool(opt["incluir_planta_rcp"] or opt["incluir_quadro_comandos"] or inc_ges_ef)
+        ativo_algum = bool(
+            opt["incluir_planta_rcp"] or opt["incluir_quadro_comandos"] or inc_ges_ef
+            or opt["incluir_hidro_detalhe_amb"] or opt["incluir_eletrica_detalhe_amb"] or opt["incluir_iluminacao_detalhe_amb"]
+        )
         if ativo_algum:
-            partes_pr = []
-            if opt["incluir_planta_rcp"]:
-                partes_pr.append("**EL-RCP-01 (Planta Refletida)**")
-            if opt["incluir_quadro_comandos"]:
-                partes_pr.append("**EL-RCP-02 (Quadro Comandos)**")
-            if inc_ges_ef:
-                partes_pr.append(f"**ARQ-GES-01..{n_gesso_ambs:02d} (Planta Forro + Corte 1:5 Gesso)**")
-
-            cb1, cb2, cb3 = st_mod.columns([1.45, 0.95, 0.90]) if inc_ges_ef else (*st_mod.columns([1.55, 1.0]), None)
-            cb1.success(f"✅ Integração ativa no Caderno Executivo A3: {', '.join(partes_pr)} anexadas automaticamente ao PDF final!")
+            b1, b2, b3, b4 = st_mod.columns([1.25, 0.95, 0.90, 0.90])
             pdf_avulso = gerar_pdf_a3_rcp_e_comandos(dados, cfg_global, opcoes_rcp_pdf=opt)
-            cb2.download_button(
-                "⬇️ Baixar Pranchas Selecionadas (A3 PDF)",
+            b1.download_button(
+                "⬇️ Baixar Pacote Selecionado (A3 PDF)",
                 data=pdf_avulso,
-                file_name="PRANCHAS_A3_RCP_COMANDOS_E_GESSO.pdf",
+                file_name="PRANCHAS_A3_DETALHAMENTOS_COMPLETOS.pdf",
                 mime="application/pdf",
+                type="primary",
                 use_container_width=True,
                 key="dl_caderno_rcp_avulso_a3",
             )
-            if inc_ges_ef and cb3 is not None:
-                pdf_so_gesso = gerar_pdf_a3_detalhamento_gesso(dados, cfg_global)
-                cb3.download_button(
-                    f"⬇️ Só Detalhe Gesso ({n_gesso_ambs} fl. A3)",
-                    data=pdf_so_gesso,
+            if inc_ges_ef:
+                b2.download_button(
+                    "⬇️ Só Gesso (ARQ-GES)",
+                    data=gerar_pdf_a3_detalhamento_gesso(dados, cfg_global),
                     file_name="PRANCHAS_A3_DETALHAMENTO_GESSO.pdf",
                     mime="application/pdf",
                     use_container_width=True,
                     key="dl_caderno_so_gesso_a3",
                 )
+            if opt["incluir_hidro_detalhe_amb"]:
+                b3.download_button(
+                    "⬇️ Só Hidráulica 1:25",
+                    data=gerar_pdf_a3_detalhamento_hidraulica(dados, cfg_global, ambientes_filtro=opt["ambientes_detalhamento"] or None, escala_pref=opt["escala_hidro"]),
+                    file_name="PRANCHAS_A3_HIDRAULICA_1_25.pdf",
+                    mime="application/pdf",
+                    use_container_width=True,
+                    key="dl_caderno_so_hidro_125",
+                )
+            if opt["incluir_eletrica_detalhe_amb"] or opt["incluir_iluminacao_detalhe_amb"]:
+                b4.download_button(
+                    "⬇️ Só Elét.+Ilum. 1:25",
+                    data=gerar_pdf_a3_detalhamento_eletrica_iluminacao(
+                        dados, cfg_global, ambientes_filtro=opt["ambientes_detalhamento"] or None,
+                        incluir_eletrica=bool(opt["incluir_eletrica_detalhe_amb"]),
+                        incluir_iluminacao=bool(opt["incluir_iluminacao_detalhe_amb"]),
+                        escala_eletrica=opt["escala_eletrica"], escala_iluminacao=opt["escala_iluminacao"],
+                    ),
+                    file_name="PRANCHAS_A3_ELETRICA_E_ILUMINACAO_1_25.pdf",
+                    mime="application/pdf",
+                    use_container_width=True,
+                    key="dl_caderno_so_ele_ilu_125",
+                )
         else:
-            st_mod.info("Marque ao menos uma das caixas acima para anexar pranchas de RCP, Comandos ou Detalhamento de Gesso ao Caderno Executivo A3.")
+            st_mod.info("Marque ao menos uma prancha acima para anexar ao Caderno Executivo PDF (A3).")
 
     return opt
 
@@ -1641,22 +2711,26 @@ def renderizar_aba_caderno_com_rcp(
     limpar_cache_fn=None,
 ) -> Any:
     """
-    Renderiza o painel de integração da RCP + Quadro de Comandos e executa a aba original
-    `aba_caderno_executivo.renderizar_aba_caderno_executivo`, injetando automaticamente
-    as pranchas A3 da RCP & Comandos em qualquer PDF gerado pelo Caderno Executivo!
-    Funciona tanto com `pypdf`/`PyPDF2` (mesclagem de bytes no `download_button`) quanto
-    em fallback puro via hook de `reportlab.pdfgen.canvas.Canvas.save`.
+    Renderiza o painel de integração das pranchas A3 (RCP, Comandos, Gesso, Hidráulica 1:25,
+    Elétrica 1:25 e Iluminação 1:25) e injeta automaticamente todas as folhas selecionadas
+    no PDF emitido pelo Caderno Executivo!
     """
     opt = _renderizar_painel_rcp_caderno(st_mod, dados, cfg_global)
     tem_ges_at = any(isinstance(g, dict) and g.get("ativo", True) for g in (dados.get("gesso_complexo") or []))
-    deve_anexar = bool(opt.get("incluir_planta_rcp") or opt.get("incluir_quadro_comandos") or (opt.get("incluir_gesso_detalhe") and tem_ges_at))
+    deve_anexar = bool(
+        opt.get("incluir_planta_rcp")
+        or opt.get("incluir_quadro_comandos")
+        or (opt.get("incluir_gesso_detalhe") and tem_ges_at)
+        or opt.get("incluir_hidro_detalhe_amb")
+        or opt.get("incluir_eletrica_detalhe_amb")
+        or opt.get("incluir_iluminacao_detalhe_amb")
+    )
 
     if not deve_anexar:
         return ui_caderno_mod.renderizar_aba_caderno_executivo(
             dados, cfg_global, telhado_info, cortes_personalizados, limpar_cache_fn
         )
 
-    # Verifica se pypdf/PyPDF2 está disponível
     tem_pypdf = False
     try:
         import pypdf  # noqa: F401
@@ -1668,7 +2742,6 @@ def renderizar_aba_caderno_com_rcp(
         except Exception:
             tem_pypdf = False
 
-    # Flag de controle p/ evitar dupla inserção
     estado_hook = {"anexado_via_canvas": False, "pdf_rcp_cache": None}
 
     def _obter_pdf_rcp() -> bytes:
@@ -1676,7 +2749,6 @@ def renderizar_aba_caderno_com_rcp(
             estado_hook["pdf_rcp_cache"] = gerar_pdf_a3_rcp_e_comandos(dados, cfg_global, opcoes_rcp_pdf=opt)
         return estado_hook["pdf_rcp_cache"]
 
-    # Hook 1 (Fallback sem pypdf): anexa diretamente no ReportLab Canvas A3 antes de salvar
     orig_rl_save = None
     rl_canvas_cls = None
     if not tem_pypdf:
@@ -1684,11 +2756,11 @@ def renderizar_aba_caderno_com_rcp(
             from reportlab.pdfgen.canvas import Canvas as _RLCanvas
             rl_canvas_cls = _RLCanvas
             orig_rl_save = _RLCanvas.save
+            ambs_f = opt.get("ambientes_detalhamento") or None
 
             def _patched_rl_save(self_c, *a, **kw):
                 try:
                     pw, ph = getattr(self_c, "_pagesize", (0, 0))
-                    # Aplica em canvases A3 paisagem (~1190 x 841 pt) que ainda não foram anexados
                     if pw > 1000 and ph > 700 and not getattr(self_c, "_gv_rcp_appended", False):
                         setattr(self_c, "_gv_rcp_appended", True)
                         if opt.get("incluir_planta_rcp"):
@@ -1698,9 +2770,13 @@ def renderizar_aba_caderno_com_rcp(
                             self_c.showPage()
                             desenhar_prancha_quadro_comandos_no_canvas(self_c, dados, cfg_global, codigo_base="EL-RCP-02")
                         if opt.get("incluir_gesso_detalhe") and tem_ges_at:
-                            desenhar_pranchas_gesso_no_canvas(
-                                self_c, dados, cfg_global, codigo_prefixo="ARQ-GES", ja_tem_pagina_anterior=True
-                            )
+                            desenhar_pranchas_gesso_no_canvas(self_c, dados, cfg_global, ambiente_filtro=ambs_f, codigo_prefixo="ARQ-GES", ja_tem_pagina_anterior=True, escala_pref=str(opt.get("escala_gesso", "Auto (Melhor Escala ABNT)")))
+                        if opt.get("incluir_hidro_detalhe_amb"):
+                            desenhar_pranchas_hidro_ambientes_no_canvas(self_c, dados, cfg_global, ambientes_filtro=ambs_f, escala_pref=str(opt.get("escala_hidro", "1:25")), codigo_prefixo="HID-DET", ja_tem_pagina_anterior=True)
+                        if opt.get("incluir_eletrica_detalhe_amb"):
+                            desenhar_pranchas_eletrica_ambientes_no_canvas(self_c, dados, cfg_global, ambientes_filtro=ambs_f, escala_pref=str(opt.get("escala_eletrica", "1:25")), codigo_prefixo="ELE-DET", ja_tem_pagina_anterior=True)
+                        if opt.get("incluir_iluminacao_detalhe_amb"):
+                            desenhar_pranchas_iluminacao_ambientes_no_canvas(self_c, dados, cfg_global, ambientes_filtro=ambs_f, escala_pref=str(opt.get("escala_iluminacao", "1:25")), codigo_prefixo="ILU-DET", ja_tem_pagina_anterior=True)
                         estado_hook["anexado_via_canvas"] = True
                 except Exception:
                     pass
@@ -1710,7 +2786,6 @@ def renderizar_aba_caderno_com_rcp(
         except Exception:
             rl_canvas_cls = None
 
-    # Hook 2 (Principal via pypdf): intercepta `st.download_button` quando emitir PDF do caderno
     orig_dl_btn = st_mod.download_button
 
     def _patched_download_button(label, data=None, file_name=None, mime=None, *args, **kwargs):
@@ -1723,9 +2798,8 @@ def renderizar_aba_caderno_com_rcp(
                 merged, ok_m = mesclar_pdfs_bytes(bytes(raw_b), _obter_pdf_rcp())
                 if ok_m:
                     dados_out = merged
-                    if isinstance(label_out, str) and "RCP" not in label_out:
-                        suf_hk = "+ RCP, Comandos & Gesso" if (opt.get("incluir_gesso_detalhe") and tem_ges_at) else "+ RCP & Comandos"
-                        label_out = f"{label_out} ({suf_hk})"
+                    if isinstance(label_out, str) and "RCP" not in label_out and "Detalhamentos" not in label_out:
+                        label_out = f"{label_out} (+ RCP & Detalhamentos 1:25)"
         return orig_dl_btn(label_out, data=dados_out, file_name=file_name, mime=mime, *args, **kwargs)
 
     st_mod.download_button = _patched_download_button

@@ -390,7 +390,9 @@ def _fluxo_e_potencia_realistas(il: dict) -> tuple[float, float, str]:
     elif any(k in mod_u for k in ("SPOT", "DICRO", "MR16", "PAR20", "AR70")):
         efic, tipo_f = 82.0, "spot"
     elif any(k in mod_u for k in ("PERFIL", "FITA", "LED")):
-        efic, tipo_f = 88.0, "linear"
+        dir_em = str(il.get("direcao_emissao") or "").lower()
+        efic = 55.0 if dir_em == "cima" else (76.0 if dir_em == "360" else 88.0)
+        tipo_f = "linear"
     else:
         efic, tipo_f = 90.0, "difusa"
 
@@ -558,9 +560,12 @@ def calcular_mapa_iluminacao(
                 qtd_lum_amb[a_idx] += qtd
             fontes_plot.append({"x": ix, "y": iy, "lbl": f"{il.get('id','IL')} • {pot_tot:.0f}W ({flx_tot:.0f} lm)"})
 
-        # Sancas com LED indireto
+        # Sancas com LED indireto (pula se já sincronizada como luminária real em dados["iluminacao"]!)
+        origens_gesso_sync = {str(il.get("origem_gesso_id")) for il in dados.get("iluminacao", []) if il.get("ativo", True) and il.get("origem_gesso_id")}
         for gs in dados.get("gesso_complexo", []):
             if not gs.get("ativo", True) or not gs.get("tem_led_indireto", False):
+                continue
+            if str(gs.get("id") or "") in origens_gesso_sync:
                 continue
             gx_l, gy_l = float(gs.get("cx", 0.0)), float(gs.get("cy", 0.0))
             gz_l = float(gs.get("altura_z", 2.65))

@@ -57,6 +57,11 @@ OPCOES_LAJE_GESSO = [
     "Não (Sem Laje Superior)",
 ]
 
+OPCOES_DIRECAO_FITA_LED = [
+    "Para Cima (Indireta / Teto)",
+    "Para Baixo (Direta / Parede)",
+]
+
 OPCOES_MODO_GEOMETRIA_GESSO = [
     "Por Paredes do Ambiente (Offsets Individuais)",
     "Por Coordenadas Exatas (X, Y)",
@@ -451,6 +456,11 @@ def normalizar_gesso_complexo(gs: dict, dados: dict | None = None, cfg_global: d
     gs["desloc_lum2_x_cm"] = round(_safe_float(gs.get("desloc_lum2_x_cm"), 0.0, -60.0, 60.0), 1)
     gs["pos_lum2_z_cm"] = round(_safe_float(gs.get("pos_lum2_z_cm"), gs["pos_lum_z_cm"], 0.0, 60.0), 1)
     gs["diam_lum_cm"] = round(_safe_float(gs.get("diam_lum_cm"), 3.2 if "Tubular" in tl_cur else 2.2, 0.8, 60.0), 1)
+    dir_led_def = OPCOES_DIRECAO_FITA_LED[0]
+    dir_led_cur = str(gs.get("direcao_fita_led") or dir_led_def).strip()
+    if dir_led_cur not in OPCOES_DIRECAO_FITA_LED:
+        dir_led_cur = OPCOES_DIRECAO_FITA_LED[1] if "BAIXO" in _norm_txt(dir_led_cur) else OPCOES_DIRECAO_FITA_LED[0]
+    gs["direcao_fita_led"] = dir_led_cur
     gs["tem_pendente_central"] = _safe_bool(gs.get("tem_pendente_central", "Elevação" in tipo_raw), "Elevação" in tipo_raw)
     gs["altura_cabo_pendente_m"] = round(_safe_float(gs.get("altura_cabo_pendente_m"), 0.40, 0.05, 3.00), 2)
     gs["diam_pendente_m"] = round(_safe_float(gs.get("diam_pendente_m"), 0.28, 0.06, 1.20), 2)
@@ -806,6 +816,379 @@ def obter_geometria_2d_gesso(gs: dict, dados: dict | None = None) -> dict:
     }
 
 
+
+# ==============================================================================
+# LINHAS TÉCNICAS DE PLANTA BAIXA / RCP FIÉIS AO DETALHAMENTO CONSTRUTIVO DO GESSO
+# (Linha cheia forte = corte/mudança de altura visível | Linhas tracejadas finas = projeções ocultas)
+# ==============================================================================
+
+def _perfil_offsets_planta_gesso(gs: dict) -> tuple[list[float], list[float]]:
+    """
+    Retorna `(offsets_visiveis_m, offsets_ocultos_m)` medidos a partir da borda externa da faixa
+    (a partir do offset da parede, em direção ao centro do ambiente), 100% fiel ao detalhamento
+    construtivo 1:5 do perfil escolhido!
+    Ex. Det. 7 (Nicho Lateral, recuo 15cm, chapa 1.5cm, nicho 11cm):
+      - Visível (linha cheia forte): [0.15] (onde o forro abre / muda de altura)
+      - Ocultas (3 linhas tracejadas finas): [0.165, 0.275, 0.290] (face interna da testeira + 2 faces da divisória do nicho!)
+    """
+    tipo = str(gs.get("tipo_gesso") or OPCOES_TIPO_GESSO[0])
+    esp = _safe_float(gs.get("espessura_placa"), 0.015, 0.008, 0.08)
+    larg_s = _safe_float(gs.get("largura_sanca"), 0.25, 0.015, 3.0)
+    larg_r = _safe_float(gs.get("largura_rasgo_luz"), 0.12, 0.015, 2.5)
+    aba_led = _safe_float(gs.get("largura_aba_led"), 0.07, 0.015, 0.8)
+    larg_n = _safe_float(gs.get("largura_nicho_led"), 0.11, 0.03, 1.0)
+    fechar_n = _safe_bool(gs.get("fechar_nicho_interno", "Det. 7" in tipo), "Det. 7" in tipo)
+
+    if "Det. 7" in tipo or ("Invertida" in tipo and fechar_n):
+        d0 = larg_r
+        return [d0], [d0 + esp, d0 + esp + larg_n, d0 + esp + larg_n + esp]
+
+    if "Det. 9" in tipo or "Berços Laterais" in tipo:
+        b_e = _safe_float(gs.get("largura_berco_esq"), 0.10, 0.02, 1.0)
+        b_d = _safe_float(gs.get("largura_berco_dir"), 0.14, 0.02, 1.0)
+        # Borda do rasgo central = 2 linhas cheias fortes; faces externas dos 2 berços + testeiras = projeções ocultas!
+        d_r0 = b_e + esp
+        d_r1 = d_r0 + esp + larg_r
+        d_b1 = d_r1 + esp + b_d
+        return [d_r0 + esp, d_r1], [0.0, d_r0, d_r1 + esp, d_b1, d_b1 + esp]
+
+    if "Det. 1 — Hall" in tipo or "Moldura Suspensa" in tipo:
+        qtd_m = _safe_int(gs.get("qtd_molduras"), 2, 1, 6)
+        w_m = max(0.12, larg_s)
+        vao_m = _safe_float(gs.get("vao_entre_molduras"), 0.30, 0.05, 3.0)
+        vis, ocu = [], []
+        for im in range(qtd_m):
+            x0 = im * (w_m + vao_m)
+            x1 = x0 + w_m
+            vis.extend([x0, x1])
+            ocu.extend([x0 + esp, x1 - esp])
+            if _safe_bool(gs.get("tem_haste_central", True), True):
+                xm = 0.5 * (x0 + x1)
+                ocu.extend([xm - esp * 0.5, xm + esp * 0.5])
+        if _safe_bool(gs.get("rebaixo_lateral_ativo", True), True):
+            xr = qtd_m * w_m + max(0, qtd_m - 1) * vao_m + _safe_float(gs.get("vao_moldura_rebaixo"), 0.20, 0.04, 2.0)
+            vis.append(xr)
+            ocu.append(xr + esp)
+        return vis, ocu
+
+    if "Elevação" in tipo:
+        return [0.0, larg_r], [esp, max(esp, larg_r - esp)]
+
+    if "Escamas" in tipo or "Inclinadas" in tipo:
+        n_e = _safe_int(gs.get("qtd_escamas"), 3, 2, 8)
+        w_e = _safe_float(gs.get("largura_escama"), 0.50, 0.15, 2.0)
+        vis = [i * w_e for i in range(n_e + 1)]
+        ocu = [i * w_e - 0.08 for i in range(1, n_e)]
+        return vis, ocu
+
+    if "Invertida" in tipo or "Cortineiro" in tipo or "Tabica" in tipo:
+        vis = [larg_r]
+        ocu = [larg_r + esp]
+        if abs(_safe_float(gs.get("altura_forro_principal"), 2.65) - _safe_float(gs.get("altura_z"), 2.65)) > 0.008 and larg_s > larg_r + 0.02:
+            vis.append(larg_s)
+            ocu.append(larg_s + esp)
+        return vis, ocu
+
+    if "Aberta" in tipo:
+        return [larg_s], [max(0.01, larg_s - esp), max(0.01, larg_s - esp - aba_led)]
+
+    if "Ilha" in tipo or "Flutuante" in tipo:
+        return [0.0], [aba_led]
+
+    if "Canaleta" in tipo or "Rasgo" in tipo:
+        return [0.0, larg_s], [max(0.0, -esp), larg_s + esp]
+
+    # Sanca Fechada
+    return [larg_s], [max(0.01, larg_s - esp)]
+
+
+def _segmentos_paralelos_retangulo_lados(
+    rx0: float, ry0: float, rx1: float, ry1: float,
+    ln: bool, ls: bool, ll: bool, lo: bool,
+    dist_m: float,
+    eh_ilha: bool = False,
+) -> list[tuple[tuple[float, float], tuple[float, float]]]:
+    """
+    Gera segmentos contínuos com cantos em esquadria (miter perfeitamente unido em L, U ou 4 lados!)
+    a uma distância `dist_m` para dentro do retângulo `(rx0, ry0, rx1, ry1)`.
+    """
+    d = max(0.0, float(dist_m))
+    if eh_ilha:
+        x0, x1 = rx0 + d, rx1 - d
+        y0, y1 = ry0 + d, ry1 - d
+        if x1 <= x0 + 0.02 or y1 <= y0 + 0.02:
+            return []
+        return [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x1, y1), (x0, y1)), ((x0, y1), (x0, y0))]
+
+    segs = []
+    # Coordenadas com recuo de canto somente nos lados vizinhos ativos!
+    xa = rx0 + (d if lo else 0.0)
+    xb = rx1 - (d if ll else 0.0)
+    ya = ry0 + (d if ls else 0.0)
+    yb = ry1 - (d if ln else 0.0)
+
+    if ln and yb > ry0 + 0.01 and xb > xa + 0.01:
+        segs.append(((round(xa, 4), round(yb, 4)), (round(xb, 4), round(yb, 4))))
+    if ls and ya < ry1 - 0.01 and xb > xa + 0.01:
+        segs.append(((round(xa, 4), round(ya, 4)), (round(xb, 4), round(ya, 4))))
+    if ll and xb > rx0 + 0.01 and yb > ya + 0.01:
+        segs.append(((round(xb, 4), round(ya, 4)), (round(xb, 4), round(yb, 4))))
+    if lo and xa < rx1 - 0.01 and yb > ya + 0.01:
+        segs.append(((round(xa, 4), round(ya, 4)), (round(xa, 4), round(yb, 4))))
+    return segs
+
+
+def obter_linhas_tecnicas_planta_gesso(gs: dict, dados: dict | None = None) -> dict:
+    """
+    Calcula as linhas técnicas exatas do gesso em planta baixa / RCP fiéis ao detalhamento construtivo:
+    - `linhas_corte`: lista de segmentos `((x1,y1),(x2,y2))` em **linha cheia mais forte**
+      (borda real onde o gesso é cortado / há mudança de altura visível olhando para cima);
+    - `linhas_projecao`: lista de segmentos `((x1,y1),(x2,y2))` em **linha tracejada mais fina**
+      (projeções ocultas das faces internas de testeiras, divisórias de nicho e abas acima do forro);
+    - `led_segmentos`: eixo exato da luminária/fita LED/tubular no berço.
+    """
+    dados_r = dados or {}
+    gs_n = normalizar_gesso_complexo(dict(gs), dados=dados_r)
+    tipo = gs_n["tipo_gesso"]
+    modo = gs_n["modo_geometria"]
+    eh_ilha = ("Ilha" in tipo) or ("Flutuante" in tipo)
+    ax0, ay0, ax1, ay1, pts_amb = _bounds_do_ambiente(dados_r, gs_n["ambiente"])
+    d_vis, d_ocu = _perfil_offsets_planta_gesso(gs_n)
+    g2 = obter_geometria_2d_gesso(gs_n, dados_r)
+
+    linhas_corte: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    linhas_projecao: list[tuple[tuple[float, float], tuple[float, float]]] = []
+
+    if modo in (OPCOES_MODO_GEOMETRIA_GESSO[0], OPCOES_MODO_GEOMETRIA_GESSO[1]):
+        rx0, ry0, rx1, ry1 = g2["quadro_ref"]
+        ln = gs_n["lado_norte"]
+        ls = gs_n["lado_sul"]
+        ll = gs_n["lado_leste"]
+        lo = gs_n["lado_oeste"]
+        if not eh_ilha and not any((ln, ls, ll, lo)):
+            ln = True
+
+        # Se houve offset > 0 da parede em sanca invertida/nicho, a borda externa (d=0) também é corte visível!
+        if not eh_ilha and ("Invertida" in tipo or "Det. 7" in tipo or "Cortineiro" in tipo or "Tabica" in tipo):
+            off_n = gs_n["offset_norte"] if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else 0.0
+            off_s = gs_n["offset_sul"] if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else 0.0
+            off_l = gs_n["offset_leste"] if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else 0.0
+            off_o = gs_n["offset_oeste"] if modo == OPCOES_MODO_GEOMETRIA_GESSO[0] else 0.0
+            if ln and off_n > 0.008:
+                linhas_corte.append(((round(rx0, 4), round(ry1, 4)), (round(rx1, 4), round(ry1, 4))))
+            if ls and off_s > 0.008:
+                linhas_corte.append(((round(rx0, 4), round(ry0, 4)), (round(rx1, 4), round(ry0, 4))))
+            if ll and off_l > 0.008:
+                linhas_corte.append(((round(rx1, 4), round(ry0, 4)), (round(rx1, 4), round(ry1, 4))))
+            if lo and off_o > 0.008:
+                linhas_corte.append(((round(rx0, 4), round(ry0, 4)), (round(rx0, 4), round(ry1, 4))))
+
+        for dv in d_vis:
+            linhas_corte.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, dv, eh_ilha=eh_ilha))
+        for do in d_ocu:
+            linhas_projecao.extend(_segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, do, eh_ilha=eh_ilha))
+
+    elif modo == OPCOES_MODO_GEOMETRIA_GESSO[2]:
+        arestas_amb = _extrair_arestas_poligono_ambiente(pts_amb)
+        cfg_arestas = gs_n.get("arestas_config") or []
+        off_poly = gs_n["offset_poligono_m"]
+        for idx_a, ar in enumerate(arestas_amb):
+            cf = cfg_arestas[idx_a] if (idx_a < len(cfg_arestas) and isinstance(cfg_arestas[idx_a], dict)) else {}
+            if not _safe_bool(cf.get("ativo", True), True):
+                continue
+            off_a = _safe_float(cf.get("offset_m"), off_poly, 0.0, 5.0)
+            p1, p2 = ar["p1"], ar["p2"]
+            nx, ny = ar["nx"], ar["ny"]
+            if off_a > 0.008 and ("Invertida" in tipo or "Det. 7" in tipo):
+                linhas_corte.append(((round(p1[0] + nx * off_a, 4), round(p1[1] + ny * off_a, 4)), (round(p2[0] + nx * off_a, 4), round(p2[1] + ny * off_a, 4))))
+            for dv in d_vis:
+                dt = off_a + dv
+                linhas_corte.append(((round(p1[0] + nx * dt, 4), round(p1[1] + ny * dt, 4)), (round(p2[0] + nx * dt, 4), round(p2[1] + ny * dt, 4))))
+            for do in d_ocu:
+                dt = off_a + do
+                linhas_projecao.append(((round(p1[0] + nx * dt, 4), round(p1[1] + ny * dt, 4)), (round(p2[0] + nx * dt, 4), round(p2[1] + ny * dt, 4))))
+    else:
+        # Traçado livre: bordas externas como linha de corte visível e eixo/abas como projeção
+        for ring in g2["poligonos_gesso"]:
+            for k in range(len(ring) - 1):
+                linhas_corte.append((ring[k], ring[k + 1]))
+        for ring_r in g2["poligonos_rasgo"]:
+            for k in range(len(ring_r) - 1):
+                linhas_projecao.append((ring_r[k], ring_r[k + 1]))
+
+    # Calcula o eixo real da luminária no nicho/berço (para Det. 7 fica no meio do nicho oculto!)
+    led_segs_out = list(g2["led_segmentos"])
+    if ("Det. 7" in tipo or ("Invertida" in tipo and gs_n["fechar_nicho_interno"])) and modo in (OPCOES_MODO_GEOMETRIA_GESSO[0], OPCOES_MODO_GEOMETRIA_GESSO[1]):
+        rx0, ry0, rx1, ry1 = g2["quadro_ref"]
+        d_led_nicho = gs_n["largura_rasgo_luz"] + gs_n["espessura_placa"] + gs_n["largura_nicho_led"] * 0.5 + (gs_n["desloc_lum_x_cm"] / 100.0)
+        d_led_nicho = max(0.02, d_led_nicho)
+        ln, ls, ll, lo = gs_n["lado_norte"], gs_n["lado_sul"], gs_n["lado_leste"], gs_n["lado_oeste"]
+        if any((ln, ls, ll, lo)):
+            led_segs_out = _segmentos_paralelos_retangulo_lados(rx0, ry0, rx1, ry1, ln, ls, ll, lo, d_led_nicho, eh_ilha=False)
+
+    return {
+        "linhas_corte": linhas_corte,
+        "linhas_projecao": linhas_projecao,
+        "led_segmentos": led_segs_out,
+    }
+
+
+def _segmentos_para_polilinha(segs: list[tuple[tuple[float, float], tuple[float, float]]]) -> tuple[list[list[float]], bool]:
+    """Converte segmentos contíguos (ex.: L, U ou Retângulo) em `pontos_path` ordenados para luminária linear."""
+    if not segs:
+        return [], False
+    if len(segs) == 1:
+        return [[segs[0][0][0], segs[0][0][1]], [segs[0][1][0], segs[0][1][1]]], False
+
+    usados = [False] * len(segs)
+    chain = [segs[0][0], segs[0][1]]
+    usados[0] = True
+    mudou = True
+    while mudou:
+        mudou = False
+        for i, (pa, pb) in enumerate(segs):
+            if usados[i]:
+                continue
+            if math.hypot(pa[0] - chain[-1][0], pa[1] - chain[-1][1]) < 0.03:
+                chain.append(pb); usados[i] = True; mudou = True
+            elif math.hypot(pb[0] - chain[-1][0], pb[1] - chain[-1][1]) < 0.03:
+                chain.append(pa); usados[i] = True; mudou = True
+            elif math.hypot(pb[0] - chain[0][0], pb[1] - chain[0][1]) < 0.03:
+                chain.insert(0, pa); usados[i] = True; mudou = True
+            elif math.hypot(pa[0] - chain[0][0], pa[1] - chain[0][1]) < 0.03:
+                chain.insert(0, pb); usados[i] = True; mudou = True
+
+    fechado = len(chain) >= 4 and math.hypot(chain[0][0] - chain[-1][0], chain[0][1] - chain[-1][1]) < 0.03
+    if fechado:
+        chain = chain[:-1]
+    return [[round(float(p[0]), 4), round(float(p[1]), 4)] for p in chain], fechado
+
+
+def sincronizar_luminarias_gesso_no_projeto(dados: dict, cfg_global: dict | None = None) -> list[str]:
+    """
+    Garante que toda luminária configurada dentro de uma peça de Gesso Complexo (Fita LED,
+    Tubular de LED 360°, Pendente, Plafon ou Spot) exista automaticamente em `dados["iluminacao"]`
+    com `origem_gesso_id = gs["id"]`, preservando tecla, interruptores e tipo de ligação definidos na RCP!
+    Assim ela aparece em TODOS os aspectos do projeto: RCP 2D, Interruptores, NBR 5410, Vistas 2D,
+    Maquete 3D, Passeio 3D, Mapa de Calor Lux, DXF e Caderno Executivo PDF (A3).
+    """
+    if not isinstance(dados, dict):
+        return []
+    dados.setdefault("iluminacao", [])
+    ilums = dados["iluminacao"]
+    gessos = dados.get("gesso_complexo") or []
+
+    # Mapa de luminárias já sincronizadas por `origem_gesso_id`
+    por_origem = {str(il.get("origem_gesso_id")): il for il in ilums if isinstance(il, dict) and il.get("origem_gesso_id")}
+    origens_ativas = set()
+    ids_sincronizados = []
+
+    for idx_g, gs_raw in enumerate(gessos, start=1):
+        if not isinstance(gs_raw, dict):
+            continue
+        gs = normalizar_gesso_complexo(gs_raw, dados=dados, cfg_global=cfg_global, idx=idx_g)
+        gid = gs["id"]
+        tp_lum = gs["tipo_luminaria_interna"]
+        if (not gs["ativo"]) or (not gs["tem_led_indireto"]) or tp_lum == "Nenhuma":
+            continue
+
+        origens_ativas.add(gid)
+        lt = obter_linhas_tecnicas_planta_gesso(gs, dados)
+        led_segs = lt["led_segmentos"]
+        eh_lin = tp_lum in ("Fita LED", "Tubular de LED / Fluorescente")
+        pts_path, fech_p = _segmentos_para_polilinha(led_segs) if eh_lin else ([], False)
+
+        comp_tot = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in led_segs) if led_segs else float(gs.get("comprimento_m", 1.5))
+        comp_tot = round(max(0.20, comp_tot), 2)
+
+        if pts_path:
+            cx_l = round(sum(p[0] for p in pts_path) / len(pts_path), 4)
+            cy_l = round(sum(p[1] for p in pts_path) / len(pts_path), 4)
+        else:
+            cx_l, cy_l = float(gs["cx"]), float(gs["cy"])
+
+        if tp_lum == "Tubular de LED / Fluorescente":
+            mod_l = f"Tubular de LED 360° (Gesso {gid}) {gs['potencia_led_w_m']:.0f}W/m"
+            sub_l = "linear"
+            pot_l = float(gs["potencia_led_w_m"])
+            flx_l = round(pot_l * 95.0, 0)
+            z_l = round(gs["altura_z"] + gs["espessura_placa"] + (gs["pos_lum_z_cm"] / 100.0), 3)
+        elif tp_lum == "Luminária Pendente":
+            mod_l = "Pendente Decorativo 12W"
+            sub_l = "pendente"
+            pot_l = 12.0
+            flx_l = 1050.0
+            z_l = round(max(1.20, gs["altura_z"] - gs["altura_cabo_pendente_m"]), 3)
+        elif tp_lum == "Painel Luminoso Embutido (Plafon)":
+            mod_l = "Plafon LED Embutir 18W (22x22)"
+            sub_l = "plafon"
+            pot_l = 18.0
+            flx_l = 1530.0
+            z_l = round(gs["altura_z"] + 0.08, 3)
+        elif tp_lum == "Spot Embutido":
+            mod_l = "Spot Embutido DICROICA 7W"
+            sub_l = "spot"
+            pot_l = 7.0
+            flx_l = 560.0
+            z_l = round(gs["altura_z"], 3)
+        else:  # Fita LED (Para Cima / Para Baixo)
+            dir_curta = "↑ Cima" if "Cima" in gs["direcao_fita_led"] else "↓ Baixo"
+            mod_l = f"Fita LED 24V {gs['potencia_led_w_m']:.1f}W/m (Gesso {gid} • {dir_curta})"
+            sub_l = "linear"
+            pot_l = float(gs["potencia_led_w_m"])
+            flx_l = round(pot_l * 90.0, 0)
+            z_l = round(gs["altura_z"] + gs["espessura_placa"] + (gs["pos_lum_z_cm"] / 100.0), 3)
+
+        il_ex = por_origem.get(gid)
+        if il_ex is None:
+            novo_id = proximo_id_iluminacao(dados)
+            il_ex = {
+                "id": novo_id,
+                "origem_gesso_id": gid,
+                "tecla_comando": "",
+                "tipo_ligacao": "Simples (1 Interruptor)",
+                "interruptores_ids": [],
+                "serie_anterior_id": "",
+                "qtd_no_ponto": 1,
+                "rotacao_graus": 0.0,
+            }
+            ilums.append(il_ex)
+            por_origem[gid] = il_ex
+
+        il_ex.update({
+            "ativo": True,
+            "origem_gesso_id": gid,
+            "modelo": mod_l,
+            "subtipo": sub_l,
+            "linear": eh_lin,
+            "cx": cx_l,
+            "cy": cy_l,
+            "altura_z": z_l,
+            "comprimento_m": comp_tot,
+            "pontos_path": pts_path if eh_lin else [],
+            "fechado": fech_p if eh_lin else False,
+            "potencia_w": pot_l,
+            "fluxo_lm": flx_l,
+            "temp_cor": gs["temp_cor_led"],
+            "tensao": "24V" if tp_lum == "Fita LED" else "Bivolt",
+            "quadro_id": gs["quadro_id"],
+            "circuito": gs["circuito"],
+            "ambiente": gs["ambiente"],
+            "direcao_emissao": "360" if tp_lum == "Tubular de LED / Fluorescente" else ("baixo" if "Baixo" in gs["direcao_fita_led"] else "cima"),
+            "obs": f"Luminária sincronizada do Gesso {gid} ({gs['tipo_gesso'][:32]})",
+        })
+        normalizar_ponto_iluminacao(il_ex)
+        gs["luminaria_rcp_id"] = il_ex["id"]
+        ids_sincronizados.append(il_ex["id"])
+
+    # Remove luminárias órfãs de peças de gesso apagadas/desativadas
+    dados["iluminacao"] = [
+        il for il in ilums
+        if not (isinstance(il, dict) and il.get("origem_gesso_id") and str(il["origem_gesso_id"]) not in origens_ativas)
+    ]
+    return ids_sincronizados
+
+
 # ==============================================================================
 # GERADOR DE MALHAS 3D (GESSO COMPLEXO + LED INDIRETO + LUMINÁRIAS)
 # ==============================================================================
@@ -1026,28 +1409,33 @@ def criar_figura_planta_gesso_ambiente(
         fill_c = "rgba(56,189,248,0.32)" if dest else "rgba(148,163,184,0.22)"
         line_c = "#38bdf8" if dest else "#64748b"
 
-        for idx_p, ring in enumerate(g2["poligonos_gesso"]):
+        lt_g = obter_linhas_tecnicas_planta_gesso(gs, dados)
+        # Preenchimento suave do rasgo/rebaixo
+        for ring in g2["poligonos_gesso"]:
             fig.add_trace(go.Scatter(
-                x=[p[0] for p in ring],
-                y=[p[1] for p in ring],
-                mode="lines",
-                fill="toself",
-                fillcolor=fill_c,
-                line=dict(color=line_c, width=2.4 if dest else 1.5),
-                name=f"{gs['id']} — {gs['tipo_gesso'][:24]}",
-                showlegend=(idx_p == 0),
+                x=[p[0] for p in ring], y=[p[1] for p in ring], mode="lines",
+                fill="toself", fillcolor="rgba(30,64,175,0.14)" if dest else "rgba(148,163,184,0.10)",
+                line=dict(width=0), showlegend=False, hoverinfo="skip",
             ))
-
-        for idx_r, ring_r in enumerate(g2["poligonos_rasgo"]):
+        # Linha cheia mais forte: corte real / mudança de altura visível do gesso!
+        if lt_g["linhas_corte"]:
+            cx_v, cy_v = [], []
+            for p1, p2 in lt_g["linhas_corte"]:
+                cx_v.extend([p1[0], p2[0], None]); cy_v.extend([p1[1], p2[1], None])
             fig.add_trace(go.Scatter(
-                x=[p[0] for p in ring_r],
-                y=[p[1] for p in ring_r],
-                mode="lines",
-                fill="toself",
-                fillcolor="rgba(239,68,68,0.24)",
-                line=dict(color="#ef4444", width=1.6),
-                name=f"Rasgo {gs['id']}",
-                showlegend=(idx_r == 0 and dest),
+                x=cx_v, y=cy_v, mode="lines",
+                line=dict(color="#38bdf8" if fundo_escuro else "#1e3a8a", width=3.0 if dest else 2.0),
+                name=f"{gs['id']} Corte Gesso (Linha Cheia)",
+            ))
+        # Linhas tracejadas mais finas: projeções ocultas do detalhamento construtivo!
+        if lt_g["linhas_projecao"]:
+            px_o, py_o = [], []
+            for p1, p2 in lt_g["linhas_projecao"]:
+                px_o.extend([p1[0], p2[0], None]); py_o.extend([p1[1], p2[1], None])
+            fig.add_trace(go.Scatter(
+                x=px_o, y=py_o, mode="lines",
+                line=dict(color="#f87171" if fundo_escuro else "#dc2626", width=1.1, dash="dash"),
+                name=f"{gs['id']} Projeções Ocultas (Tracejado)",
             ))
 
         if gs["tem_led_indireto"] and g2["led_segmentos"]:
@@ -1301,6 +1689,8 @@ def construir_secao_detalhe_gesso(gs_in: dict, cfg_global: dict | None = None) -
         if pl:
             chapas.append({"pts": pl, "grupo": grupo})
 
+    dir_led_baixo = "Baixo" in str(gs.get("direcao_fita_led") or "")
+
     def _add_lum_item(x_c: float, z_c: float, z_topo_ref: float, label: str = "", facho=None, tp_ov: str | None = None, larg_ov: float | None = None, ang_deg: float = 0.0):
         tp = tp_ov or tipo_lum
         if tp == "Nenhuma" or (not tem_led and tp_ov is None):
@@ -1311,32 +1701,46 @@ def construir_secao_detalhe_gesso(gs_in: dict, cfg_global: dict | None = None) -
             luminarias.append({
                 "tipo": "pendente", "x": x_c, "z": z_cup, "z_topo": z_topo_ref,
                 "larg": gs["diam_pendente_m"], "alt": max(0.10, gs["diam_pendente_m"] * 0.65),
-                "raio": r_lum, "ang_deg": 0.0, "label": label or "Luminária Pendente", "facho": None,
+                "raio": r_lum, "ang_deg": 0.0, "label": label or "Luminária Pendente", "facho": None, "facho_360": False,
             })
         elif tp == "Painel Luminoso Embutido (Plafon)":
             luminarias.append({
                 "tipo": "plafon", "x": x_c, "z": z_c, "z_topo": z_topo_ref,
                 "larg": larg_ov if larg_ov is not None else (gs["largura_plafon_cm"] / 100.0),
                 "alt": max(0.025, esp * 1.8), "raio": r_lum, "ang_deg": ang_deg,
-                "label": label or "Painel Luminoso (Plafon)", "facho": None,
+                "label": label or "Painel Luminoso (Plafon)", "facho": None, "facho_360": False,
             })
         elif tp == "Spot Embutido":
+            f_sp = [(x_c, z_c), (x_c - 0.12, z_c - 0.20), (x_c + 0.12, z_c - 0.20)]
             luminarias.append({
                 "tipo": "spot", "x": x_c, "z": z_c, "z_topo": z_topo_ref,
                 "larg": max(0.07, r_lum * 3.0), "alt": 0.03, "raio": r_lum, "ang_deg": ang_deg,
-                "label": label or "Spot Embutido", "facho": facho,
+                "label": label or "Spot Embutido", "facho": f_sp, "facho_360": False,
             })
         elif tp == "Tubular de LED / Fluorescente":
+            # Emissão radial 360° em torno do tubo LED!
+            r_glow = max(0.075, min(0.16, r_lum * 5.2))
             luminarias.append({
                 "tipo": "tubular", "x": x_c, "z": z_c, "z_topo": z_topo_ref,
-                "larg": r_lum * 2.0, "alt": r_lum * 2.0, "raio": r_lum, "ang_deg": 0.0,
-                "label": label or "Tubular de LED", "facho": facho,
+                "larg": r_lum * 2.0, "alt": r_lum * 2.0, "raio": r_lum, "raio_360": r_glow, "ang_deg": 0.0,
+                "label": label or "Tubular de LED (360°)", "facho": None, "facho_360": True,
             })
         else:
+            # Fita LED: cone direcional estritamente PARA CIMA ou PARA BAIXO!
+            h_cone = max(0.10, min(0.20, abs(z_topo_ref - z_c) if not dir_led_baixo else 0.16))
+            w_cone = h_cone * 0.78
+            if dir_led_baixo:
+                f_dir = [(x_c - 0.012, z_c), (x_c + 0.012, z_c), (x_c + w_cone, z_c - h_cone), (x_c - w_cone, z_c - h_cone)]
+                lbl_d = label or f"Fita LED ↓ Baixo ({gs['potencia_led_w_m']:.0f}W/m)"
+            else:
+                z_top_c = min(z_topo_ref, z_c + h_cone) if z_topo_ref > z_c + 0.03 else (z_c + h_cone)
+                f_dir = [(x_c - 0.012, z_c), (x_c + 0.012, z_c), (x_c + w_cone, z_top_c), (x_c - w_cone, z_top_c)]
+                lbl_d = label or f"Fita LED ↑ Cima ({gs['potencia_led_w_m']:.0f}W/m)"
             luminarias.append({
                 "tipo": "fita_led", "x": x_c, "z": z_c, "z_topo": z_topo_ref,
                 "larg": max(0.022, r_lum * 2.0), "alt": max(0.014, r_lum * 1.2), "raio": r_lum, "ang_deg": 0.0,
-                "label": label or f"Fita LED ({gs['potencia_led_w_m']:.0f}W/m)", "facho": facho,
+                "direcao": "baixo" if dir_led_baixo else "cima",
+                "label": lbl_d, "facho": f_dir, "facho_360": False,
             })
 
     x_par_esq = -0.15
@@ -1830,12 +2234,20 @@ def criar_figura_corte_detalhamento_gesso(
         for lum in sec["luminarias"]:
             tp = lum["tipo"]
             lx, lz = lum["x"], lum["z"]
-            if lum.get("facho"):
+            if lum.get("facho_360"):
+                rg = float(lum.get("raio_360", 0.09))
+                ths_g = [2.0 * math.pi * k / 28.0 for k in range(29)]
+                fig.add_trace(go.Scatter(
+                    x=[lx + rg * math.cos(t) for t in ths_g], y=[lz + rg * math.sin(t) for t in ths_g],
+                    mode="lines", fill="toself", fillcolor="rgba(250,204,21,0.18)",
+                    line=dict(color="rgba(250,204,21,0.45)", width=1.0, dash="dot"), showlegend=False, hoverinfo="skip",
+                ))
+            elif lum.get("facho"):
                 fp = lum["facho"]
                 fig.add_trace(go.Scatter(
                     x=[p[0] for p in fp] + [fp[0][0]], y=[p[1] for p in fp] + [fp[0][1]],
-                    mode="lines", fill="toself", fillcolor="rgba(250,204,21,0.16)",
-                    line=dict(color="rgba(250,204,21,0.0)"), showlegend=False, hoverinfo="skip",
+                    mode="lines", fill="toself", fillcolor="rgba(250,204,21,0.18)",
+                    line=dict(color="rgba(250,204,21,0.35)", width=0.8), showlegend=False, hoverinfo="skip",
                 ))
             if tp == "tubular":
                 r = lum["raio"]
