@@ -61,8 +61,19 @@ _ESTILOS_CAMADAS = {
 }
 
 
+def _limpar_nan(obj):
+    if isinstance(obj, float):
+        return 0.0 if (math.isnan(obj) or math.isinf(obj)) else obj
+    if isinstance(obj, dict):
+        return {k: _limpar_nan(v) for k, v in obj.items()}
+    if isinstance(obj, (list, tuple)):
+        return [_limpar_nan(v) for v in obj]
+    return obj
+
+
 def _safe_json(obj) -> str:
-    return json.dumps(obj, ensure_ascii=False, separators=(",", ":")).replace("</", "<\\/")
+    txt = json.dumps(_limpar_nan(obj), ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+    return txt.replace("</", "<\\/").replace("\u2028", "\\u2028").replace("\u2029", "\\u2029")
 
 
 def _bim_para_three(x: float, y: float, z: float) -> tuple[float, float, float]:
@@ -1073,26 +1084,87 @@ _TEMPLATE_HTML_PASSEIO_3D = r"""<!DOCTYPE html>
   </div>
 </div>
 
+<script id="vp-cena-json" type="application/json">__CENA_JSON__</script>
 <script>
-const CENA_DATA = __CENA_JSON__;
+(function() {
+  const _setStatus = function(msg, isErr) {
+    const el = document.getElementById('vp-loading');
+    if (!el) return;
+    el.style.display = 'flex';
+    el.style.color = isErr ? '#fca5a5' : '#38bdf8';
+    el.textContent = msg;
+  };
+  window.__VP_SET_STATUS__ = _setStatus;
+  window.addEventListener('error', function(ev) {
+    const msg = (ev && ev.message) ? ev.message : 'Erro desconhecido de script';
+    _setStatus('⚠️ Erro no Passeio 3D: ' + msg, true);
+  });
+  window.addEventListener('unhandledrejection', function(ev) {
+    const r = ev && ev.reason;
+    const msg = r && r.message ? r.message : String(r || 'Promise rejeitada');
+    _setStatus('⚠️ Erro assíncrono no Passeio 3D: ' + msg, true);
+  });
+})();
+
+let CENA_DATA = {};
+try {
+  const _rawJsonEl = document.getElementById('vp-cena-json');
+  CENA_DATA = JSON.parse(_rawJsonEl ? _rawJsonEl.textContent : '{}');
+} catch (errJson) {
+  window.__VP_SET_STATUS__('⚠️ Erro ao ler dados da maquete (JSON): ' + (errJson && errJson.message ? errJson.message : String(errJson)), true);
+  throw errJson;
+}
 
 (function carregarThreeEIniciar() {
   const cdns = [
-    'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js',
     'https://cdn.jsdelivr.net/npm/three@0.128.0/build/three.min.js',
-    'https://unpkg.com/three@0.128.0/build/three.min.js'
+    'https://cdnjs.cloudflare.com/ajax/libs/three.js/r128/three.min.js',
+    'https://unpkg.com/three@0.128.0/build/three.min.js',
+    'https://cdn.jsdelivr.net/npm/three@0.132.2/build/three.min.js'
   ];
   let idx = 0;
+  let iniciado = false;
+
+  function arrancar() {
+    if (iniciado) return;
+    iniciado = true;
+    window.__VP_SET_STATUS__('🏗️ Construindo maquete 3D na GPU...', false);
+    setTimeout(iniciarPasseio, 20);
+  }
+
   function tentar() {
-    if (window.THREE) { iniciarPasseio(); return; }
+    if (iniciado) return;
+    if (window.THREE) { arrancar(); return; }
     if (idx >= cdns.length) {
-      document.getElementById('vp-loading').textContent = '⚠️ Não foi possível carregar o Three.js (verifique sua conexão).';
+      window.__VP_SET_STATUS__('⚠️ Não foi possível baixar o Three.js de nenhum servidor (verifique bloqueadores de anúncio/rede).', true);
       return;
     }
+    const url = cdns[idx++];
+    window.__VP_SET_STATUS__('⏳ Baixando motor WebGL (servidor ' + idx + '/' + cdns.length + ')...', false);
     const sc = document.createElement('script');
-    sc.src = cdns[idx++];
-    sc.onload = function() { if (window.THREE) iniciarPasseio(); else tentar(); };
-    sc.onerror = tentar;
+    sc.src = url;
+    sc.async = true;
+    sc.crossOrigin = 'anonymous';
+    let finalizado = false;
+    const timer = setTimeout(function() {
+      if (finalizado || window.THREE) return;
+      finalizado = true;
+      sc.onload = sc.onerror = null;
+      tentar();
+    }, 5500);
+
+    sc.onload = function() {
+      if (finalizado) return;
+      finalizado = true;
+      clearTimeout(timer);
+      if (window.THREE) arrancar(); else tentar();
+    };
+    sc.onerror = function() {
+      if (finalizado) return;
+      finalizado = true;
+      clearTimeout(timer);
+      tentar();
+    };
     document.head.appendChild(sc);
   }
   tentar();
@@ -1105,6 +1177,9 @@ function iniciarPasseio() {
   const root = document.getElementById('vp-root');
   const canvas = document.getElementById('vp-canvas');
   const THREE = window.THREE;
+  if (!THREE) {
+    throw new Error('Biblioteca Three.js não está disponível no contexto da página.');
+  }
 
   let toastTimer = null;
   function showToast(msg, okColor) {
@@ -1117,10 +1192,35 @@ function iniciarPasseio() {
   }
 
   // ============================================================================
-  // 1. RENDERER PBR + TONE MAPPING ACES FILMIC + SOMBRAS SUAVES
+  // 1. RENDERER PBR + FALLBACK SEGURO DE CONTEXTO WEBGL
   // ============================================================================
-  const renderer = new THREE.WebGLRenderer({ canvas: canvas, antialias: true, powerPreference: 'high-performance' });
-  renderer.setSize(root.clientWidth || window.innerWidth, root.clientHeight || window.innerHeight);
+  let renderer = null;
+  const tentativasGL = [
+    { canvas: canvas, antialias: true, powerPreference: 'high-performance', failIfMajorPerformanceCaveat: false },
+    { canvas: canvas, antialias: false, powerPreference: 'default', failIfMajorPerformanceCaveat: false },
+    { canvas: canvas, antialias: false }
+  ];
+  let ultimoErrGL = null;
+  for (let ti = 0; ti < tentativasGL.length; ti++) {
+    try {
+      renderer = new THREE.WebGLRenderer(tentativasGL[ti]);
+      if (renderer && renderer.getContext()) break;
+    } catch (eGL) {
+      ultimoErrGL = eGL;
+      renderer = null;
+    }
+  }
+  if (!renderer) {
+    throw new Error('Navegador sem contexto WebGL disponível (' + (ultimoErrGL && ultimoErrGL.message ? ultimoErrGL.message : 'ative aceleração de hardware no navegador ou feche abas 3D') + ')');
+  }
+  canvas.addEventListener('webglcontextlost', function(ev) {
+    ev.preventDefault();
+    window.__VP_SET_STATUS__('⚠️ Contexto WebGL interrompido pelo navegador. Clique em "Rerun" ou recarregue a página.', true);
+  }, false);
+
+  const initW = Math.max(320, root.clientWidth || window.innerWidth || 960);
+  const initH = Math.max(240, root.clientHeight || window.innerHeight || 680);
+  renderer.setSize(initW, initH);
   renderer.outputEncoding = THREE.sRGBEncoding;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.08;
@@ -1131,7 +1231,7 @@ function iniciarPasseio() {
   scene.background = new THREE.Color('#d8ecfe');
   scene.fog = new THREE.Fog('#dceeff', 32, 115);
 
-  const camera = new THREE.PerspectiveCamera(68, (root.clientWidth || 800) / Math.max(1, root.clientHeight || 600), 0.06, 200);
+  const camera = new THREE.PerspectiveCamera(68, initW / Math.max(1, initH), 0.06, 200);
   camera.rotation.order = 'YXZ';
 
   // ============================================================================
