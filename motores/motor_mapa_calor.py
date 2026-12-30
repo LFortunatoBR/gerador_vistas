@@ -379,6 +379,8 @@ def _fluxo_e_potencia_realistas(il: dict) -> tuple[float, float, str]:
     pot_u = max(0.0, float(il.get("potencia_w", 9.0) or 0.0))
     flx_raw = max(0.0, float(il.get("fluxo_lm", 0.0) or 0.0))
 
+    if "EXAUST" in mod_u:
+        return float(flx_raw), float(pot_u), "exaustor"
     if "VENTIL" in mod_u:
         flx_ok = flx_raw if flx_raw >= 200.0 else 2100.0
         return flx_ok, pot_u, "ventilador"

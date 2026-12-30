@@ -74,6 +74,51 @@ NOVOS_MODELOS_ILUMINACAO = {
         "categoria": "Refletor Externo",
         "subtipo": "refletor_quintal",
     },
+    "Exaustor de Banheiro 100mm (Forro / Parede) 15W": {
+        "potencia_w": 15.0,
+        "fluxo_lm": 0.0,
+        "temp_cor": "N/A (Exaustor)",
+        "tensao": "Bivolt",
+        "linear": False,
+        "categoria": "Exaustor de Banheiro",
+        "subtipo": "exaustor_banheiro",
+    },
+    "Exaustor de Banheiro 150mm (Alta Vazão) 25W": {
+        "potencia_w": 25.0,
+        "fluxo_lm": 0.0,
+        "temp_cor": "N/A (Exaustor)",
+        "tensao": "Bivolt",
+        "linear": False,
+        "categoria": "Exaustor de Banheiro",
+        "subtipo": "exaustor_banheiro",
+    },
+    "Exaustor de Banheiro Silencioso c/ Timer 18W": {
+        "potencia_w": 18.0,
+        "fluxo_lm": 0.0,
+        "temp_cor": "N/A (Exaustor)",
+        "tensao": "Bivolt",
+        "linear": False,
+        "categoria": "Exaustor de Banheiro",
+        "subtipo": "exaustor_banheiro",
+    },
+    "Exaustor de Banheiro c/ Luminária LED 12W (Total 30W)": {
+        "potencia_w": 30.0,
+        "fluxo_lm": 1000.0,
+        "temp_cor": "4000K (Branco Neutro)",
+        "tensao": "Bivolt",
+        "linear": False,
+        "categoria": "Exaustor de Banheiro",
+        "subtipo": "exaustor_banheiro",
+    },
+    "Exaustor de Banheiro em Linha (Duto 125mm) 35W": {
+        "potencia_w": 35.0,
+        "fluxo_lm": 0.0,
+        "temp_cor": "N/A (Exaustor)",
+        "tensao": "Bivolt",
+        "linear": False,
+        "categoria": "Exaustor de Banheiro",
+        "subtipo": "exaustor_banheiro",
+    },
 }
 
 OPCOES_TIPO_LIGACAO_ILUM = [
@@ -131,6 +176,7 @@ OPCOES_TEMP_COR_RCP = [
     "4000K (Branco Neutro)",
     "5000K (Branco Neutro)",
     "6000K (Branco Frio)",
+    "N/A (Exaustor)",
 ]
 
 CORES_TECLAS_RCP = [
@@ -188,6 +234,8 @@ def injetar_modelos_em_catalogo_infra() -> dict:
 
 def classificar_subtipo_luminaria(modelo: str, linear: bool = False) -> str:
     mu = _norm(modelo)
+    if "EXAUST" in mu:
+        return "exaustor_banheiro"
     if "VENTIL" in mu:
         return "ventilador_teto"
     if "REFLET" in mu or "HOLOF" in mu or "QUINTAL" in mu:
@@ -1927,6 +1975,15 @@ def gerar_malhas_3d_iluminacao_extra(dados: dict) -> list:
             v, q = _prisma_rot_z(cx, cy, 0.24, 0.10, z - 0.09, z + 0.09, rot)
             if v:
                 malhas_extra.append((v, q))
+        elif sub == "exaustor_banheiro":
+            # Grelha quadrada 16x16cm + colarinho de duto superior no forro/parede
+            for args in (
+                (cx, cy, 0.16, 0.16, z - 0.025, z + 0.015, rot),
+                (cx, cy, 0.10, 0.10, z + 0.015, z + 0.10, rot),
+            ):
+                v, q = _prisma_rot_z(*args)
+                if v:
+                    malhas_extra.append((v, q))
         elif sub == "linear" and il.get("pontos_path"):
             for (x1, y1), (x2, y2) in obter_segmentos_perfil_led(il):
                 L_seg = math.hypot(x2 - x1, y2 - y1)
@@ -2050,6 +2107,16 @@ def exportar_planta_refletida_teto_dxf(dados: dict) -> bytes:
             )
             msp.add_line((x, y), (x + 0.45 * math.cos(rot - 0.35), y + 0.45 * math.sin(rot - 0.35)), dxfattribs={"layer": "ARQ_RCP_LUMINARIAS"})
             msp.add_line((x, y), (x + 0.45 * math.cos(rot + 0.35), y + 0.45 * math.sin(rot + 0.35)), dxfattribs={"layer": "ARQ_RCP_LUMINARIAS"})
+        elif sub == "exaustor_banheiro":
+            s_ex = 0.11
+            msp.add_lwpolyline(
+                [(x - s_ex, y - s_ex), (x + s_ex, y - s_ex), (x + s_ex, y + s_ex), (x - s_ex, y + s_ex), (x - s_ex, y - s_ex)],
+                dxfattribs={"layer": "ARQ_RCP_LUMINARIAS"},
+            )
+            msp.add_circle((x, y), radius=0.075, dxfattribs={"layer": "ARQ_RCP_LUMINARIAS"})
+            for a_d in (45, 135, 225, 315):
+                ar = rot + math.radians(a_d)
+                msp.add_line((x, y), (x + 0.075 * math.cos(ar), y + 0.075 * math.sin(ar)), dxfattribs={"layer": "ARQ_RCP_LUMINARIAS"})
         elif sub == "linear":
             pts_p = il.get("pontos_path") or []
             if len(pts_p) >= 2:
@@ -2309,7 +2376,7 @@ def aplicar_ligacao_grupo_luminarias(
             if pot_ref > 0.1 and flx_ref > 0.0 and abs(pot_novo - pot_ref) > 0.05:
                 eff = max(60.0, min(130.0, flx_ref / pot_ref))
                 il["fluxo_lm"] = round(pot_novo * eff, 0)
-            elif flx_ref <= 0.0:
+            elif flx_ref <= 0.0 and il.get("subtipo") != "exaustor_banheiro":
                 il["fluxo_lm"] = round(pot_novo * 85.0, 0)
             il["potencia_w"] = pot_novo
         if cor_nova:

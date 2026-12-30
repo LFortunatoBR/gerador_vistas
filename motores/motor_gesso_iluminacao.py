@@ -2082,9 +2082,11 @@ def calcular_quantitativo_gesso_led(dados: dict, cfg_global: dict) -> list[dict]
 def classificar_subtipo_ilum_vista(il: dict) -> str:
     """Classifica o subtipo visual de uma luminária para representação fiel em vista/corte 2D."""
     sub_ex = str(il.get("subtipo") or "").strip().lower()
-    if sub_ex in ("ventilador_teto", "refletor_quintal", "pendente", "arandela", "linear", "plafon", "spot"):
+    if sub_ex in ("exaustor_banheiro", "ventilador_teto", "refletor_quintal", "pendente", "arandela", "linear", "plafon", "spot"):
         return sub_ex
     mu = _norm_txt(il.get("modelo", ""))
+    if "EXAUST" in mu:
+        return "exaustor_banheiro"
     if "VENTILAD" in mu:
         return "ventilador_teto"
     if "REFLET" in mu or "PROJETOR" in mu or "HOLOFOT" in mu:
@@ -2610,6 +2612,28 @@ def projetar_gesso_luz_para_vista_2d(
                     "u": ui + 0.09,
                     "z": z_lum,
                     "texto": il["id"],
+                    "h": 0.05,
+                    "camada": "textos",
+                })
+
+            elif sub == "exaustor_banheiro":
+                # Grelha de exaustor no forro/parede (16x4cm no teto ou 16x16cm na parede) + aletas + rótulo EXAUST.
+                eh_no_teto = abs(z_teto_ref - z_lum) <= 0.18
+                if eh_no_teto:
+                    _add_box_v(v_eff, ui - 0.085, z_lum - 0.030, ui + 0.085, z_lum, "hvac", chave_oc="objetos", opaco=False)
+                    _add_linha_v(v_eff, [(ui - 0.065, z_lum - 0.015), (ui + 0.065, z_lum - 0.015)], "hvac", chave_oc="objetos")
+                    z_lbl_ex = z_lum - 0.09
+                else:
+                    _add_box_v(v_eff, ui - 0.085, z_lum - 0.085, ui + 0.085, z_lum + 0.085, "hvac", chave_oc="objetos", opaco=False)
+                    for dz_g in (-0.045, 0.0, 0.045):
+                        _add_linha_v(v_eff, [(ui - 0.070, z_lum + dz_g), (ui + 0.070, z_lum + dz_g)], "hvac", chave_oc="objetos")
+                    z_lbl_ex = z_lum - 0.14
+                itens.append({
+                    "kind": "texto_vista",
+                    "v": v_eff,
+                    "u": ui,
+                    "z": z_lbl_ex,
+                    "texto": f"{il['id']} EXAUST.",
                     "h": 0.05,
                     "camada": "textos",
                 })

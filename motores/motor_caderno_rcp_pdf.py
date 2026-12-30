@@ -211,6 +211,17 @@ def _desenhar_simbolo_luminaria_pdf(c, sub: str, x: float, y: float, rot_deg: fl
         c.setFillColor(cor_fill)
         c.setLineWidth(1.0)
         c.circle(0, 0, 4.2, fill=1, stroke=1)
+    elif sub == "exaustor_banheiro":
+        s_ex = 5.0
+        c.setStrokeColor(colors.HexColor("#0e7490"))
+        c.setFillColor(colors.HexColor("#cffafe"))
+        c.setLineWidth(0.95)
+        c.rect(-s_ex, -s_ex, 2 * s_ex, 2 * s_ex, fill=1, stroke=1)
+        c.circle(0, 0, 3.4, fill=0, stroke=1)
+        c.setLineWidth(0.75)
+        for a_d in (45, 135, 225, 315):
+            rad_e = math.radians(a_d)
+            c.line(0, 0, 3.3 * math.cos(rad_e), 3.3 * math.sin(rad_e))
     elif sub == "refletor_quintal":
         # Cone de iluminação
         c.setStrokeColor(colors.HexColor("#d97706"))
@@ -608,6 +619,7 @@ def desenhar_prancha_rcp_no_canvas(
         ("plafon", "Plafon / Painel LED Sobrepor ou Embutir"),
         ("linear", "Perfil / Fita LED Linear"),
         ("ventilador_teto", "Ventilador de Teto c/ Luminária LED"),
+        ("exaustor_banheiro", "Exaustor de Banheiro (Forro / Parede)"),
         ("refletor_quintal", "Refletor LED Externo / Quintal IP66"),
         ("pendente", "Pendente / Lustre Decorativo"),
         ("arandela", "Arandela / Balizador de Parede"),
