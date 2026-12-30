@@ -23,6 +23,19 @@ def renderizar_aba_terraplanagem(dados: dict, cfg: dict, limpar_cache_fn=None) -
         "para decisão entre **compra de aterro** ou **bota-fora**."
     )
 
+    try:
+        from motores import motor_caderno_rcp_pdf as _mrcp_pdf_ter
+    except Exception:
+        _mrcp_pdf_ter = None
+
+    etapa_ter_at = mter.etapa_terraplanagem_existe(dados, cfg)
+    ct_e1, ct_e2, ct_e3 = st.columns([1.5, 0.85, 0.85])
+    tp["etapa_ativa"] = ct_e1.checkbox(
+        "📌 Incluir etapa Terraplanagem no Projeto / Caderno Executivo A3",
+        value=bool(etapa_ter_at),
+        key="ter_chk_etapa_ativa_proj",
+    )
+
     t_pl, t_ml, t_bal = st.tabs([
         f"📐 Platôs, Piscinas & Fundações ({len(dados['terreno_platos'])})",
         "🗺️ Malha Topográfica (Cotas Naturais × Projeto)",
@@ -95,6 +108,20 @@ def renderizar_aba_terraplanagem(dados: dict, cfg: dict, limpar_cache_fn=None) -
 
     # ---------------- SUB-ABA 3: BALANÇO FINAL & CUSTOS ----------------
     bal = mter.calcular_balanco_terraplanagem(dados, cfg)
+    if tp.get("etapa_ativa", False):
+        ct_e2.download_button(
+            "⬇️ Planta & Perfil Terraplanagem (.DXF)",
+            data=mter.exportar_terraplanagem_dxf(dados, cfg, balanco=bal),
+            file_name="TERRAPLANAGEM_CORTE_ATERRO.dxf", mime="application/dxf",
+            use_container_width=True, key="dl_dxf_ter_topo",
+        )
+        if _mrcp_pdf_ter is not None and hasattr(_mrcp_pdf_ter, "gerar_pdf_a3_terraplanagem"):
+            ct_e3.download_button(
+                "📄 Prancha A3 Terraplanagem (.PDF)",
+                data=_mrcp_pdf_ter.gerar_pdf_a3_terraplanagem(dados, cfg),
+                file_name="PRANCHA_A3_TERRAPLANAGEM.pdf", mime="application/pdf",
+                type="primary", use_container_width=True, key="dl_pdf_ter_topo",
+            )
 
     with t_ml:
         fig_hm, fig_pf = mter.criar_figuras_terraplanagem_plotly(bal, tp)

@@ -23,6 +23,19 @@ def renderizar_aba_fundacao_estrutura(dados: dict, cfg: dict, limpar_cache_fn=No
     )
 
     # Barra superior de seleção rápida do Sistema Estrutural (Único ou Híbrido!)
+    try:
+        from motores import motor_caderno_rcp_pdf as _mrcp_pdf_est
+    except Exception:
+        _mrcp_pdf_est = None
+
+    etapa_est_at = mest.etapa_estrutura_existe(dados, cfg)
+    c_et1, c_et2, c_et3 = st.columns([1.5, 0.85, 0.85])
+    est["etapa_ativa"] = c_et1.checkbox(
+        "📌 Incluir etapa Fundação & Estrutura no Projeto / Caderno Executivo A3",
+        value=bool(etapa_est_at),
+        key="est_chk_etapa_ativa_proj",
+    )
+
     with st.container(border=True):
         m1, m2, m3, m4 = st.columns([1.3, 1.0, 1.0, 1.0])
         op_modos = ["Concreto Armado", "Aço (Metálica)", "Madeira", "Misto / Híbrido"]
@@ -172,6 +185,20 @@ def renderizar_aba_fundacao_estrutura(dados: dict, cfg: dict, limpar_cache_fn=No
         df_chk = pd.DataFrame(res["checklist"])
         st.dataframe(df_chk, use_container_width=True, hide_index=True)
 
+        if est.get("etapa_ativa", False):
+            c_et2.download_button(
+                "⬇️ Planta Fôrma & Fundações (.DXF)",
+                data=mest.exportar_planta_estrutura_fundacao_dxf(dados, cfg, analise=res),
+                file_name="ESTRUTURA_FORMA_E_FUNDACOES.dxf", mime="application/dxf",
+                use_container_width=True, key="dl_dxf_est_topo",
+            )
+            if _mrcp_pdf_est is not None and hasattr(_mrcp_pdf_est, "gerar_pdf_a3_estrutura_fundacao"):
+                c_et3.download_button(
+                    "📄 Pranchas A3 Estrutura (.PDF)",
+                    data=_mrcp_pdf_est.gerar_pdf_a3_estrutura_fundacao(dados, cfg),
+                    file_name="PRANCHAS_A3_ESTRUTURA_FUNDACAO.pdf", mime="application/pdf",
+                    type="primary", use_container_width=True, key="dl_pdf_est_topo",
+                )
         c_dl1, c_dl2, c_dl3 = st.columns(3)
         c_dl1.download_button(
             "⬇️ Baixar Checklist Engenharia (.CSV)",
