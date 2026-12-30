@@ -961,44 +961,27 @@ def _desenhar_corte_gesso_ampliado_pdf(
     bh: float,
 ) -> str:
     """
-    Desenha o Detalhe Construtivo Ampliado (Corte 1:5 ou 1:10 vetorial) da sanca/rasgo
-    dentro da caixa `(bx0, by0, bw, bh)` em pontos ReportLab. Retorna o texto da escala adotada.
+    Desenha o Detalhe Construtivo Ampliado vetorial diretamente a partir de
+    `mgl.construir_secao_detalhe_gesso(gs, cfg_global)` — suportando todos os perfis CAD
+    (Det. 7, Det. 9, Det. 1 Moldura Dupla/Hall, Det. 1 Elevação, Det. 8 Chapas Inclinadas, etc.),
+    posições ajustáveis das luminárias e ocultação real da Laje Superior quando desabilitada.
     """
     from reportlab.lib import colors
     from reportlab.lib.units import mm
+    from motores import motor_gesso_iluminacao as mgl
 
-    z_laje = float(gs.get("altura_laje", float(cfg_global.get("nivel_laje_sup", 2.90))))
-    esp_laje = float(cfg_global.get("espessura_laje_sup", 0.12) or 0.12)
-    z_forro = float(gs.get("altura_forro_principal", 2.65))
-    z_inf = float(gs.get("altura_z", z_forro - 0.12))
-    esp = float(gs.get("espessura_placa", 0.015))
-    h_abert = float(gs.get("altura_abertura_luz", 0.08))
-    h_test = float(gs.get("altura_testeira", 0.05))
-    larg_s = float(gs.get("largura_sanca", 0.25))
-    larg_r = float(gs.get("largura_rasgo_luz", 0.12))
-    aba_led = float(gs.get("largura_aba_led", 0.07))
-    tipo = str(gs.get("tipo_gesso") or "")
-    tem_led = bool(gs.get("tem_led_indireto", False))
+    sec = mgl.construir_secao_detalhe_gesso(gs, cfg_global)
+    gs_n = sec["gs"]
+    tipo = str(gs_n.get("tipo_gesso") or "")
 
-    off_ex = float(gs.get("offset_norte", 0.0)) if gs.get("lado_norte") else (
-        float(gs.get("offset_leste", 0.0)) if gs.get("lado_leste") else (
-            float(gs.get("offset_sul", 0.0)) if gs.get("lado_sul") else float(gs.get("offset_oeste", 0.0))
-        )
-    )
-    if "Polígono" in str(gs.get("modo_geometria") or ""):
-        off_ex = float(gs.get("offset_poligono_m", 0.0))
-    off_ex = max(0.0, min(1.20, off_ex))
+    x_min = float(sec["x_min"])
+    x_max = float(sec["x_max"])
+    z_min = float(sec["z_min"])
+    z_max = float(sec["z_max"])
+    span_x = max(0.50, (x_max - x_min) + 0.32)
+    span_z = max(0.45, z_max - z_min)
 
-    # Mundo do corte (m)
-    x_par_esq = -0.15
-    x_fim = max(0.78, off_ex + max(larg_s, larg_r) + 0.35)
-    z_bot = min(z_inf, z_forro) - 0.22
-    z_top = z_laje + esp_laje + 0.05
-    span_x = (x_fim - x_par_esq) + 0.28  # espaço p/ cotas verticais à direita
-    span_z = max(0.45, z_top - z_bot)
-
-    # Escolhe escala padronizada 1:5, 1:10 ou 1:20
-    pad_l, pad_r, pad_b, pad_t = 12 * mm, 18 * mm, 12 * mm, 12 * mm
+    pad_l, pad_r, pad_b, pad_t = 12 * mm, 18 * mm, 10 * mm, 11 * mm
     avail_w = max(40.0, bw - pad_l - pad_r)
     avail_h = max(40.0, bh - pad_b - pad_t)
     escala_c = 5
@@ -1014,17 +997,16 @@ def _desenhar_corte_gesso_ampliado_pdf(
     esc_real = max(5, int(round((1000.0 * mm) / max(1e-3, pt_m))))
     esc_txt = f"1:{escala_c}" if abs(esc_real - escala_c) <= 1 else f"1:{esc_real}"
 
-    ox = bx0 + pad_l + (avail_w - span_x * pt_m) * 0.35
+    ox = bx0 + pad_l + (avail_w - span_x * pt_m) * 0.32
     oy = by0 + pad_b + (avail_h - span_z * pt_m) * 0.50
 
     def tx(xm: float) -> float:
-        return ox + (xm - x_par_esq) * pt_m
+        return ox + (float(xm) - x_min) * pt_m
 
     def tz(zm: float) -> float:
-        return oy + (zm - z_bot) * pt_m
+        return oy + (float(zm) - z_min) * pt_m
 
     c.saveState()
-    # Moldura e cabeçalho da janela do detalhe
     c.setFillColor(colors.HexColor("#f8fafc"))
     c.setStrokeColor(colors.HexColor("#cbd5e1"))
     c.setLineWidth(0.7)
@@ -1033,146 +1015,130 @@ def _desenhar_corte_gesso_ampliado_pdf(
     c.setFillColor(colors.HexColor("#1e3a5f"))
     c.rect(bx0, by0 + bh - 7.5 * mm, bw, 7.5 * mm, fill=1, stroke=0)
     c.setFillColor(colors.white)
-    c.setFont("Helvetica-Bold", 7.8)
-    c.drawString(bx0 + 3 * mm, by0 + bh - 5.1 * mm, f"CORTE CONSTRUTIVO — {gs['id']}: {tipo[:46]}")
+    c.setFont("Helvetica-Bold", 7.6)
+    c.drawString(bx0 + 3 * mm, by0 + bh - 5.1 * mm, f"CORTE CONSTRUTIVO — {gs_n['id']}: {tipo[:46]}")
     c.setFont("Helvetica-Bold", 7.0)
     c.drawRightString(bx0 + bw - 3 * mm, by0 + bh - 5.1 * mm, f"ESC. {esc_txt}")
 
-    # 1. Alvenaria (parede à esquerda) + Laje Superior com hachura técnica
-    w_par = (0.0 - x_par_esq) * pt_m
-    h_par = (z_laje + esp_laje - z_bot) * pt_m
-    c.setFillColor(colors.HexColor("#e2e8f0"))
-    c.setStrokeColor(colors.HexColor("#334155"))
-    c.setLineWidth(0.9)
-    c.rect(tx(x_par_esq), tz(z_bot), w_par, h_par, fill=1, stroke=1)
-    _desenhar_hatch_diagonal_pdf(c, tx(x_par_esq), tz(z_bot), w_par, h_par, step=5.0, cor=colors.HexColor("#94a3b8"))
+    # 1. Paredes com hachura diagonal
+    for px0, pz0, px1, pz1 in sec["paredes"]:
+        wp, hp = (px1 - px0) * pt_m, (pz1 - pz0) * pt_m
+        c.setFillColor(colors.HexColor("#e2e8f0"))
+        c.setStrokeColor(colors.HexColor("#334155"))
+        c.setLineWidth(0.9)
+        c.rect(tx(px0), tz(pz0), wp, hp, fill=1, stroke=1)
+        _desenhar_hatch_diagonal_pdf(c, tx(px0), tz(pz0), wp, hp, step=5.0, cor=colors.HexColor("#94a3b8"))
 
-    w_lj = (x_fim - x_par_esq) * pt_m
-    h_lj = esp_laje * pt_m
-    c.setFillColor(colors.HexColor("#cbd5e1"))
-    c.rect(tx(x_par_esq), tz(z_laje), w_lj, h_lj, fill=1, stroke=1)
-    _desenhar_hatch_diagonal_pdf(c, tx(x_par_esq), tz(z_laje), w_lj, h_lj, step=6.5, cor=colors.HexColor("#64748b"))
+    # 2. Laje Superior (SOMENTE se `sec["laje"]` existir — nunca desenha quando Sem Laje Superior!)
+    if sec["laje"] is not None:
+        lx0, lz0, lx1, lz1 = sec["laje"]
+        wl, hl = (lx1 - lx0) * pt_m, (lz1 - lz0) * pt_m
+        c.setFillColor(colors.HexColor("#cbd5e1"))
+        c.setStrokeColor(colors.HexColor("#334155"))
+        c.setLineWidth(0.9)
+        c.rect(tx(lx0), tz(lz0), wl, hl, fill=1, stroke=1)
+        _desenhar_hatch_diagonal_pdf(c, tx(lx0), tz(lz0), wl, hl, step=6.5, cor=colors.HexColor("#64748b"))
 
-    # Tirante F530 ilustrativo
-    x_tir = min(x_fim - 0.10, off_ex + larg_s + 0.18)
+    # 3. Tirantes F530
     c.setStrokeColor(colors.HexColor("#64748b"))
-    c.setLineWidth(0.6)
+    c.setLineWidth(0.55)
     c.setDash(2.2, 1.8)
-    c.line(tx(x_tir), tz(z_forro + esp), tx(x_tir), tz(z_laje))
+    for p1, p2 in sec["tirantes"]:
+        c.line(tx(p1[0]), tz(p1[1]), tx(p2[0]), tz(p2[1]))
     c.setDash()
 
-    def _peca_gesso(xa: float, za: float, xb: float, zb: float):
-        if xb <= xa + 1e-4 or zb <= za + 1e-4:
-            return
-        c.setFillColor(colors.HexColor("#bae6fd"))
-        c.setStrokeColor(colors.HexColor("#0284c7"))
-        c.setLineWidth(0.95)
-        c.rect(tx(xa), tz(za), (xb - xa) * pt_m, (zb - za) * pt_m, fill=1, stroke=1)
+    # 4. Chapas de Gesso (horizontais, verticais ou inclinadas!)
+    for ch in sec["chapas"]:
+        pts = ch["pts"]
+        if len(pts) < 3:
+            continue
+        grp = ch.get("grupo", "gesso")
+        if grp == "forro_tec":
+            c.setFillColor(colors.HexColor("#cffafe"))
+            c.setStrokeColor(colors.HexColor("#0891b2"))
+        elif grp == "estrutura":
+            c.setFillColor(colors.HexColor("#e2e8f0"))
+            c.setStrokeColor(colors.HexColor("#64748b"))
+        else:
+            c.setFillColor(colors.HexColor("#bae6fd"))
+            c.setStrokeColor(colors.HexColor("#0284c7"))
+        c.setLineWidth(0.85)
+        p_ch = c.beginPath()
+        p_ch.moveTo(tx(pts[0][0]), tz(pts[0][1]))
+        for pt in pts[1:]:
+            p_ch.lineTo(tx(pt[0]), tz(pt[1]))
+        p_ch.close()
+        c.drawPath(p_ch, fill=1, stroke=1)
 
-    def _led_facho(x_led: float, z_led: float, poly_facho: list[tuple[float, float]] | None = None):
-        if poly_facho and len(poly_facho) >= 3:
+    # 5. Luminárias internas (Tubular, Fita LED, Pendente, Plafon inclinado, Spot)
+    for lum in sec["luminarias"]:
+        if lum.get("facho") and len(lum["facho"]) >= 3:
             c.saveState()
-            c.setFillColor(colors.Color(0.98, 0.80, 0.08, alpha=0.26))
+            c.setFillColor(colors.Color(0.98, 0.80, 0.08, alpha=0.22))
             pf = c.beginPath()
-            pf.moveTo(tx(poly_facho[0][0]), tz(poly_facho[0][1]))
-            for px, pz in poly_facho[1:]:
+            pf.moveTo(tx(lum["facho"][0][0]), tz(lum["facho"][0][1]))
+            for px, pz in lum["facho"][1:]:
                 pf.lineTo(tx(px), tz(pz))
             pf.close()
             c.drawPath(pf, fill=1, stroke=0)
             c.restoreState()
-        c.setFillColor(colors.HexColor("#facc15"))
-        c.setStrokeColor(colors.HexColor("#b45309"))
-        c.setLineWidth(0.8)
-        c.rect(tx(x_led) - 2.6, tz(z_led) - 2.0, 5.2, 4.0, fill=1, stroke=1)
 
-    # 2. Geometria construtiva conforme o tipo de gesso
-    if "Invertida" in tipo or "Cortineiro" in tipo or "Tabica" in tipo:
-        if off_ex > 0.008:
-            _peca_gesso(0.0, z_forro, off_ex, z_forro + esp)
-            z_sub = min(z_laje, z_forro + h_abert + h_test)
-            _peca_gesso(off_ex - esp, z_forro, off_ex, z_sub)
-        xr0, xr1 = off_ex, off_ex + larg_r
-        z_topo_r = min(z_laje, max(z_inf, z_forro) + h_abert)
-        _peca_gesso(xr1, z_inf, x_fim, z_inf + esp)
-        _peca_gesso(xr1, z_inf + esp, xr1 + esp, min(z_laje, z_inf + esp + h_test))
-        if abs(z_forro - z_inf) > 0.008 and larg_s > larg_r + 0.02:
-            xd = off_ex + larg_s
-            _peca_gesso(xd, z_inf + esp, xd + esp, z_forro + esp)
-            _peca_gesso(xd, z_forro, x_fim, z_forro + esp)
-        if tem_led:
-            xl = xr1 - min(0.025, larg_r * 0.25)
-            zl = z_inf + esp + min(0.025, h_test * 0.5)
-            _led_facho(xl, zl, [(xr0 + 0.01, z_topo_r), (xl, zl), (xr0 + 0.01, z_inf - 0.06)])
-
-        if off_ex > 0.008:
-            _cota_h_pdf(c, tx(0.0), tx(off_ex), tz(z_inf) - 9.0, f"Off {off_ex*100:.0f}cm", colors.HexColor("#059669"), -7.2)
-        _cota_h_pdf(c, tx(xr0), tx(xr1), tz(z_inf) - 18.0, f"Rasgo {larg_r*100:.0f}cm", colors.HexColor("#dc2626"), -7.2)
-        _cota_v_pdf(c, tx(xr1 + esp) + 8.0, tz(z_inf), tz(min(z_laje, z_inf + esp + h_test)), f"Test. {h_test*100:.0f}cm", colors.HexColor("#c2410c"))
-
-    elif "Aberta" in tipo:
-        xs0, xs1 = off_ex, off_ex + larg_s
-        _peca_gesso(xs0, z_inf, xs1, z_inf + esp)
-        _peca_gesso(xs1 - esp, z_inf + esp, xs1, min(z_forro - 0.01, z_inf + esp + h_test))
-        _peca_gesso(0.0, z_forro, x_fim, z_forro + esp)
-        if tem_led:
-            xl = xs1 - esp - min(0.025, aba_led * 0.4)
-            zl = z_inf + esp + 0.012
-            _led_facho(xl, zl, [(xl, zl), (xs1 + 0.22, z_forro), (xs1 - 0.02, z_forro)])
-        if off_ex > 0.008:
-            _cota_h_pdf(c, tx(0.0), tx(xs0), tz(z_inf) - 9.0, f"Off {off_ex*100:.0f}cm", colors.HexColor("#059669"), -7.2)
-        _cota_h_pdf(c, tx(xs0), tx(xs1), tz(z_inf) - 18.0, f"Sanca {larg_s*100:.0f}cm", colors.HexColor("#0284c7"), -7.2)
-        _cota_v_pdf(c, tx(xs1) + 7.0, tz(z_inf), tz(z_forro), f"Reb. {(z_forro - z_inf)*100:.0f}cm", colors.HexColor("#c2410c"))
-
-    elif "Ilha" in tipo or "Flutuante" in tipo:
-        xi0 = max(0.16, off_ex)
-        xi1 = x_fim - 0.04
-        _peca_gesso(0.0, z_forro, x_fim, z_forro + esp)
-        _peca_gesso(xi0, z_inf, xi1, z_inf + max(esp, 0.035))
-        c.setFillColor(colors.HexColor("#e2e8f0"))
-        c.setStrokeColor(colors.HexColor("#64748b"))
-        c.setLineWidth(0.7)
-        c.rect(tx(xi0 + aba_led), tz(z_inf + max(esp, 0.035)), (xi1 - xi0 - aba_led) * pt_m, max(0.01, z_forro - (z_inf + max(esp, 0.035))) * pt_m, fill=1, stroke=1)
-        if tem_led:
-            _led_facho(xi0 + aba_led * 0.5, z_inf + max(esp, 0.035) + 0.012)
-        _cota_h_pdf(c, tx(0.0), tx(xi0), tz(z_inf) - 12.0, f"Afast. {xi0*100:.0f}cm", colors.HexColor("#059669"), -7.2)
-        _cota_v_pdf(c, tx(xi0) - 6.0, tz(z_inf), tz(z_forro), f"Reb. {(z_forro - z_inf)*100:.0f}cm", colors.HexColor("#c2410c"), lado="esq")
-
-    else:
-        xs0, xs1 = off_ex, off_ex + larg_s
-        if "Canaleta" in tipo or "Rasgo" in tipo:
-            _peca_gesso(0.0, z_forro, xs0, z_forro + esp)
-            _peca_gesso(xs1, z_forro, x_fim, z_forro + esp)
-            zt_c = min(z_laje, z_forro + h_abert)
-            _peca_gesso(xs0 - esp, z_forro, xs0, zt_c)
-            _peca_gesso(xs1, z_forro, xs1 + esp, zt_c)
-            _peca_gesso(xs0 - esp, zt_c, xs1 + esp, zt_c + esp)
-            if tem_led:
-                _led_facho(0.5 * (xs0 + xs1), zt_c - 0.01)
-            _cota_h_pdf(c, tx(xs0), tx(xs1), tz(z_forro) - 14.0, f"Rasgo {larg_s*100:.0f}cm", colors.HexColor("#dc2626"), -7.2)
-            _cota_v_pdf(c, tx(xs1 + esp) + 7.0, tz(z_forro), tz(zt_c), f"Prof. {h_abert*100:.0f}cm", colors.HexColor("#c2410c"))
+        tp = lum["tipo"]
+        lx, lz = tx(lum["x"]), tz(lum["z"])
+        if tp == "tubular":
+            c.setFillColor(colors.HexColor("#facc15"))
+            c.setStrokeColor(colors.HexColor("#b45309"))
+            c.setLineWidth(0.8)
+            c.circle(lx, lz, max(2.2, lum["raio"] * pt_m), fill=1, stroke=1)
+        elif tp == "pendente":
+            hw = lum["larg"] * 0.5 * pt_m
+            hh = lum["alt"] * pt_m
+            c.setStrokeColor(colors.HexColor("#0284c7"))
+            c.setLineWidth(0.9)
+            c.line(lx, lz + hh, lx, tz(lum["z_topo"]))
+            c.setFillColor(colors.HexColor("#dbeafe"))
+            c.setStrokeColor(colors.HexColor("#1d4ed8"))
+            pp = c.beginPath()
+            pp.moveTo(lx, lz + hh); pp.lineTo(lx - hw, lz); pp.lineTo(lx + hw, lz); pp.close()
+            c.drawPath(pp, fill=1, stroke=1)
+            c.setStrokeColor(colors.HexColor("#d97706"))
+            c.setLineWidth(1.4)
+            c.line(lx - hw, lz - 1.5, lx + hw, lz - 1.5)
+        elif tp == "plafon":
+            c.saveState()
+            c.translate(lx, lz)
+            c.rotate(float(lum.get("ang_deg", 0.0)))
+            pw, ph = max(6.0, lum["larg"] * pt_m), max(2.5, lum["alt"] * pt_m)
+            c.setFillColor(colors.HexColor("#fde047"))
+            c.setStrokeColor(colors.HexColor("#b45309"))
+            c.setLineWidth(0.8)
+            c.rect(-pw * 0.5, -ph * 0.5, pw, ph, fill=1, stroke=1)
+            c.restoreState()
         else:
-            _peca_gesso(xs0, z_inf, xs1, z_forro + esp)
-            _peca_gesso(xs1, z_forro, x_fim, z_forro + esp)
-            _cota_h_pdf(c, tx(xs0), tx(xs1), tz(z_inf) - 14.0, f"Larg. {larg_s*100:.0f}cm", colors.HexColor("#0284c7"), -7.2)
-            _cota_v_pdf(c, tx(xs1) + 7.0, tz(z_inf), tz(z_forro), f"Reb. {(z_forro - z_inf)*100:.0f}cm", colors.HexColor("#c2410c"))
+            pw, ph = max(4.0, lum["larg"] * pt_m), max(2.8, lum["alt"] * pt_m)
+            c.setFillColor(colors.HexColor("#facc15"))
+            c.setStrokeColor(colors.HexColor("#b45309"))
+            c.setLineWidth(0.8)
+            c.rect(lx - pw * 0.5, lz - ph * 0.5, pw, ph, fill=1, stroke=1)
 
-    # 3. Cotas de Nível Z à direita da peça (Laje, Forro, Sanca/Rebaixo)
-    x_cota_dir = tx(x_fim) + 9.0
-    _cota_v_pdf(c, x_cota_dir, tz(z_inf), tz(z_laje), f"Laje-Sanca {(z_laje - z_inf)*100:.0f}cm", colors.HexColor("#1e3a5f"))
+    # 6. Cotas horizontais, verticais e linhas de nível deduplicadas
+    for u0, u1, zc, txt_c, cor_hex in sec["cotas_h"]:
+        _cota_h_pdf(c, tx(u0), tx(u1), tz(zc), txt_c, _hex_to_rl_color(cor_hex), -7.0)
+    for xc, z0c, z1c, txt_c, cor_hex, lado_c in sec["cotas_v"]:
+        _cota_v_pdf(c, tx(xc), tz(z0c), tz(z1c), txt_c, _hex_to_rl_color(cor_hex), lado=lado_c)
 
-    c.setFont("Helvetica-Bold", 5.8)
-    for z_lvl, lbl_lvl, col_lvl in (
-        (z_laje, f"LAJE +{z_laje:.2f}m", colors.HexColor("#334155")),
-        (z_forro, f"FORRO +{z_forro:.2f}m (ch. {esp*100:.1f}cm)", colors.HexColor("#0284c7")),
-        (z_inf, f"SANCA +{z_inf:.2f}m", colors.HexColor("#b45309")),
-    ):
-        c.setStrokeColor(col_lvl)
-        c.setLineWidth(0.4)
+    c.setFont("Helvetica-Bold", 5.6)
+    for zv, lbl_z, cor_hex in sec["niveis"]:
+        col_z = _hex_to_rl_color(cor_hex)
+        if cor_hex in ("#cbd5e1", "#facc15", "#67e8f9"):
+            col_z = colors.HexColor("#334155") if cor_hex == "#cbd5e1" else (colors.HexColor("#b45309") if cor_hex == "#facc15" else colors.HexColor("#0e7490"))
+        c.setStrokeColor(col_z)
+        c.setLineWidth(0.38)
         c.setDash(2.0, 2.0)
-        c.line(tx(x_par_esq), tz(z_lvl), tx(x_fim), tz(z_lvl))
+        c.line(tx(x_min), tz(zv), tx(x_max), tz(zv))
         c.setDash()
-        c.setFillColor(col_lvl)
-        c.drawString(tx(x_par_esq) + 2.0, tz(z_lvl) + 1.8, lbl_lvl)
+        c.setFillColor(col_z)
+        c.drawString(tx(x_min) + 2.0, tz(zv) + 1.6, lbl_z)
 
     c.restoreState()
     return esc_txt

@@ -29,12 +29,32 @@ from shapely.ops import unary_union
 
 OPCOES_TIPO_GESSO = [
     "Sanca Invertida / Rasgo Lateral (Luz Indireta)",
+    "Nicho Iluminado Lateral (Det. 7 — Berço Fechado + Tubular/LED)",
+    "Rasgo Central Duplo c/ Berços Laterais (Det. 9 — 2 Luminárias)",
+    "Moldura Suspensa Dupla / Calha em T (Det. 1 — Hall + Pendente)",
+    "Recorte / Elevação no Gesso p/ Pendente (Det. 1 — Nicho Elevado)",
+    "Chapas Inclinadas em Escamas c/ Plafon (Det. 8 — Recorte)",
     "Sanca Aberta (Luz Indireta)",
     "Sanca Fechada (Rebaixo / Moldura)",
     "Tabica Metálica / Dilatação",
     "Cortineiro Iluminado (Recuo p/ Cortina)",
     "Ilha / Placa Flutuante (LED Perimetral)",
     "Rasgo / Canaleta de Luz Embutida",
+]
+
+OPCOES_TIPO_LUMINARIA_GESSO = [
+    "Fita LED",
+    "Tubular de LED / Fluorescente",
+    "Luminária Pendente",
+    "Painel Luminoso Embutido (Plafon)",
+    "Spot Embutido",
+    "Nenhuma",
+]
+
+OPCOES_LAJE_GESSO = [
+    "Seguir Projeto",
+    "Sim (Com Laje Superior)",
+    "Não (Sem Laje Superior)",
 ]
 
 OPCOES_MODO_GEOMETRIA_GESSO = [
@@ -267,20 +287,30 @@ def normalizar_gesso_complexo(gs: dict, dados: dict | None = None, cfg_global: d
     tipo_raw = str(gs.get("tipo_gesso") or OPCOES_TIPO_GESSO[0]).strip()
     if tipo_raw not in OPCOES_TIPO_GESSO:
         tu = _norm_txt(tipo_raw)
-        if "INVERT" in tu or "RASGO LAT" in tu:
+        if "NICHO ILUM" in tu or "DET. 7" in tu or "BERCO FECH" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[1]
+        elif "DUPLO" in tu or "DET. 9" in tu or "BERCOS LAT" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[2]
+        elif "SUSPENS" in tu or "CALHA EM T" in tu or "HALL" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[3]
+        elif "ELEVAC" in tu or "NICHO ELEV" in tu or "P/ PENDENTE" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[4]
+        elif "ESCAM" in tu or "INCLINAD" in tu or "DET. 8" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[5]
+        elif "INVERT" in tu or "RASGO LAT" in tu:
             tipo_raw = OPCOES_TIPO_GESSO[0]
         elif "ABERT" in tu:
-            tipo_raw = OPCOES_TIPO_GESSO[1]
-        elif "FECHAD" in tu or "MOLDUR" in tu:
-            tipo_raw = OPCOES_TIPO_GESSO[2]
-        elif "TABIC" in tu:
-            tipo_raw = OPCOES_TIPO_GESSO[3]
-        elif "CORTIN" in tu:
-            tipo_raw = OPCOES_TIPO_GESSO[4]
-        elif "ILHA" in tu or "FLUTU" in tu:
-            tipo_raw = OPCOES_TIPO_GESSO[5]
-        elif "RASGO" in tu or "CANALET" in tu:
             tipo_raw = OPCOES_TIPO_GESSO[6]
+        elif "FECHAD" in tu or "MOLDUR" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[7]
+        elif "TABIC" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[8]
+        elif "CORTIN" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[9]
+        elif "ILHA" in tu or "FLUTU" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[10]
+        elif "RASGO" in tu or "CANALET" in tu:
+            tipo_raw = OPCOES_TIPO_GESSO[11]
         else:
             tipo_raw = OPCOES_TIPO_GESSO[0]
     gs["tipo_gesso"] = tipo_raw
@@ -365,13 +395,75 @@ def normalizar_gesso_complexo(gs: dict, dados: dict | None = None, cfg_global: d
     gs["altura_z"] = round(az, 3)
     gs["rebaixo_m"] = round(max(0.0, gs["altura_forro_principal"] - gs["altura_z"]), 3)
 
-    gs["altura_abertura_luz"] = round(_safe_float(gs.get("altura_abertura_luz"), 0.08, 0.01, 0.60), 3)
-    gs["altura_testeira"] = round(_safe_float(gs.get("altura_testeira"), 0.05, 0.01, 0.50), 3)
-    gs["largura_rasgo_luz"] = round(_safe_float(gs.get("largura_rasgo_luz"), 0.12 if "Tabica" not in tipo_raw else 0.03, 0.015, 1.50), 4)
-    gs["largura_aba_led"] = round(_safe_float(gs.get("largura_aba_led"), 0.07, 0.015, 0.50), 4)
+    gs["altura_abertura_luz"] = round(_safe_float(gs.get("altura_abertura_luz"), 0.08, 0.01, 0.80), 3)
+    gs["altura_testeira"] = round(_safe_float(gs.get("altura_testeira"), 0.05, 0.005, 0.60), 3)
+    gs["altura_testeira_dir"] = round(_safe_float(gs.get("altura_testeira_dir"), gs["altura_testeira"], 0.005, 0.60), 3)
+    gs["largura_rasgo_luz"] = round(_safe_float(gs.get("largura_rasgo_luz"), 0.12 if "Tabica" not in tipo_raw else 0.03, 0.015, 2.50), 4)
+    gs["largura_aba_led"] = round(_safe_float(gs.get("largura_aba_led"), 0.07, 0.015, 0.80), 4)
 
-    led_def = any(k in tipo_raw for k in ("Luz Indireta", "Iluminado", "LED", "Canaleta"))
-    gs["tem_led_indireto"] = _safe_bool(gs.get("tem_led_indireto", led_def), led_def)
+    # Controle explícito de Laje Superior & Forro Técnico Superior (Passagem de Instalações)
+    laje_modo = str(gs.get("tem_laje_sup_modo") or OPCOES_LAJE_GESSO[0]).strip()
+    if laje_modo not in OPCOES_LAJE_GESSO:
+        laje_modo = OPCOES_LAJE_GESSO[0]
+    gs["tem_laje_sup_modo"] = laje_modo
+
+    forro_tec_def = any(k in tipo_raw for k in ("Det. 7", "Det. 9", "Det. 1", "Det. 8", "Suspensa", "Elevação", "Escamas"))
+    gs["tem_forro_tecnico"] = _safe_bool(gs.get("tem_forro_tecnico", forro_tec_def), forro_tec_def)
+    ft_pad = min(gs["altura_laje"] - 0.08, max(gs["altura_forro_principal"], gs["altura_z"]) + gs["altura_testeira"] + gs["altura_abertura_luz"] + gs["espessura_placa"])
+    if ft_pad <= max(gs["altura_forro_principal"], gs["altura_z"]) + 0.03:
+        ft_pad = max(gs["altura_forro_principal"], gs["altura_z"]) + 0.18
+    gs["altura_forro_tecnico"] = round(_safe_float(gs.get("altura_forro_tecnico"), ft_pad, gs["altura_z"] + 0.04, 30.0), 3)
+
+    # Parâmetros específicos dos perfis CAD (Det. 7, Det. 9, Det. 1 Moldura Dupla, Det. 1 Elevação, Det. 8 Escamas)
+    gs["fechar_nicho_interno"] = _safe_bool(gs.get("fechar_nicho_interno", "Det. 7" in tipo_raw), "Det. 7" in tipo_raw)
+    gs["largura_nicho_led"] = round(_safe_float(gs.get("largura_nicho_led"), 0.11, 0.03, 1.00), 4)
+    gs["largura_berco_esq"] = round(_safe_float(gs.get("largura_berco_esq"), 0.10, 0.02, 1.00), 4)
+    gs["largura_berco_dir"] = round(_safe_float(gs.get("largura_berco_dir"), 0.14, 0.02, 1.00), 4)
+    gs["qtd_molduras"] = _safe_int(gs.get("qtd_molduras"), 2, 1, 6)
+    gs["vao_entre_molduras"] = round(_safe_float(gs.get("vao_entre_molduras"), 0.60, 0.05, 3.00), 4)
+    gs["tem_haste_central"] = _safe_bool(gs.get("tem_haste_central", True), True)
+    gs["rebaixo_lateral_ativo"] = _safe_bool(gs.get("rebaixo_lateral_ativo", True), True)
+    gs["desnivel_rebaixo_lateral"] = round(_safe_float(gs.get("desnivel_rebaixo_lateral"), 0.05, 0.0, 0.60), 3)
+    gs["vao_moldura_rebaixo"] = round(_safe_float(gs.get("vao_moldura_rebaixo"), 0.20, 0.04, 2.00), 4)
+    gs["altura_elevacao_m"] = round(_safe_float(gs.get("altura_elevacao_m"), 0.05, 0.01, 0.60), 3)
+    gs["qtd_escamas"] = _safe_int(gs.get("qtd_escamas"), 3, 2, 8)
+    gs["largura_escama"] = round(_safe_float(gs.get("largura_escama"), 0.50, 0.15, 2.00), 4)
+    gs["altura_recorte_escamas"] = round(_safe_float(gs.get("altura_recorte_escamas"), 0.20, 0.06, 0.80), 3)
+    gs["degrau_base_escama"] = round(_safe_float(gs.get("degrau_base_escama"), 0.07, 0.01, 0.40), 3)
+    gs["escama_plafon_idx"] = _safe_int(gs.get("escama_plafon_idx"), 2, 0, gs["qtd_escamas"])
+    gs["largura_plafon_cm"] = round(_safe_float(gs.get("largura_plafon_cm"), 28.0, 6.0, 120.0), 1)
+
+    # Luminária interna no detalhe — TOTALMENTE AJUSTÁVEL EM POSIÇÃO (ΔX, ΔZ), TIPO E TAMANHO!
+    if "Det. 7" in tipo_raw or "Det. 9" in tipo_raw:
+        tl_def = "Tubular de LED / Fluorescente"
+    elif "Elevação" in tipo_raw:
+        tl_def = "Luminária Pendente"
+    elif "Escamas" in tipo_raw:
+        tl_def = "Painel Luminoso Embutido (Plafon)"
+    else:
+        tl_def = "Fita LED"
+    tl_cur = str(gs.get("tipo_luminaria_interna") or tl_def).strip()
+    if tl_cur not in OPCOES_TIPO_LUMINARIA_GESSO:
+        tl_cur = tl_def
+    gs["tipo_luminaria_interna"] = tl_cur
+    gs["desloc_lum_x_cm"] = round(_safe_float(gs.get("desloc_lum_x_cm"), 0.0, -60.0, 60.0), 1)
+    gs["pos_lum_z_cm"] = round(_safe_float(gs.get("pos_lum_z_cm"), 3.0, 0.0, 60.0), 1)
+    gs["desloc_lum2_x_cm"] = round(_safe_float(gs.get("desloc_lum2_x_cm"), 0.0, -60.0, 60.0), 1)
+    gs["pos_lum2_z_cm"] = round(_safe_float(gs.get("pos_lum2_z_cm"), gs["pos_lum_z_cm"], 0.0, 60.0), 1)
+    gs["diam_lum_cm"] = round(_safe_float(gs.get("diam_lum_cm"), 3.2 if "Tubular" in tl_cur else 2.2, 0.8, 60.0), 1)
+    gs["tem_pendente_central"] = _safe_bool(gs.get("tem_pendente_central", "Elevação" in tipo_raw), "Elevação" in tipo_raw)
+    gs["altura_cabo_pendente_m"] = round(_safe_float(gs.get("altura_cabo_pendente_m"), 0.40, 0.05, 3.00), 2)
+    gs["diam_pendente_m"] = round(_safe_float(gs.get("diam_pendente_m"), 0.28, 0.06, 1.20), 2)
+    gs["desloc_pendente_x_cm"] = round(_safe_float(gs.get("desloc_pendente_x_cm"), 0.0, -80.0, 80.0), 1)
+
+    # Peças e luminárias extras livres no detalhe (Modo CAD Avançado)
+    if not isinstance(gs.get("chapas_extras_corte"), list):
+        gs["chapas_extras_corte"] = []
+    if not isinstance(gs.get("luminarias_extras_corte"), list):
+        gs["luminarias_extras_corte"] = []
+
+    led_def = any(k in tipo_raw for k in ("Luz Indireta", "Iluminado", "LED", "Canaleta", "Det. 7", "Det. 9", "Det. 1", "Det. 8", "Suspensa"))
+    gs["tem_led_indireto"] = _safe_bool(gs.get("tem_led_indireto", led_def), led_def) and (tl_cur != "Nenhuma")
     gs["potencia_led_w_m"] = round(_safe_float(gs.get("potencia_led_w_m"), 12.0, 1.0, 60.0), 1)
     gs["temp_cor_led"] = str(gs.get("temp_cor_led") or "3000K (Branco Quente)").strip()
     gs["quadro_id"] = str(gs.get("quadro_id") or "QDG").strip() or "QDG"
@@ -1017,9 +1109,9 @@ def criar_figura_planta_gesso_ambiente(
         font=dict(color=cor_txt),
         xaxis=dict(title="Eixo X (m)", gridcolor=cor_grid, zeroline=False, scaleanchor="y", scaleratio=1),
         yaxis=dict(title="Eixo Y (m)", gridcolor=cor_grid, zeroline=False),
-        legend=dict(orientation="h", yanchor="bottom", y=-0.22, x=0.0, font=dict(size=10)),
-        margin=dict(l=42, r=18, t=42, b=52),
-        height=430,
+        legend=dict(orientation="h", yanchor="top", y=-0.18, x=0.0, font=dict(size=9.5)),
+        margin=dict(l=42, r=18, t=42, b=76),
+        height=460,
     )
     return fig
 
@@ -1120,6 +1212,545 @@ def _cota_horizontal_plotly(fig: go.Figure, u0: float, u1: float, z_cota: float,
     )
 
 
+def resolver_tem_laje_superior(gs: dict | None, cfg_global: dict | None) -> bool:
+    """Resolve se a Laje Superior existe e deve aparecer no detalhamento (respeita projeto e override da peça)."""
+    modo_l = str((gs or {}).get("tem_laje_sup_modo") or OPCOES_LAJE_GESSO[0]).strip()
+    if modo_l == OPCOES_LAJE_GESSO[1]:
+        return True
+    if modo_l == OPCOES_LAJE_GESSO[2]:
+        return False
+    return _safe_bool((cfg_global or {}).get("tem_laje_sup", True), True)
+
+
+def _chapa_inclinada_poly(x1: float, z1: float, x2: float, z2: float, esp: float) -> list[tuple[float, float]]:
+    """Retorna o polígono fechado de uma chapa de gesso (horizontal, vertical ou inclinada) com espessura `esp`."""
+    dx, dz = x2 - x1, z2 - z1
+    L = math.hypot(dx, dz)
+    if L < 1e-4:
+        return []
+    nx, nz = -dz / L * esp, dx / L * esp
+    if nz < 0:
+        nx, nz = -nx, -nz
+    return [(x1, z1), (x2, z2), (x2 + nx, z2 + nz), (x1 + nx, z1 + nz), (x1, z1)]
+
+
+def _rect_poly(x0: float, z0: float, x1: float, z1: float) -> list[tuple[float, float]]:
+    xa, xb = min(x0, x1), max(x0, x1)
+    za, zb = min(z0, z1), max(z0, z1)
+    if xb - xa < 1e-4 or zb - za < 1e-4:
+        return []
+    return [(xa, za), (xb, za), (xb, zb), (xa, zb), (xa, za)]
+
+
+def construir_secao_detalhe_gesso(gs_in: dict, cfg_global: dict | None = None) -> dict:
+    """
+    Motor geométrico unificado do Corte / Detalhamento Construtivo do Gesso (1:5 / 1:10).
+    Usado simultaneamente pelo gráfico Plotly na aba, pela exportação AutoCAD DXF e pelo Caderno A3 PDF!
+    Suporta todos os perfis CAD enviados (Det. 7 Nicho Lateral, Det. 9 Rasgo Duplo, Det. 1 Moldura Dupla / Hall,
+    Det. 1 Recorte/Elevação p/ Pendente, Det. 8 Chapas Inclinadas em Escamas, Sancas, Tabica, Cortineiro, Ilha),
+    com posicionamento editável das luminárias (ΔX, ΔZ) e ocultação real da Laje Superior quando `tem_laje_sup=False`.
+    """
+    cfg_g = cfg_global or {}
+    gs = normalizar_gesso_complexo(dict(gs_in or {}), cfg_global=cfg_g)
+    tem_laje = resolver_tem_laje_superior(gs, cfg_g)
+
+    z_laje = gs["altura_laje"]
+    esp_laje = _safe_float(cfg_g.get("espessura_laje_sup"), 0.12, 0.06, 0.40)
+    z_forro = gs["altura_forro_principal"]
+    z_inf = gs["altura_z"]
+    esp = gs["espessura_placa"]
+    h_abert = gs["altura_abertura_luz"]
+    h_test = gs["altura_testeira"]
+    h_test_dir = gs["altura_testeira_dir"]
+    larg_s = gs["largura_sanca"]
+    larg_r = gs["largura_rasgo_luz"]
+    aba_led = gs["largura_aba_led"]
+    tipo = gs["tipo_gesso"]
+    tem_led = gs["tem_led_indireto"]
+    tipo_lum = gs["tipo_luminaria_interna"]
+    dx_lum = gs["desloc_lum_x_cm"] / 100.0
+    dz_lum = gs["pos_lum_z_cm"] / 100.0
+    dx_lum2 = gs["desloc_lum2_x_cm"] / 100.0
+    dz_lum2 = gs["pos_lum2_z_cm"] / 100.0
+    r_lum = max(0.008, (gs["diam_lum_cm"] / 100.0) * 0.5)
+    tem_forro_tec = gs["tem_forro_tecnico"]
+    z_forro_tec = gs["altura_forro_tecnico"]
+    if tem_laje:
+        z_forro_tec = min(z_forro_tec, z_laje - esp - 0.03)
+    z_teto_topo = z_laje if tem_laje else max(z_forro_tec + 0.14, max(z_forro, z_inf) + h_test + h_abert + 0.18)
+
+    off_ex = gs["offset_norte"] if gs["lado_norte"] else (
+        gs["offset_leste"] if gs["lado_leste"] else (
+            gs["offset_sul"] if gs["lado_sul"] else gs["offset_oeste"]
+        )
+    )
+    if gs["modo_geometria"] == OPCOES_MODO_GEOMETRIA_GESSO[2]:
+        off_ex = gs["offset_poligono_m"]
+    off_ex = max(0.0, min(1.50, off_ex))
+
+    paredes: list[tuple[float, float, float, float]] = []
+    chapas: list[dict] = []       # {"pts": [...], "grupo": "gesso"|"forro_tec"|"estrutura"}
+    luminarias: list[dict] = []   # {"tipo", "x", "z", "raio", "larg", "alt", "z_topo", "ang_deg", "label", "facho"}
+    tirantes: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    cotas_h: list[tuple[float, float, float, str, str]] = []
+    cotas_v: list[tuple[float, float, float, str, str, str]] = []
+    niveis: list[tuple[float, str, str]] = []
+
+    def _add_chapa(x0, z0, x1, z1, grupo="gesso"):
+        pl = _rect_poly(x0, z0, x1, z1)
+        if pl:
+            chapas.append({"pts": pl, "grupo": grupo})
+
+    def _add_lum_item(x_c: float, z_c: float, z_topo_ref: float, label: str = "", facho=None, tp_ov: str | None = None, larg_ov: float | None = None, ang_deg: float = 0.0):
+        tp = tp_ov or tipo_lum
+        if tp == "Nenhuma" or (not tem_led and tp_ov is None):
+            return
+        if tp == "Luminária Pendente":
+            cabo_l = gs["altura_cabo_pendente_m"]
+            z_cup = z_topo_ref - cabo_l
+            luminarias.append({
+                "tipo": "pendente", "x": x_c, "z": z_cup, "z_topo": z_topo_ref,
+                "larg": gs["diam_pendente_m"], "alt": max(0.10, gs["diam_pendente_m"] * 0.65),
+                "raio": r_lum, "ang_deg": 0.0, "label": label or "Luminária Pendente", "facho": None,
+            })
+        elif tp == "Painel Luminoso Embutido (Plafon)":
+            luminarias.append({
+                "tipo": "plafon", "x": x_c, "z": z_c, "z_topo": z_topo_ref,
+                "larg": larg_ov if larg_ov is not None else (gs["largura_plafon_cm"] / 100.0),
+                "alt": max(0.025, esp * 1.8), "raio": r_lum, "ang_deg": ang_deg,
+                "label": label or "Painel Luminoso (Plafon)", "facho": None,
+            })
+        elif tp == "Spot Embutido":
+            luminarias.append({
+                "tipo": "spot", "x": x_c, "z": z_c, "z_topo": z_topo_ref,
+                "larg": max(0.07, r_lum * 3.0), "alt": 0.03, "raio": r_lum, "ang_deg": ang_deg,
+                "label": label or "Spot Embutido", "facho": facho,
+            })
+        elif tp == "Tubular de LED / Fluorescente":
+            luminarias.append({
+                "tipo": "tubular", "x": x_c, "z": z_c, "z_topo": z_topo_ref,
+                "larg": r_lum * 2.0, "alt": r_lum * 2.0, "raio": r_lum, "ang_deg": 0.0,
+                "label": label or "Tubular de LED", "facho": facho,
+            })
+        else:
+            luminarias.append({
+                "tipo": "fita_led", "x": x_c, "z": z_c, "z_topo": z_topo_ref,
+                "larg": max(0.022, r_lum * 2.0), "alt": max(0.014, r_lum * 1.2), "raio": r_lum, "ang_deg": 0.0,
+                "label": label or f"Fita LED ({gs['potencia_led_w_m']:.0f}W/m)", "facho": facho,
+            })
+
+    x_par_esq = -0.15
+    x_fim = 0.90
+    tem_parede_esq = True
+
+    # ==========================================================================
+    # PERFIL 1: NICHO ILUMINADO LATERAL (DETALHE 7 — image_1e483d.png)
+    # ==========================================================================
+    if "Det. 7" in tipo or ("Invertida" in tipo and gs["fechar_nicho_interno"]):
+        larg_n = gs["largura_nicho_led"]
+        x_rasgo_0 = off_ex
+        x_rasgo_1 = off_ex + larg_r
+        x_div = x_rasgo_1 + esp + larg_n
+        x_fim = max(0.85, x_div + 0.35)
+        z_tec = max(z_inf + esp + h_test + h_abert, z_forro_tec if tem_forro_tec else (z_inf + esp + h_test + h_abert))
+        if tem_laje:
+            z_tec = min(z_tec, z_laje - esp - 0.02)
+
+        # Forro Técnico Superior (Passagem de Instalações)
+        if tem_forro_tec:
+            _add_chapa(0.0, z_tec, x_fim, z_tec + esp, "forro_tec")
+            niveis.append((z_tec, f"Forro Técnico +{z_tec:.2f}m", "#67e8f9"))
+        # Trecho colado na parede se offset > 0
+        if off_ex > 0.008:
+            _add_chapa(0.0, z_forro, off_ex, z_forro + esp, "gesso")
+            _add_chapa(off_ex - esp, z_forro, off_ex, z_tec, "gesso")
+        # Rebaixo gesso padrão + Testeira + Divisória vertical de fechamento do nicho!
+        _add_chapa(x_rasgo_1, z_inf, x_fim, z_inf + esp, "gesso")
+        _add_chapa(x_rasgo_1, z_inf + esp, x_rasgo_1 + esp, min(z_tec, z_inf + esp + h_test), "gesso")
+        _add_chapa(x_div, z_inf + esp, x_div + esp, z_tec, "gesso")
+
+        # Luminária (Tubular LED / Fita LED) dentro do berço fechado — ajustável em ΔX e ΔZ!
+        xl_base = 0.5 * (x_rasgo_1 + esp + x_div)
+        zl_base = z_inf + esp + dz_lum
+        xl_ef = max(x_rasgo_0 + 0.015, min(x_div - 0.01, xl_base + dx_lum))
+        zl_ef = max(z_inf + esp + 0.008, min(z_tec - 0.01, zl_base))
+        facho = [(x_rasgo_0 + 0.01, z_tec), (xl_ef, zl_ef), (x_rasgo_0 + 0.01, z_inf - 0.05)]
+        _add_lum_item(xl_ef, zl_ef, z_tec, facho=facho)
+
+        if off_ex > 0.008:
+            cotas_h.append((0.0, off_ex, z_inf - 0.055, f"Off {off_ex*100:.1f}cm", "#34d399"))
+        cotas_h.append((x_rasgo_0, x_rasgo_1, z_inf - 0.095, f"Recuo {larg_r*100:.1f}cm", "#f43f5e"))
+        cotas_h.append((x_rasgo_1 + esp, x_div, z_tec - 0.035, f"Nicho {larg_n*100:.1f}cm", "#38bdf8"))
+        cotas_v.append((x_rasgo_1 - 0.04, z_inf, z_inf + esp + h_test, f"Test. {h_test*100:.1f}cm", "#fb923c", "esq"))
+        cotas_v.append((x_rasgo_1 - 0.04, z_inf + esp + h_test, z_tec, f"Abert. {max(0.0, z_tec - (z_inf + esp + h_test))*100:.1f}cm", "#fde047", "esq"))
+
+    # ==========================================================================
+    # PERFIL 2: RASGO CENTRAL DUPLO C/ BERÇOS LATERAIS (DETALHE 9 — image_1e487d.png)
+    # ==========================================================================
+    elif "Det. 9" in tipo or "Berços Laterais" in tipo:
+        b_esq = gs["largura_berco_esq"]
+        b_dir = gs["largura_berco_dir"]
+        x_b0 = max(0.28, off_ex + 0.25)
+        x_r0 = x_b0 + esp + b_esq
+        x_r1 = x_r0 + esp + larg_r
+        x_b1 = x_r1 + esp + b_dir
+        x_fim = x_b1 + esp + 0.35
+        h_caixa = max(h_test + h_abert, h_test_dir + h_abert, 0.12)
+        z_topo_cx = z_inf + esp + h_caixa
+        if tem_laje:
+            z_topo_cx = min(z_topo_cx, z_laje - esp - 0.02)
+
+        # Forro esquerdo e direito (Rebaixo Teto Padrão)
+        _add_chapa(0.0, z_inf, x_r0 + esp, z_inf + esp, "gesso")
+        _add_chapa(x_r1, z_inf, x_fim, z_inf + esp, "gesso")
+        # Caixa elevada sobre o rasgo + 2 berços laterais
+        _add_chapa(x_b0, z_inf + esp, x_b0 + esp, z_topo_cx, "gesso")
+        _add_chapa(x_b1, z_inf + esp, x_b1 + esp, z_topo_cx, "gesso")
+        _add_chapa(x_b0, z_topo_cx, x_b1 + esp, z_topo_cx + esp, "gesso")
+        # Duas testeiras internas (esquerda e direita)
+        _add_chapa(x_r0, z_inf + esp, x_r0 + esp, min(z_topo_cx - 0.01, z_inf + esp + h_test), "gesso")
+        _add_chapa(x_r1, z_inf + esp, x_r1 + esp, min(z_topo_cx - 0.01, z_inf + esp + h_test_dir), "gesso")
+
+        # Luminária 1 (Berço Esquerdo) e Luminária 2 (Berço Direito) — ambas ajustáveis!
+        xl1 = max(x_b0 + esp + 0.01, min(x_r1 - 0.01, 0.5 * (x_b0 + esp + x_r0) + dx_lum))
+        zl1 = max(z_inf + esp + 0.008, min(z_topo_cx - 0.01, z_inf + esp + dz_lum))
+        xl2 = max(x_r0 + esp + 0.01, min(x_b1 - 0.01, 0.5 * (x_r1 + esp + x_b1) + dx_lum2))
+        zl2 = max(z_inf + esp + 0.008, min(z_topo_cx - 0.01, z_inf + esp + dz_lum2))
+        _add_lum_item(xl1, zl1, z_topo_cx, label=f"{tipo_lum} (Esq.)")
+        _add_lum_item(xl2, zl2, z_topo_cx, label=f"{tipo_lum} (Dir.)")
+
+        cotas_h.append((x_b0 + esp, x_r0, z_inf - 0.08, f"Berço E {b_esq*100:.0f}cm", "#34d399"))
+        cotas_h.append((x_r0 + esp, x_r1, z_inf - 0.08, f"Rasgo {larg_r*100:.0f}cm", "#f43f5e"))
+        cotas_h.append((x_r1 + esp, x_b1, z_inf - 0.08, f"Berço D {b_dir*100:.0f}cm", "#34d399"))
+        cotas_v.append((0.5 * (x_r0 + x_r1), z_inf + esp, z_inf + esp + h_test, f"Test. {h_test*100:.1f}cm", "#fb923c", "dir"))
+        cotas_v.append((x_b1 + esp + 0.04, z_inf + esp, z_topo_cx, f"Prof. {h_caixa*100:.1f}cm", "#38bdf8", "dir"))
+
+    # ==========================================================================
+    # PERFIL 3: MOLDURA SUSPENSA DUPLA / CALHA EM T (DET. 1 — image_1e9ab7 & 1e9a35)
+    # ==========================================================================
+    elif "Det. 1 — Hall" in tipo or "Moldura Suspensa" in tipo:
+        qtd_m = gs["qtd_molduras"]
+        w_m = max(0.12, larg_s)
+        vao_m = gs["vao_entre_molduras"]
+        vao_lat = gs["vao_moldura_rebaixo"]
+        x_cur = max(0.12, off_ex)
+        z_tec = max(z_inf + esp + h_test + h_abert, z_forro_tec if tem_forro_tec else (z_inf + esp + h_test + h_abert))
+        if tem_laje:
+            z_tec = min(z_tec, z_laje - esp - 0.02)
+
+        x_m_fim = x_cur + qtd_m * w_m + max(0, qtd_m - 1) * vao_m
+        x_reb_ini = x_m_fim + vao_lat
+        x_fim = x_reb_ini + (0.35 if gs["rebaixo_lateral_ativo"] else 0.12)
+
+        # Forro Técnico Superior (Passagem de Instalações)
+        x_tec_ini = x_cur + w_m * 0.5 if off_ex > 0.05 else 0.0
+        _add_chapa(x_tec_ini, z_tec, x_fim, z_tec + esp, "forro_tec")
+        niveis.append((z_tec, f"Forro Técnico +{z_tec:.2f}m", "#67e8f9"))
+
+        if off_ex > 0.01:
+            cotas_h.append((0.0, x_cur, z_inf - 0.08, f"Vão {x_cur*100:.0f}cm", "#34d399"))
+
+        for im in range(qtd_m):
+            xm0 = x_cur + im * (w_m + vao_m)
+            xm1 = xm0 + w_m
+            xm_mid = 0.5 * (xm0 + xm1)
+            # Base horizontal + duas abas laterais verticais
+            _add_chapa(xm0, z_inf, xm1, z_inf + esp, "gesso")
+            _add_chapa(xm0, z_inf + esp, xm0 + esp, min(z_tec - 0.01, z_inf + esp + h_test), "gesso")
+            _add_chapa(xm1 - esp, z_inf + esp, xm1, min(z_tec - 0.01, z_inf + esp + h_test), "gesso")
+            # Haste vertical central de sustentação até o forro técnico
+            if gs["tem_haste_central"]:
+                _add_chapa(xm_mid - esp * 0.5, z_inf + esp, xm_mid + esp * 0.5, z_tec, "gesso")
+                # Duas fitas/tubulares de LED (uma em cada calha da moldura)
+                x_l1 = max(xm0 + esp + 0.008, min(xm_mid - esp * 0.5 - 0.008, 0.5 * (xm0 + esp + xm_mid - esp * 0.5) + dx_lum))
+                x_l2 = max(xm_mid + esp * 0.5 + 0.008, min(xm1 - esp - 0.008, 0.5 * (xm_mid + esp * 0.5 + xm1 - esp) + dx_lum2))
+                z_l1 = max(z_inf + esp + 0.008, min(z_tec - 0.01, z_inf + esp + dz_lum))
+                z_l2 = max(z_inf + esp + 0.008, min(z_tec - 0.01, z_inf + esp + dz_lum2))
+                _add_lum_item(x_l1, z_l1, z_tec, label=f"LED M{im+1}-E")
+                _add_lum_item(x_l2, z_l2, z_tec, label=f"LED M{im+1}-D")
+            else:
+                x_lc = max(xm0 + esp + 0.01, min(xm1 - esp - 0.01, xm_mid + dx_lum))
+                z_lc = max(z_inf + esp + 0.008, min(z_tec - 0.01, z_inf + esp + dz_lum))
+                _add_lum_item(x_lc, z_lc, z_tec, label=f"LED M{im+1}")
+
+            cotas_h.append((xm0, xm1, z_inf - 0.08, f"Mold. {w_m*100:.0f}cm", "#38bdf8"))
+            if im < qtd_m - 1:
+                cotas_h.append((xm1, xm1 + vao_m, z_inf - 0.08, f"Vão {vao_m*100:.0f}cm", "#f43f5e"))
+                if im == 0 and gs["tem_pendente_central"]:
+                    xp_c = xm1 + vao_m * 0.5 + (gs["desloc_pendente_x_cm"] / 100.0)
+                    _add_lum_item(xp_c, z_tec - gs["altura_cabo_pendente_m"], z_tec, label="Luminária Pendente", tp_ov="Luminária Pendente")
+
+        # Rebaixo lateral do ambiente (ex: +5cm ou +10cm acima da moldura)
+        if gs["rebaixo_lateral_ativo"]:
+            z_reb = min(z_tec - esp - 0.02, z_inf + gs["desnivel_rebaixo_lateral"])
+            _add_chapa(x_reb_ini, z_reb, x_fim, z_reb + esp, "gesso")
+            _add_chapa(x_reb_ini, z_reb + esp, x_reb_ini + esp, min(z_tec, z_reb + esp + h_test), "gesso")
+            cotas_h.append((x_m_fim, x_reb_ini, z_inf - 0.08, f"{vao_lat*100:.0f}cm", "#34d399"))
+            if abs(z_reb - z_inf) >= 0.01:
+                niveis.append((z_reb, f"Rebaixo Apto +{z_reb:.2f}m", "#a78bfa"))
+
+        cotas_v.append((x_m_fim + 0.03, z_inf, z_inf + esp + h_test, f"Aba {h_test*100:.0f}cm", "#fb923c", "dir"))
+        cotas_v.append((x_m_fim + 0.03, z_inf + esp + h_test, z_tec, f"Vão {max(0.0, z_tec - (z_inf + esp + h_test))*100:.0f}cm", "#fde047", "dir"))
+
+    # ==========================================================================
+    # PERFIL 4: RECORTE / ELEVAÇÃO NO GESSO P/ PENDENTE (DET. 1 — image_1e9a79.png)
+    # ==========================================================================
+    elif "Elevação" in tipo or "Pendente" in tipo:
+        tem_parede_esq = False
+        w_nicho = max(0.15, larg_r)
+        h_elev = gs["altura_elevacao_m"]
+        x_n0 = 0.35
+        x_n1 = x_n0 + w_nicho
+        x_fim = x_n1 + 0.35
+        z_elev = z_inf + h_elev
+        z_tec = max(z_elev + esp + 0.14, z_forro_tec if tem_forro_tec else (z_elev + esp + 0.14))
+        if tem_laje:
+            z_tec = min(z_tec, z_laje - esp - 0.02)
+
+        # Caixões esquerdo e direito (Rebaixo Pé-Direito Atual)
+        _add_chapa(0.0, z_inf, x_n0, z_inf + esp, "gesso")
+        _add_chapa(x_n1, z_inf, x_fim, z_inf + esp, "gesso")
+        _add_chapa(x_n0 - esp, z_inf + esp, x_n0, z_tec, "gesso")
+        _add_chapa(x_n1, z_inf + esp, x_n1 + esp, z_tec, "gesso")
+        if tem_forro_tec:
+            _add_chapa(0.0, z_tec, x_n0, z_tec + esp, "forro_tec")
+            _add_chapa(x_n1, z_tec, x_fim, z_tec + esp, "forro_tec")
+        # Chapa elevada central (+5cm em relação ao pé-direito atual)
+        _add_chapa(x_n0, z_elev, x_n1, z_elev + esp, "gesso")
+        niveis.append((z_elev, f"Elevação +{z_elev:.2f}m (+{h_elev*100:.0f}cm)", "#67e8f9"))
+
+        # Luminária Pendente (ou tipo escolhido) fixada no centro da chapa elevada — ajustável!
+        xp = max(x_n0 + 0.03, min(x_n1 - 0.03, 0.5 * (x_n0 + x_n1) + dx_lum))
+        _add_lum_item(xp, z_elev, z_elev, label="Luminária Pendente", tp_ov=tipo_lum if tipo_lum != "Nenhuma" else "Nenhuma")
+
+        cotas_h.append((x_n0, x_n1, z_inf - 0.09, f"Recorte {w_nicho*100:.0f}cm", "#f43f5e"))
+        cotas_v.append((0.5 * (x_n0 + x_n1) + 0.08, z_inf, z_elev, f"Elev. {h_elev*100:.0f}cm", "#fb923c", "dir"))
+
+    # ==========================================================================
+    # PERFIL 5: CHAPAS INCLINADAS EM ESCAMAS C/ PLAFON (DET. 8 — image_1e485e.png)
+    # ==========================================================================
+    elif "Escamas" in tipo or "Inclinadas" in tipo:
+        tem_parede_esq = False
+        n_esc = gs["qtd_escamas"]
+        w_esc = gs["largura_escama"]
+        h_rec = gs["altura_recorte_escamas"]
+        deg_b = gs["degrau_base_escama"]
+        x_ini = 0.25
+        x_fim = x_ini + n_esc * w_esc + 0.25
+        z_tec = z_inf + esp + h_rec
+        if tem_laje:
+            z_tec = min(z_tec, z_laje - esp - 0.02)
+
+        # Rebaixo existente à esquerda e à direita + tampa superior
+        _add_chapa(0.0, z_inf, x_ini, z_inf + esp, "gesso")
+        _add_chapa(x_ini - esp, z_inf + esp, x_ini, min(z_tec - 0.01, z_inf + esp + h_test), "gesso")
+        _add_chapa(x_ini + n_esc * w_esc, z_inf, x_fim, z_inf + esp, "gesso")
+        _add_chapa(x_ini - 0.10, z_tec, x_fim, z_tec + esp, "forro_tec")
+        _add_chapa(x_ini - 0.10, z_inf + esp, x_ini - 0.10 + esp, z_tec, "gesso")
+        _add_chapa(x_ini + n_esc * w_esc, z_inf + esp, x_ini + n_esc * w_esc + esp, z_tec, "gesso")
+
+        # Chapas inclinadas em escama (da esquerda-topo para direita-baixo)
+        for ie in range(n_esc):
+            xe0 = x_ini + ie * w_esc - (0.08 if ie == 0 else 0.08)
+            xe1 = x_ini + (ie + 1) * w_esc
+            ze_top = z_tec - 0.03
+            ze_bot = z_inf + esp + deg_b
+            pl_inc = _chapa_inclinada_poly(xe0, ze_top, xe1, ze_bot, esp)
+            if pl_inc:
+                chapas.append({"pts": pl_inc, "grupo": "gesso"})
+            # Montante vertical de sustentação na transição da escama
+            if ie > 0:
+                x_mont = x_ini + ie * w_esc - 0.08
+                _add_chapa(x_mont, ze_bot, x_mont + esp, z_tec, "gesso")
+            # Aba de arremate na extremidade inferior da escama (exceto última encostada na borda)
+            if ie < n_esc - 1:
+                _add_chapa(xe1 - esp, ze_bot, xe1, min(z_tec - 0.01, ze_bot + h_test), "gesso")
+
+            # Painel Luminoso Embutido (Plafon) inclinado na escama escolhida!
+            if (ie + 1) == gs["escama_plafon_idx"] and tem_led and tipo_lum != "Nenhuma":
+                t_pos = max(0.20, min(0.80, 0.50 + (dx_lum / max(0.20, w_esc))))
+                xp_pl = xe0 + t_pos * (xe1 - xe0)
+                zp_pl = ze_top + t_pos * (ze_bot - ze_top) + (dz_lum - 0.03)
+                ang_inc = math.degrees(math.atan2(ze_bot - ze_top, xe1 - xe0))
+                _add_lum_item(xp_pl, zp_pl, z_tec, label="Painel Luminoso (Plafon)", tp_ov=tipo_lum, ang_deg=ang_inc)
+
+            cotas_h.append((x_ini + ie * w_esc, x_ini + (ie + 1) * w_esc, z_inf - 0.09, f"{w_esc*100:.0f}cm", "#38bdf8"))
+
+        cotas_v.append((x_ini - 0.04, z_inf + esp, z_tec, f"Rec. {h_rec*100:.0f}cm", "#fb923c", "esq"))
+        cotas_v.append((x_ini + n_esc * w_esc + 0.04, z_inf + esp, z_inf + esp + deg_b, f"{deg_b*100:.0f}cm", "#fde047", "dir"))
+
+    # ==========================================================================
+    # PERFIL 6: SANCA INVERTIDA / CORTINEIRO / TABICA (CLÁSSICO COM LUMINÁRIA AJUSTÁVEL)
+    # ==========================================================================
+    elif "Invertida" in tipo or "Cortineiro" in tipo or "Tabica" in tipo:
+        x_rasgo_0 = off_ex
+        x_rasgo_1 = off_ex + larg_r
+        x_fim = max(0.85, off_ex + max(larg_s, larg_r) + 0.42)
+        z_topo_r = min(z_teto_topo, max(z_inf, z_forro) + h_abert + h_test)
+        if tem_forro_tec:
+            _add_chapa(0.0, z_forro_tec, x_fim, z_forro_tec + esp, "forro_tec")
+            niveis.append((z_forro_tec, f"Forro Técnico +{z_forro_tec:.2f}m", "#67e8f9"))
+
+        if off_ex > 0.008:
+            _add_chapa(0.0, z_forro, off_ex, z_forro + esp, "gesso")
+            _add_chapa(off_ex - esp, z_forro, off_ex, min(z_teto_topo, z_forro + h_abert + h_test), "gesso")
+
+        _add_chapa(x_rasgo_1, z_inf, x_fim, z_inf + esp, "gesso")
+        _add_chapa(x_rasgo_1, z_inf + esp, x_rasgo_1 + esp, min(z_teto_topo, z_inf + esp + h_test), "gesso")
+        if abs(z_forro - z_inf) > 0.008 and larg_s > larg_r + 0.02:
+            x_deg = off_ex + larg_s
+            _add_chapa(x_deg, z_inf + esp, x_deg + esp, z_forro + esp, "gesso")
+            _add_chapa(x_deg, z_forro, x_fim, z_forro + esp, "gesso")
+
+        xl_ef = max(x_rasgo_0 + 0.012, min(x_fim - 0.05, (x_rasgo_1 - min(0.025, larg_r * 0.25)) + dx_lum))
+        zl_ef = max(z_inf + esp + 0.008, min(z_teto_topo - 0.015, z_inf + esp + dz_lum))
+        facho = [(x_rasgo_0 + 0.01, z_topo_r), (xl_ef, zl_ef), (x_rasgo_0 + 0.01, z_inf - 0.05)]
+        _add_lum_item(xl_ef, zl_ef, z_forro_tec if tem_forro_tec else z_teto_topo, facho=facho)
+
+        if off_ex > 0.008:
+            cotas_h.append((0.0, off_ex, z_inf - 0.055, f"Off {off_ex*100:.1f}cm", "#34d399"))
+        cotas_h.append((x_rasgo_0, x_rasgo_1, z_inf - 0.105, f"Rasgo {larg_r*100:.1f}cm", "#f43f5e"))
+        cotas_v.append((x_rasgo_1 + 0.05, z_inf, z_inf + esp + h_test, f"Test. {h_test*100:.1f}cm", "#fb923c", "dir"))
+
+    # ==========================================================================
+    # PERFIL 7: SANCA ABERTA (LUZ INDIRETA VOLTADA AO CENTRO)
+    # ==========================================================================
+    elif "Aberta" in tipo:
+        xs0, xs1 = off_ex, off_ex + larg_s
+        x_fim = max(0.88, xs1 + 0.42)
+        _add_chapa(xs0, z_inf, xs1, z_inf + esp, "gesso")
+        _add_chapa(xs1 - esp, z_inf + esp, xs1, min(z_forro - 0.01, z_inf + esp + h_test), "gesso")
+        _add_chapa(0.0, z_forro, x_fim, z_forro + esp, "gesso")
+
+        xl_ef = max(xs0 + 0.015, min(xs1 - esp - 0.01, (xs1 - esp - min(0.025, aba_led * 0.4)) + dx_lum))
+        zl_ef = max(z_inf + esp + 0.008, min(z_forro - 0.01, z_inf + esp + dz_lum))
+        facho = [(xl_ef, zl_ef), (xs1 + 0.25, z_forro), (xs1 - 0.02, z_forro)]
+        _add_lum_item(xl_ef, zl_ef, z_forro, facho=facho)
+
+        if off_ex > 0.008:
+            cotas_h.append((0.0, xs0, z_inf - 0.055, f"Off {off_ex*100:.1f}cm", "#34d399"))
+        cotas_h.append((xs0, xs1, z_inf - 0.105, f"Sanca {larg_s*100:.1f}cm", "#38bdf8"))
+        cotas_v.append((xs1 + 0.04, z_inf + esp + h_test, z_forro, f"Abert. {max(0.0, z_forro - (z_inf + esp + h_test))*100:.1f}cm", "#fde047", "dir"))
+        cotas_v.append((xs1 + 0.20, z_inf, z_forro, f"Reb. {(z_forro - z_inf)*100:.1f}cm", "#fb923c", "dir"))
+
+    # ==========================================================================
+    # PERFIL 8: ILHA FLUTUANTE
+    # ==========================================================================
+    elif "Ilha" in tipo or "Flutuante" in tipo:
+        xi0 = max(0.18, off_ex)
+        x_fim = max(0.90, xi0 + larg_s + 0.35)
+        xi1 = x_fim - 0.06
+        _add_chapa(0.0, z_forro, x_fim, z_forro + esp, "gesso")
+        _add_chapa(xi0, z_inf, xi1, z_inf + max(esp, 0.035), "gesso")
+        _add_chapa(xi0 + aba_led, z_inf + max(esp, 0.035), xi1, z_forro, "estrutura")
+        xl_ef = max(0.02, min(xi0 + aba_led - 0.01, xi0 + aba_led * 0.5 + dx_lum))
+        zl_ef = max(z_inf + max(esp, 0.035) + 0.008, min(z_forro - 0.01, z_inf + max(esp, 0.035) + dz_lum))
+        _add_lum_item(xl_ef, zl_ef, z_forro)
+        cotas_h.append((0.0, xi0, z_inf - 0.08, f"Afast. {xi0*100:.1f}cm", "#34d399"))
+        cotas_v.append((xi0 - 0.04, z_inf, z_forro, f"Reb. {(z_forro - z_inf)*100:.1f}cm", "#fb923c", "esq"))
+
+    # ==========================================================================
+    # PERFIL 9: SANCA FECHADA OU RASGO/CANALETA EMBUTIDA
+    # ==========================================================================
+    else:
+        xs0, xs1 = off_ex, off_ex + larg_s
+        x_fim = max(0.85, xs1 + 0.38)
+        if "Canaleta" in tipo or "Rasgo" in tipo:
+            _add_chapa(0.0, z_forro, xs0, z_forro + esp, "gesso")
+            _add_chapa(xs1, z_forro, x_fim, z_forro + esp, "gesso")
+            z_tc = min(z_teto_topo - esp, z_forro + h_abert)
+            _add_chapa(xs0 - esp, z_forro, xs0, z_tc, "gesso")
+            _add_chapa(xs1, z_forro, xs1 + esp, z_tc, "gesso")
+            _add_chapa(xs0 - esp, z_tc, xs1 + esp, z_tc + esp, "gesso")
+            xl_ef = max(xs0 + 0.01, min(xs1 - 0.01, 0.5 * (xs0 + xs1) + dx_lum))
+            zl_ef = max(z_forro + 0.01, min(z_tc - 0.008, z_forro + dz_lum))
+            _add_lum_item(xl_ef, zl_ef, z_tc)
+            cotas_h.append((xs0, xs1, z_forro - 0.08, f"Rasgo {larg_s*100:.1f}cm", "#f43f5e"))
+            cotas_v.append((xs1 + 0.05, z_forro, z_tc, f"Prof. {h_abert*100:.1f}cm", "#fde047", "dir"))
+        else:
+            _add_chapa(xs0, z_inf, xs1, z_forro + esp, "gesso")
+            _add_chapa(xs1, z_forro, x_fim, z_forro + esp, "gesso")
+            cotas_h.append((xs0, xs1, z_inf - 0.08, f"Larg. {larg_s*100:.1f}cm", "#38bdf8"))
+            cotas_v.append((xs1 + 0.05, z_inf, z_forro, f"Reb. {(z_forro - z_inf)*100:.1f}cm", "#fb923c", "dir"))
+
+    # Peças de gesso extras (Modo Livre CAD)
+    for ce in gs.get("chapas_extras_corte") or []:
+        if not isinstance(ce, dict):
+            continue
+        cx1 = _safe_float(ce.get("x1"), 0.0)
+        cz1 = _safe_float(ce.get("z1"), z_inf)
+        cx2 = _safe_float(ce.get("x2"), cx1 + 0.20)
+        cz2 = _safe_float(ce.get("z2"), cz1)
+        cesp = _safe_float(ce.get("esp_cm"), esp * 100.0, 0.5, 15.0) / 100.0
+        pl_e = _chapa_inclinada_poly(cx1, cz1, cx2, cz2, cesp)
+        if pl_e:
+            chapas.append({"pts": pl_e, "grupo": "gesso"})
+            x_fim = max(x_fim, max(cx1, cx2) + 0.15)
+
+    # Luminárias extras livres no corte
+    for le in gs.get("luminarias_extras_corte") or []:
+        if not isinstance(le, dict):
+            continue
+        lx = _safe_float(le.get("x"), 0.25)
+        lz = _safe_float(le.get("z"), z_inf + 0.04)
+        ltp = str(le.get("tipo") or "Fita LED")
+        llarg = _safe_float(le.get("larg_cm"), 4.0, 1.0, 100.0) / 100.0
+        _add_lum_item(lx, lz, z_forro_tec if tem_forro_tec else z_teto_topo, label=ltp, tp_ov=ltp, larg_ov=llarg)
+        x_fim = max(x_fim, lx + 0.15)
+
+    # Calcula limites verticais reais considerando pendentes!
+    z_min_lums = min([l["z"] - l["alt"] for l in luminarias], default=min(z_inf, z_forro))
+    z_bot_view = min(z_inf, z_forro, z_min_lums) - 0.18
+    z_top_view = (z_laje + esp_laje + 0.07) if tem_laje else (max(z_teto_topo, max([p[1] for ch in chapas for p in ch["pts"]], default=z_forro)) + 0.12)
+
+    if tem_parede_esq:
+        paredes.append((x_par_esq, z_bot_view, 0.0, (z_laje + esp_laje) if tem_laje else z_top_view))
+
+    laje_rect = (x_par_esq if tem_parede_esq else 0.0, z_laje, x_fim, z_laje + esp_laje) if tem_laje else None
+
+    # Tirante F530 apenas quando existe teto/laje acima
+    x_tir = min(x_fim - 0.12, max(0.30, x_fim * 0.72))
+    z_tir_base = max(z_inf, z_forro) + esp
+    z_tir_top = z_laje if tem_laje else z_top_view - 0.02
+    if z_tir_top > z_tir_base + 0.04:
+        tirantes.append(((x_tir, z_tir_base), (x_tir, z_tir_top)))
+
+    if tem_laje:
+        niveis.append((z_laje, f"Laje +{z_laje:.2f}m", "#cbd5e1"))
+        cotas_v.append((x_fim + 0.04, z_inf, z_laje, f"Laje-Sanca {(z_laje - z_inf)*100:.1f}cm", "#38bdf8", "dir"))
+    else:
+        niveis.append((z_top_view - 0.03, "Sem Laje Superior (Cobertura / Telhado)", "#94a3b8"))
+
+    # Deduplica níveis Z próximos para NUNCA sobrepor texto!
+    if abs(z_forro - z_inf) < 0.01:
+        niveis.append((z_inf, f"Forro / Sanca +{z_inf:.2f}m (ch. {esp*100:.1f}cm)", "#facc15"))
+    else:
+        niveis.append((z_forro, f"Forro +{z_forro:.2f}m (ch. {esp*100:.1f}cm)", "#38bdf8"))
+        niveis.append((z_inf, f"Sanca +{z_inf:.2f}m", "#facc15"))
+
+    niveis_dedup = []
+    for zv, lb, co in sorted(niveis, key=lambda t: t[0], reverse=True):
+        if not any(abs(zv - zn) < 0.025 for zn, _, _ in niveis_dedup):
+            niveis_dedup.append((zv, lb, co))
+
+    return {
+        "gs": gs,
+        "tem_laje": tem_laje,
+        "paredes": paredes,
+        "laje": laje_rect,
+        "chapas": chapas,
+        "luminarias": luminarias,
+        "tirantes": tirantes,
+        "cotas_h": cotas_h,
+        "cotas_v": cotas_v,
+        "niveis": niveis_dedup,
+        "x_min": (x_par_esq if tem_parede_esq else -0.05),
+        "x_max": x_fim,
+        "z_min": z_bot_view,
+        "z_max": z_top_view,
+    }
+
+
 def criar_figura_corte_detalhamento_gesso(
     dados: dict,
     cfg_global: dict,
@@ -1130,27 +1761,23 @@ def criar_figura_corte_detalhamento_gesso(
     modo_zoom: str = "Ampliação 1:5 (Detalhe da Sanca)",
     fundo_escuro: bool = True,
 ) -> go.Figure:
+    """
+    Gera o Corte / Detalhamento Técnico do Gesso para o ambiente selecionado:
+    - Respeita `tem_laje_sup` (quando sem laje superior, NÃO desenha laje nem cotas de laje!);
+    - Renderiza todos os perfis CAD (Det. 7, Det. 9, Det. 1 Moldura Dupla, Det. 1 Elevação, Det. 8 Escamas, etc.)
+      e luminárias ajustáveis (Fita LED, Tubular, Pendente, Plafon inclinado, Spot).
+    """
     amb = _obter_ambiente_por_nome(dados, ambiente_nome)
     ax0, ay0, ax1, ay1, _ = _bounds_do_ambiente(dados, ambiente_nome)
     z_piso = _safe_float(amb.get("nivel_piso") if amb else cfg_global.get("nivel_piso_base"), 0.0)
-    z_laje = _safe_float(gs_alvo.get("altura_laje") if gs_alvo else cfg_global.get("nivel_laje_sup"), 2.90)
     esp_laje = _safe_float(cfg_global.get("espessura_laje_sup"), 0.12, 0.06, 0.40)
 
-    if gs_alvo is not None:
-        gs = normalizar_gesso_complexo(dict(gs_alvo), dados=dados, cfg_global=cfg_global)
-    else:
-        gs = normalizar_gesso_complexo({"ambiente": ambiente_nome}, dados=dados, cfg_global=cfg_global)
-
+    gs = normalizar_gesso_complexo(dict(gs_alvo) if gs_alvo is not None else {"ambiente": ambiente_nome}, dados=dados, cfg_global=cfg_global)
+    tem_laje = resolver_tem_laje_superior(gs, cfg_global)
+    z_laje = gs["altura_laje"]
     z_forro = gs["altura_forro_principal"]
     z_inf = gs["altura_z"]
     esp = gs["espessura_placa"]
-    h_abert = gs["altura_abertura_luz"]
-    h_test = gs["altura_testeira"]
-    larg_s = gs["largura_sanca"]
-    larg_r = gs["largura_rasgo_luz"]
-    aba_led = gs["largura_aba_led"]
-    tipo = gs["tipo_gesso"]
-    tem_led = gs["tem_led_indireto"]
 
     bg = "#0b1220" if fundo_escuro else "#ffffff"
     cor_txt = "#f8fafc" if fundo_escuro else "#0f172a"
@@ -1158,150 +1785,138 @@ def criar_figura_corte_detalhamento_gesso(
     fill_par = "rgba(100,116,139,0.55)" if fundo_escuro else "rgba(148,163,184,0.45)"
     fill_laje = "rgba(71,85,105,0.70)" if fundo_escuro else "rgba(100,116,139,0.40)"
     fill_gesso = "rgba(224,242,254,0.88)" if fundo_escuro else "rgba(186,230,253,0.92)"
+    fill_tec = "rgba(103,232,249,0.45)" if fundo_escuro else "rgba(125,211,252,0.55)"
     line_gesso = "#38bdf8" if fundo_escuro else "#0284c7"
 
     fig = go.Figure()
 
     if "Ampliação" in str(modo_zoom) or "1:5" in str(modo_zoom):
-        off_ex = gs["offset_norte"] if gs["lado_norte"] else (gs["offset_leste"] if gs["lado_leste"] else (gs["offset_sul"] if gs["lado_sul"] else gs["offset_oeste"]))
-        if gs["modo_geometria"] == OPCOES_MODO_GEOMETRIA_GESSO[2]:
-            off_ex = gs["offset_poligono_m"]
-        x_par_esq = -0.15
-        x_par_face = 0.0
-        x_fim_det = max(0.85, off_ex + max(larg_s, larg_r) + 0.45)
-        z_bot_view = min(z_inf, z_forro) - 0.25
-        z_top_view = z_laje + esp_laje + 0.08
+        sec = construir_secao_detalhe_gesso(gs, cfg_global)
 
-        _retangulo_plotly(fig, x_par_esq, z_bot_view, x_par_face, z_laje + esp_laje, fill_par, "#94a3b8", 2.0, "Alvenaria / Parede", True)
-        _retangulo_plotly(fig, x_par_esq, z_laje, x_fim_det, z_laje + esp_laje, fill_laje, "#cbd5e1", 2.0, "Laje Superior", True)
+        for idx_p, (px0, pz0, px1, pz1) in enumerate(sec["paredes"]):
+            _retangulo_plotly(fig, px0, pz0, px1, pz1, fill_par, "#94a3b8", 2.0, "Alvenaria / Parede", idx_p == 0)
 
-        x_tir = min(x_fim_det - 0.12, off_ex + larg_s + 0.22)
-        fig.add_trace(go.Scatter(
-            x=[x_tir, x_tir], y=[z_forro + esp, z_laje], mode="lines",
-            line=dict(color="#64748b", width=1.4, dash="dot"), name="Tirante / Perfil F530",
-        ))
+        if sec["laje"] is not None:
+            lx0, lz0, lx1, lz1 = sec["laje"]
+            _retangulo_plotly(fig, lx0, lz0, lx1, lz1, fill_laje, "#cbd5e1", 2.0, "Laje Superior", True)
 
-        if "Invertida" in tipo or "Cortineiro" in tipo or "Tabica" in tipo:
-            if off_ex > 0.008:
-                _retangulo_plotly(fig, 0.0, z_forro, off_ex, z_forro + esp, fill_gesso, line_gesso, 2.0, "Forro Principal (Colado Parede)", True)
-                z_sub = min(z_laje, z_forro + h_abert + h_test)
-                _retangulo_plotly(fig, off_ex - esp, z_forro, off_ex, z_sub, fill_gesso, line_gesso, 1.8)
+        for idx_t, (p1, p2) in enumerate(sec["tirantes"]):
+            fig.add_trace(go.Scatter(
+                x=[p1[0], p2[0]], y=[p1[1], p2[1]], mode="lines",
+                line=dict(color="#64748b", width=1.4, dash="dot"),
+                name="Tirante / Perfil F530", showlegend=(idx_t == 0),
+            ))
 
-            x_rasgo_0 = off_ex
-            x_rasgo_1 = off_ex + larg_r
-            z_topo_rasgo = min(z_laje, max(z_inf, z_forro) + h_abert)
-            _retangulo_plotly(fig, x_rasgo_1, z_inf, x_fim_det, z_inf + esp, fill_gesso, line_gesso, 2.2, "Forro / Rebaixo de Gesso", True)
-            _retangulo_plotly(fig, x_rasgo_1, z_inf + esp, x_rasgo_1 + esp, min(z_laje, z_inf + esp + h_test), fill_gesso, line_gesso, 2.0)
-            if abs(z_forro - z_inf) > 0.008 and larg_s > larg_r + 0.02:
-                x_deg = off_ex + larg_s
-                _retangulo_plotly(fig, x_deg, z_inf + esp, x_deg + esp, z_forro + esp, fill_gesso, line_gesso, 1.8)
-                _retangulo_plotly(fig, x_deg, z_forro, x_fim_det, z_forro + esp, fill_gesso, line_gesso, 2.0)
+        mostrou_g, mostrou_ft = False, False
+        for ch in sec["chapas"]:
+            pts = ch["pts"]
+            grp = ch.get("grupo", "gesso")
+            if grp == "forro_tec":
+                fc, lc, nm, sl = fill_tec, "#06b6d4", "Forro Técnico (Instalações)", not mostrou_ft
+                mostrou_ft = True
+            elif grp == "estrutura":
+                fc, lc, nm, sl = "rgba(148,163,184,0.35)", "#94a3b8", "Estrutura / Recuo", False
+            else:
+                fc, lc, nm, sl = fill_gesso, line_gesso, "Gesso / Sanca / Moldura", not mostrou_g
+                mostrou_g = True
+            fig.add_trace(go.Scatter(
+                x=[p[0] for p in pts], y=[p[1] for p in pts],
+                mode="lines", fill="toself", fillcolor=fc,
+                line=dict(color=lc, width=1.9),
+                name=nm, showlegend=sl, hoverinfo="name",
+            ))
 
-            if tem_led:
-                x_led = x_rasgo_1 - min(0.025, larg_r * 0.25)
-                z_led = z_inf + esp + min(0.025, h_test * 0.5)
+        mostrou_lum = False
+        for lum in sec["luminarias"]:
+            tp = lum["tipo"]
+            lx, lz = lum["x"], lum["z"]
+            if lum.get("facho"):
+                fp = lum["facho"]
                 fig.add_trace(go.Scatter(
-                    x=[x_rasgo_0 + 0.01, x_led, x_rasgo_0 + 0.01],
-                    y=[z_topo_rasgo, z_led, z_inf - 0.06],
+                    x=[p[0] for p in fp] + [fp[0][0]], y=[p[1] for p in fp] + [fp[0][1]],
                     mode="lines", fill="toself", fillcolor="rgba(250,204,21,0.16)",
                     line=dict(color="rgba(250,204,21,0.0)"), showlegend=False, hoverinfo="skip",
                 ))
-                _retangulo_plotly(fig, x_led - 0.012, z_led - 0.010, x_led + 0.012, z_led + 0.010, "#facc15", "#eab308", 2.0, f"Fita LED ({gs['potencia_led_w_m']:.0f}W/m • {gs['temp_cor_led'].split(' ')[0]})", True)
-
-            if off_ex > 0.008:
-                _cota_horizontal_plotly(fig, 0.0, off_ex, z_forro - 0.06, f"Offset {off_ex*100:.1f} cm", "#34d399", -0.025)
-            _cota_horizontal_plotly(fig, x_rasgo_0, x_rasgo_1, z_inf - 0.09, f"Rasgo {larg_r*100:.1f} cm", "#f43f5e", -0.025)
-            _cota_vertical_plotly(fig, x_rasgo_1 + 0.06, z_inf, z_inf + esp + h_test, f"Testeira {h_test*100:.1f} cm", "#fb923c", 0.025)
-            _cota_vertical_plotly(fig, x_fim_det + 0.04, z_inf, z_laje, f"Laje-Sanca {(z_laje - z_inf)*100:.1f} cm", "#38bdf8", 0.025)
-
-        elif "Aberta" in tipo:
-            x_s0 = off_ex
-            x_s1 = off_ex + larg_s
-            _retangulo_plotly(fig, x_s0, z_inf, x_s1, z_inf + esp, fill_gesso, line_gesso, 2.2, "Sanca Aberta (Base)", True)
-            _retangulo_plotly(fig, x_s1 - esp, z_inf + esp, x_s1, min(z_forro - 0.01, z_inf + esp + h_test), fill_gesso, line_gesso, 2.0)
-            _retangulo_plotly(fig, 0.0, z_forro, x_fim_det, z_forro + esp, fill_gesso, line_gesso, 2.0, "Forro Principal", True)
-            if tem_led:
-                x_led = x_s1 - esp - min(0.025, aba_led * 0.4)
-                z_led = z_inf + esp + 0.012
+            if tp == "tubular":
+                r = lum["raio"]
+                ths = [2.0 * math.pi * k / 20.0 for k in range(21)]
                 fig.add_trace(go.Scatter(
-                    x=[x_led, x_s1 + 0.28, x_s1 - 0.02],
-                    y=[z_led, z_forro, z_forro],
-                    mode="lines", fill="toself", fillcolor="rgba(250,204,21,0.18)",
-                    line=dict(color="rgba(250,204,21,0.0)"), showlegend=False, hoverinfo="skip",
+                    x=[lx + r * math.cos(t) for t in ths], y=[lz + r * math.sin(t) for t in ths],
+                    mode="lines", fill="toself", fillcolor="rgba(250,204,21,0.85)",
+                    line=dict(color="#eab308", width=2.0), name=lum["label"], showlegend=not mostrou_lum,
                 ))
-                _retangulo_plotly(fig, x_led - 0.012, z_led - 0.010, x_led + 0.012, z_led + 0.010, "#facc15", "#eab308", 2.0, f"Fita LED ({gs['potencia_led_w_m']:.0f}W/m)", True)
-
-            if off_ex > 0.008:
-                _cota_horizontal_plotly(fig, 0.0, x_s0, z_inf - 0.06, f"Offset {off_ex*100:.1f} cm", "#34d399", -0.025)
-            _cota_horizontal_plotly(fig, x_s0, x_s1, z_inf - 0.11, f"Larg. Sanca {larg_s*100:.1f} cm", "#38bdf8", -0.025)
-            _cota_vertical_plotly(fig, x_s1 + 0.05, z_inf + esp + h_test, z_forro, f"Abertura {max(0.0, z_forro - (z_inf + esp + h_test))*100:.1f} cm", "#fde047", 0.025)
-            _cota_vertical_plotly(fig, x_s1 + 0.22, z_inf, z_forro, f"Rebaixo {(z_forro - z_inf)*100:.1f} cm", "#fb923c", 0.025)
-
-        elif "Ilha" in tipo or "Flutuante" in tipo:
-            x_i0 = max(0.18, off_ex)
-            x_i1 = x_fim_det - 0.08
-            _retangulo_plotly(fig, 0.0, z_forro, x_fim_det, z_forro + esp, fill_gesso, line_gesso, 2.0, "Forro Principal", True)
-            _retangulo_plotly(fig, x_i0, z_inf, x_i1, z_inf + max(esp, 0.04), fill_gesso, line_gesso, 2.2, "Ilha Flutuante", True)
-            _retangulo_plotly(fig, x_i0 + aba_led, z_inf + max(esp, 0.04), x_i1, z_forro, "rgba(148,163,184,0.30)", "#94a3b8", 1.4, "Recuo / Estrutura Ilha", True)
-            if tem_led:
-                x_led = x_i0 + aba_led * 0.5
-                z_led = z_inf + max(esp, 0.04) + 0.012
-                _retangulo_plotly(fig, x_led - 0.012, z_led - 0.010, x_led + 0.012, z_led + 0.010, "#facc15", "#eab308", 2.0, "Fita LED Perimetral", True)
-            _cota_horizontal_plotly(fig, 0.0, x_i0, z_inf - 0.08, f"Afast. Parede {x_i0*100:.1f} cm", "#34d399", -0.025)
-            _cota_vertical_plotly(fig, x_i0 - 0.06, z_inf, z_forro, f"Rebaixo {(z_forro - z_inf)*100:.1f} cm", "#fb923c", -0.025)
-
-        else:
-            x_s0 = off_ex
-            x_s1 = off_ex + larg_s
-            if "Canaleta" in tipo or "Rasgo" in tipo:
-                _retangulo_plotly(fig, 0.0, z_forro, x_s0, z_forro + esp, fill_gesso, line_gesso, 2.0, "Forro Principal", True)
-                _retangulo_plotly(fig, x_s1, z_forro, x_fim_det, z_forro + esp, fill_gesso, line_gesso, 2.0)
-                z_teto_c = min(z_laje, z_forro + h_abert)
-                _retangulo_plotly(fig, x_s0 - esp, z_forro, x_s0, z_teto_c, fill_gesso, line_gesso, 1.8)
-                _retangulo_plotly(fig, x_s1, z_forro, x_s1 + esp, z_teto_c, fill_gesso, line_gesso, 1.8)
-                _retangulo_plotly(fig, x_s0 - esp, z_teto_c, x_s1 + esp, z_teto_c + esp, fill_gesso, line_gesso, 1.8, "Fundo Canaleta", True)
-                if tem_led:
-                    _retangulo_plotly(fig, 0.5*(x_s0+x_s1)-0.015, z_teto_c - 0.015, 0.5*(x_s0+x_s1)+0.015, z_teto_c, "#facc15", "#eab308", 2.0, "LED Embutido", True)
-                _cota_horizontal_plotly(fig, x_s0, x_s1, z_forro - 0.08, f"Larg. Rasgo {larg_s*100:.1f} cm", "#f43f5e", -0.025)
-                _cota_vertical_plotly(fig, x_s1 + 0.06, z_forro, z_teto_c, f"Prof. {h_abert*100:.1f} cm", "#fde047", 0.025)
+                mostrou_lum = True
+            elif tp == "pendente":
+                hw = lum["larg"] * 0.5
+                hh = lum["alt"]
+                fig.add_trace(go.Scatter(
+                    x=[lx, lx], y=[lz + hh, lum["z_topo"]], mode="lines",
+                    line=dict(color="#38bdf8", width=2.0), showlegend=False,
+                ))
+                fig.add_trace(go.Scatter(
+                    x=[lx, lx - hw, lx + hw, lx], y=[lz + hh, lz, lz, lz + hh],
+                    mode="lines", fill="toself", fillcolor="rgba(59,130,246,0.35)",
+                    line=dict(color="#3b82f6", width=2.2), name=lum["label"], showlegend=not mostrou_lum,
+                ))
+                fig.add_trace(go.Scatter(
+                    x=[lx - hw, lx + hw], y=[lz - 0.01, lz - 0.01], mode="lines",
+                    line=dict(color="#facc15", width=3.0), showlegend=False,
+                ))
+                mostrou_lum = True
+            elif tp == "plafon":
+                rad = math.radians(lum.get("ang_deg", 0.0))
+                hw, hh = lum["larg"] * 0.5, lum["alt"] * 0.5
+                ca, sa = math.cos(rad), math.sin(rad)
+                pts_r = [(lx + ux * ca - uz * sa, lz + ux * sa + uz * ca) for ux, uz in ((-hw, -hh), (hw, -hh), (hw, hh), (-hw, hh), (-hw, -hh))]
+                fig.add_trace(go.Scatter(
+                    x=[p[0] for p in pts_r], y=[p[1] for p in pts_r],
+                    mode="lines", fill="toself", fillcolor="rgba(250,204,21,0.75)",
+                    line=dict(color="#eab308", width=2.0), name=lum["label"], showlegend=not mostrou_lum,
+                ))
+                mostrou_lum = True
             else:
-                _retangulo_plotly(fig, x_s0, z_inf, x_s1, z_forro + esp, fill_gesso, line_gesso, 2.2, "Sanca Fechada / Rebaixo", True)
-                _retangulo_plotly(fig, x_s1, z_forro, x_fim_det, z_forro + esp, fill_gesso, line_gesso, 2.0, "Forro Principal", True)
-                _cota_horizontal_plotly(fig, x_s0, x_s1, z_inf - 0.08, f"Larg. {larg_s*100:.1f} cm", "#38bdf8", -0.025)
-                _cota_vertical_plotly(fig, x_s1 + 0.06, z_inf, z_forro, f"Rebaixo {(z_forro - z_inf)*100:.1f} cm", "#fb923c", 0.025)
+                hw, hh = lum["larg"] * 0.5, lum["alt"] * 0.5
+                _retangulo_plotly(fig, lx - hw, lz - hh, lx + hw, lz + hh, "#facc15", "#eab308", 2.0, lum["label"], not mostrou_lum)
+                mostrou_lum = True
 
-        for z_ref, lbl_z, col_z in (
-            (z_laje, f"Laje +{z_laje:.2f}m", "#cbd5e1"),
-            (z_forro, f"Forro +{z_forro:.2f}m (chapa {esp*100:.1f}cm)", "#38bdf8"),
-            (z_inf, f"Sanca/Rebaixo +{z_inf:.2f}m", "#facc15"),
-        ):
-            fig.add_hline(y=z_ref, line_dash="dot", line_color=col_z, line_width=0.9, opacity=0.55)
+        for u0, u1, zc, txt_c, cor_c in sec["cotas_h"]:
+            _cota_horizontal_plotly(fig, u0, u1, zc, txt_c, cor_c, -0.025)
+        for xc, z0c, z1c, txt_c, cor_c, lado_c in sec["cotas_v"]:
+            _cota_vertical_plotly(fig, xc, z0c, z1c, txt_c, cor_c, 0.022 if lado_c == "dir" else -0.022)
+
+        for zv, lbl_z, col_z in sec["niveis"]:
+            fig.add_hline(y=zv, line_dash="dot", line_color=col_z, line_width=0.9, opacity=0.50)
             fig.add_annotation(
-                x=x_par_esq + 0.01, y=z_ref + 0.012,
+                x=sec["x_min"] + 0.01, y=zv + 0.010,
                 text=f"<b>{lbl_z}</b>", showarrow=False, xanchor="left",
-                font=dict(color=col_z, size=9.5),
+                font=dict(color=col_z, size=9.2),
             )
 
         fig.update_layout(
-            title=dict(text=f"🔍 Detalhamento Construtivo 1:5 — {gs['id']} ({tipo})", font=dict(size=13, color=cor_txt)),
+            title=dict(text=f"🔍 Detalhamento Construtivo 1:5 — {gs['id']} ({gs['tipo_gesso']})", font=dict(size=12.5, color=cor_txt)),
             paper_bgcolor=bg, plot_bgcolor=bg, font=dict(color=cor_txt),
-            xaxis=dict(title="Corte Horizontal (m)", range=[x_par_esq - 0.06, x_fim_det + 0.34], gridcolor=cor_grid, zeroline=False, scaleanchor="y", scaleratio=1),
-            yaxis=dict(title="Cota Z (m)", range=[z_bot_view, z_top_view], gridcolor=cor_grid, zeroline=False),
-            legend=dict(orientation="h", yanchor="bottom", y=-0.22, x=0.0, font=dict(size=10)),
-            margin=dict(l=46, r=18, t=42, b=52),
-            height=430,
+            xaxis=dict(title="Corte Horizontal (m)", range=[sec["x_min"] - 0.14, sec["x_max"] + 0.36], gridcolor=cor_grid, zeroline=False, scaleanchor="y", scaleratio=1),
+            yaxis=dict(title="Cota Z (m)", range=[sec["z_min"], sec["z_max"]], gridcolor=cor_grid, zeroline=False),
+            legend=dict(orientation="h", yanchor="top", y=-0.18, x=0.0, font=dict(size=9.5)),
+            margin=dict(l=46, r=18, t=42, b=76),
+            height=460,
         )
         return fig
 
+    # ==========================================================================
+    # MODO B: CORTE COMPLETO DO AMBIENTE (PAREDE A PAREDE — RESPEITA `tem_laje_sup`!)
+    # ==========================================================================
     eh_horiz = "Horizontal" in str(eixo_corte)
     u_min, u_max = (ax0, ax1) if eh_horiz else (ay0, ay1)
     pc = _safe_float(pos_corte, 0.5 * ((ay0 + ay1) if eh_horiz else (ax0 + ax1)))
     esp_par = 0.15
+    z_top_par = z_laje if tem_laje else max(z_laje, z_forro + 0.35)
 
     _retangulo_plotly(fig, u_min - esp_par, z_piso - 0.12, u_max + esp_par, z_piso, fill_laje, "#94a3b8", 1.8, "Piso / Laje Base", True)
-    _retangulo_plotly(fig, u_min - esp_par, z_laje, u_max + esp_par, z_laje + esp_laje, fill_laje, "#cbd5e1", 2.0, "Laje Superior", True)
-    _retangulo_plotly(fig, u_min - esp_par, z_piso, u_min, z_laje, fill_par, "#94a3b8", 1.8, "Paredes", True)
-    _retangulo_plotly(fig, u_max, z_piso, u_max + esp_par, z_laje, fill_par, "#94a3b8", 1.8)
+    if tem_laje:
+        _retangulo_plotly(fig, u_min - esp_par, z_laje, u_max + esp_par, z_laje + esp_laje, fill_laje, "#cbd5e1", 2.0, "Laje Superior", True)
+    _retangulo_plotly(fig, u_min - esp_par, z_piso, u_min, z_top_par, fill_par, "#94a3b8", 1.8, "Paredes", True)
+    _retangulo_plotly(fig, u_max, z_piso, u_max + esp_par, z_top_par, fill_par, "#94a3b8", 1.8)
     _retangulo_plotly(fig, u_min, z_forro, u_max, z_forro + esp, "rgba(186,230,253,0.40)", "#0284c7", 1.5, f"Forro Principal (+{z_forro:.2f}m)", True)
 
     gessos_amb = [
@@ -1327,24 +1942,25 @@ def criar_figura_corte_detalhamento_gesso(
                 _cota_horizontal_plotly(fig, ua, ub, z_gi - 0.14, f"{(ub - ua)*100:.0f}cm", "#38bdf8", -0.06)
 
         for ua, ub in ivs_r:
-            _retangulo_plotly(fig, ua, z_gi, ub, min(z_laje, gn["altura_forro_principal"] + gn["altura_abertura_luz"]), "rgba(239,68,68,0.22)", "#ef4444", 1.4)
+            _retangulo_plotly(fig, ua, z_gi, ub, min(z_top_par, gn["altura_forro_principal"] + gn["altura_abertura_luz"]), "rgba(239,68,68,0.22)", "#ef4444", 1.4)
             if gn["tem_led_indireto"]:
-                _retangulo_plotly(fig, 0.5*(ua+ub)-0.015, z_gi + 0.02, 0.5*(ua+ub)+0.015, z_gi + 0.045, "#facc15", "#eab308", 1.8)
+                _retangulo_plotly(fig, 0.5 * (ua + ub) - 0.015, z_gi + 0.02, 0.5 * (ua + ub) + 0.015, z_gi + 0.045, "#facc15", "#eab308", 1.8)
 
     _cota_vertical_plotly(fig, u_max + esp_par + 0.12, z_piso, z_forro, f"PD Forro {z_forro - z_piso:.2f}m", "#38bdf8", 0.04)
     if abs(z_forro - z_inf) > 0.008:
         _cota_vertical_plotly(fig, u_min - esp_par - 0.14, z_piso, z_inf, f"PD Sanca {z_inf - z_piso:.2f}m", "#facc15", -0.04)
-    _cota_vertical_plotly(fig, u_max + esp_par + 0.12, z_forro, z_laje, f"Entref. {(z_laje - z_forro)*100:.0f}cm", "#94a3b8", 0.04)
+    if tem_laje:
+        _cota_vertical_plotly(fig, u_max + esp_par + 0.12, z_forro, z_laje, f"Entref. {(z_laje - z_forro)*100:.0f}cm", "#94a3b8", 0.04)
 
     eixo_lbl = "Eixo X (m)" if eh_horiz else "Eixo Y (m)"
     fig.update_layout(
-        title=dict(text=f"✂️ Corte Completo A-A' — {ambiente_nome or 'Ambiente'} ({'Y' if eh_horiz else 'X'}={pc:.2f}m)", font=dict(size=13, color=cor_txt)),
+        title=dict(text=f"✂️ Corte Completo A-A' — {ambiente_nome or 'Ambiente'} ({'Y' if eh_horiz else 'X'}={pc:.2f}m)", font=dict(size=12.5, color=cor_txt)),
         paper_bgcolor=bg, plot_bgcolor=bg, font=dict(color=cor_txt),
         xaxis=dict(title=eixo_lbl, range=[u_min - 0.70, u_max + 0.75], gridcolor=cor_grid, zeroline=False, scaleanchor="y", scaleratio=1),
-        yaxis=dict(title="Cota Z (m)", range=[z_piso - 0.25, z_laje + esp_laje + 0.25], gridcolor=cor_grid, zeroline=False),
-        legend=dict(orientation="h", yanchor="bottom", y=-0.22, x=0.0, font=dict(size=10)),
-        margin=dict(l=46, r=18, t=42, b=52),
-        height=430,
+        yaxis=dict(title="Cota Z (m)", range=[z_piso - 0.25, (z_laje + esp_laje if tem_laje else z_top_par) + 0.25], gridcolor=cor_grid, zeroline=False),
+        legend=dict(orientation="h", yanchor="top", y=-0.18, x=0.0, font=dict(size=9.5)),
+        margin=dict(l=46, r=18, t=42, b=76),
+        height=460,
     )
     return fig
 
@@ -1355,7 +1971,7 @@ def exportar_detalhamento_gesso_dxf(
     ambiente_nome: str,
     gs_alvo: dict,
 ) -> bytes:
-    """Exporta a planta do forro do ambiente e o detalhamento construtivo 1:5 em DXF para AutoCAD."""
+    """Exporta a planta do forro e o corte construtivo exato (usando `construir_secao_detalhe_gesso`) em DXF."""
     if ezdxf is None:
         return b""
     doc = ezdxf.new("R2010")
@@ -1394,32 +2010,37 @@ def exportar_detalhamento_gesso_dxf(
         dxfattribs={"layer": "ARQ_GESSO_TEXTOS", "height": 0.12, "insert": (ax0, ay1 + 0.25)},
     )
 
-    ox = ax1 + 1.20
-    oy = ay0
-    z_forro = gs["altura_forro_principal"]
-    z_inf = gs["altura_z"]
-    z_laje = gs["altura_laje"]
-    esp = gs["espessura_placa"]
-    larg_s = gs["largura_sanca"]
-    larg_r = gs["largura_rasgo_luz"]
-    h_test = gs["altura_testeira"]
-    off_ex = gs["offset_norte"] if gs["lado_norte"] else gs["offset_leste"]
-    w_det = max(0.90, off_ex + max(larg_s, larg_r) + 0.45)
+    sec = construir_secao_detalhe_gesso(gs, cfg_global)
+    ox = ax1 + 1.25 - sec["x_min"]
+    oy = ay0 - sec["z_min"]
 
-    msp.add_lwpolyline([(ox - 0.15, oy + z_inf - 0.30), (ox, oy + z_inf - 0.30), (ox, oy + z_laje + 0.12), (ox - 0.15, oy + z_laje + 0.12), (ox - 0.15, oy + z_inf - 0.30)], dxfattribs={"layer": "ARQ_PAREDES"})
-    msp.add_lwpolyline([(ox - 0.15, oy + z_laje), (ox + w_det, oy + z_laje), (ox + w_det, oy + z_laje + 0.12), (ox - 0.15, oy + z_laje + 0.12), (ox - 0.15, oy + z_laje)], dxfattribs={"layer": "ARQ_PAREDES"})
-    msp.add_lwpolyline([(ox + off_ex + larg_r, oy + z_inf), (ox + w_det, oy + z_inf), (ox + w_det, oy + z_inf + esp), (ox + off_ex + larg_r, oy + z_inf + esp), (ox + off_ex + larg_r, oy + z_inf)], dxfattribs={"layer": "ARQ_GESSO_SANCA"})
-    msp.add_lwpolyline([(ox + off_ex + larg_r, oy + z_inf + esp), (ox + off_ex + larg_r + esp, oy + z_inf + esp), (ox + off_ex + larg_r + esp, oy + z_inf + esp + h_test), (ox + off_ex + larg_r, oy + z_inf + esp + h_test), (ox + off_ex + larg_r, oy + z_inf + esp)], dxfattribs={"layer": "ARQ_GESSO_SANCA"})
-    if off_ex > 0.008:
-        msp.add_lwpolyline([(ox, oy + z_forro), (ox + off_ex, oy + z_forro), (ox + off_ex, oy + z_forro + esp), (ox, oy + z_forro + esp), (ox, oy + z_forro)], dxfattribs={"layer": "ARQ_GESSO_FORRO"})
+    for px0, pz0, px1, pz1 in sec["paredes"]:
+        msp.add_lwpolyline([(ox+px0, oy+pz0), (ox+px1, oy+pz0), (ox+px1, oy+pz1), (ox+px0, oy+pz1), (ox+px0, oy+pz0)], dxfattribs={"layer": "ARQ_PAREDES"})
+    if sec["laje"] is not None:
+        lx0, lz0, lx1, lz1 = sec["laje"]
+        msp.add_lwpolyline([(ox+lx0, oy+lz0), (ox+lx1, oy+lz0), (ox+lx1, oy+lz1), (ox+lx0, oy+lz1), (ox+lx0, oy+lz0)], dxfattribs={"layer": "ARQ_PAREDES"})
+    for ch in sec["chapas"]:
+        ly_c = "ARQ_GESSO_FORRO" if ch.get("grupo") == "forro_tec" else "ARQ_GESSO_SANCA"
+        msp.add_lwpolyline([(ox + p[0], oy + p[1]) for p in ch["pts"]], dxfattribs={"layer": ly_c})
+    for lum in sec["luminarias"]:
+        lx, lz = ox + lum["x"], oy + lum["z"]
+        if lum["tipo"] == "tubular":
+            msp.add_circle((lx, lz), radius=lum["raio"], dxfattribs={"layer": "ARQ_GESSO_LED"})
+        elif lum["tipo"] == "pendente":
+            hw, hh = lum["larg"] * 0.5, lum["alt"]
+            msp.add_line((lx, lz + hh), (lx, oy + lum["z_topo"]), dxfattribs={"layer": "ARQ_GESSO_LED"})
+            msp.add_lwpolyline([(lx, lz + hh), (lx - hw, lz), (lx + hw, lz), (lx, lz + hh)], dxfattribs={"layer": "ARQ_GESSO_LED"})
+        else:
+            hw, hh = lum["larg"] * 0.5, lum["alt"] * 0.5
+            msp.add_lwpolyline([(lx - hw, lz - hh), (lx + hw, lz - hh), (lx + hw, lz + hh), (lx - hw, lz + hh), (lx - hw, lz - hh)], dxfattribs={"layer": "ARQ_GESSO_LED"})
 
+    laje_txt = f"Laje: +{gs['altura_laje']:.2f}m" if sec["tem_laje"] else "Sem Laje Superior"
     for idx_t, txt_d in enumerate([
-        f"DETALHE CORTE - {gs['id']} ({ambiente_nome})",
-        f"Laje: +{z_laje:.2f}m | Forro: +{z_forro:.2f}m | Sanca/Rebaixo: +{z_inf:.2f}m | Chapa: {esp*100:.1f}cm",
-        f"Larg. Sanca: {larg_s*100:.1f}cm | Rasgo: {larg_r*100:.1f}cm | Testeira: {h_test*100:.1f}cm | Offset: {off_ex*100:.1f}cm",
-        f"LED Indireto: {'Sim (' + str(g2['comprimento_led_m']) + 'm)' if gs['tem_led_indireto'] else 'Nao'}",
+        f"DETALHE CORTE - {gs['id']} ({ambiente_nome}) - {gs['tipo_gesso']}",
+        f"{laje_txt} | Forro: +{gs['altura_forro_principal']:.2f}m | Sanca/Rebaixo: +{gs['altura_z']:.2f}m | Chapa: {gs['espessura_placa']*100:.1f}cm",
+        f"Luminaria: {gs['tipo_luminaria_interna']} (dX={gs['desloc_lum_x_cm']:+.1f}cm, dZ={gs['pos_lum_z_cm']:.1f}cm)",
     ]):
-        msp.add_text(txt_d, dxfattribs={"layer": "ARQ_GESSO_TEXTOS", "height": 0.06, "insert": (ox, oy + z_laje + 0.30 - idx_t * 0.09)})
+        msp.add_text(txt_d, dxfattribs={"layer": "ARQ_GESSO_TEXTOS", "height": 0.055, "insert": (ax1 + 1.25, oy + sec["z_max"] + 0.28 - idx_t * 0.08)})
 
     stream = io.StringIO()
     doc.write(stream)
