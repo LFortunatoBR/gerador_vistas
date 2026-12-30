@@ -97,6 +97,9 @@ LAYERS_PADRAO_SAIDA = {
     "hidro_af": ("ARQ_HIDRO_AF", 5),
     "hidro_aq": ("ARQ_HIDRO_AQ", 1),
     "hidro_esg": ("ARQ_HIDRO_ESG", 32),
+    "hidro_ap": ("ARQ_HIDRO_AP", 3),
+    "hidro_perigo_furo": ("ARQ_HIDRO_PERIGO_FURO_10CM", 1),
+    "hachura_perigo_furo": ("ARQ_HACH_PERIGO_FURO_10CM", 13),
 }
 
 CORES_PLOTLY_CAMADA = {
@@ -127,12 +130,17 @@ CORES_PLOTLY_CAMADA = {
     "hidro_af": "#3b82f6",
     "hidro_aq": "#ef4444",
     "hidro_esg": "#d97706",
+    "hidro_ap": "#14b8a6",
+    "hidro_perigo_furo": "#f87171",
 }
 
 OPCOES_DXF_PADRAO = {
     "incluir_hachuras": True,
     "incluir_cotas": True,
     "cotar_eletrica": True,
+    "cotar_hidraulica": True,
+    "incluir_faixa_perigo_hidro": True,
+    "raio_perigo_furo_m": 0.10,
     "ocultar_linhas_ocultas": True,
     "incluir_paginacao_revestimentos": False,
     "layers_ocultas_tracejadas": [],
@@ -142,6 +150,8 @@ OPCOES_DXF_PADRAO = {
     "escala_concreto": 0.02,
     "padrao_gesso": "SOLID",
     "escala_gesso": 0.10,
+    "padrao_perigo_furo": "ANSI31",
+    "escala_perigo_furo": 0.18,
     "modo_cota_dxf": "Cota Nativa AutoCAD (DIMENSION)",
 }
 
@@ -157,6 +167,7 @@ OPCOES_LAYERS_OCULTAS_TRACEJADAS = {
     "moveis_internos": "Modulação Interna de Móveis (portas fechadas)",
     "humanizacao": "Blocos de Humanização atrás (Camas, Sofás, Mesas, Plantas)",
     "objetos": "Iluminação / AC / Objetos atrás",
+    "hidraulica": "Tubulações / Faixa ±10cm Hidráulica atrás",
 }
 
 
@@ -693,6 +704,195 @@ def _desenhar_telhado_em_vista_2d(
 # MOTOR PRINCIPAL: CORTES, VISTAS INTERNAS E FACHADAS COM OCLUSÃO ORTOGONAL
 # ==============================================================================
 
+
+# ==============================================================================
+# HIDRÁULICA EM VISTAS 2D: TUBULAÇÕES, FAIXA DE PERIGO DE FURO (±10 CM) E COTAS
+# ==============================================================================
+
+def _extrair_trechos_hidro_2d_do_plano(
+    dados: dict,
+    cfg_global: dict,
+    itens_hidro_raw: list[dict],
+    proj_fn,
+    L_plano: float,
+    profundidade: float,
+    z_piso_base: float,
+    z_laje_sup: float,
+    amb_por_nome: dict,
+    eh_vista_interna: bool = False,
+    eh_fachada: bool = False,
+    amb_alvo: str | None = None,
+) -> tuple[list[dict], list[dict], list[dict]]:
+    """
+    Coleta todas as tubulações hidráulicas projetadas no plano da vista (AF, AQ, ESG, AP)
+    e todos os pontos/conexões hidráulicas visíveis no alcance da vista.
+    Retorna `(itens_tubos_extra, segmentos_eixo_para_faixa, conexoes_hidro_vista)`.
+    """
+    itens_tubos_extra: list[dict] = []
+    eixos_tubos: list[dict] = []  # {"v": float, "p1": (u1,z1), "p2": (u2,z2), "camada": str}
+    conexoes: list[dict] = []     # {"v": float, "u": float, "z": float, "z_ref": float, "id": str, "peca": str, "conexao": str, "sistemas_txt": str, "camada": str}
+
+    if eh_fachada:
+        return itens_tubos_extra, eixos_tubos, conexoes
+
+    # 1) Aproveita quaisquer segmentos de tubulação já projetados por `mhidro.projetar_hidro_para_vista_2d`
+    for it in itens_hidro_raw or []:
+        if not isinstance(it, dict):
+            continue
+        if it.get("kind") == "linha_movel":
+            seg = it.get("seg") or {}
+            cam = str(seg.get("camada") or "")
+            pts = seg.get("pts") or []
+            if cam.startswith("hidro_") and len(pts) >= 2:
+                v_it = float(it.get("v", 0.05))
+                for k in range(len(pts) - 1):
+                    pa, pb = (float(pts[k][0]), float(pts[k][1])), (float(pts[k + 1][0]), float(pts[k + 1][1]))
+                    if math.hypot(pb[0] - pa[0], pb[1] - pa[1]) >= 0.03:
+                        eixos_tubos.append({"v": v_it, "p1": pa, "p2": pb, "camada": cam})
+
+    # 2) Se `mhidro.gerar_malhas_3d_hidraulica` existir e `itens_hidro_raw` ainda não trouxe rotas 3D,
+    #    projeta diretamente os trechos 3D de `tubulacoes_3d` (AF, AQ, ESG, AP) na vista!
+    if not eixos_tubos and mhidro is not None and hasattr(mhidro, "gerar_malhas_3d_hidraulica"):
+        try:
+            h3 = mhidro.gerar_malhas_3d_hidraulica(dados, cfg_global) or {}
+            t3 = h3.get("tubulacoes_3d") or {}
+            mapa_sis = (("af", "hidro_af", "AF", 25), ("aq", "hidro_aq", "AQ", 22), ("esg", "hidro_esg", "ESG", 50), ("ap", "hidro_ap", "AP", 75))
+            for ch_s, cam_s, tag_s, dn_pad in mapa_sis:
+                for rota in t3.get(ch_s) or []:
+                    pts_r = rota.get("pts") or []
+                    dn_r = int(rota.get("dn_mm") or rota.get("dn") or dn_pad)
+                    for k in range(len(pts_r) - 1):
+                        p1, p2 = pts_r[k], pts_r[k + 1]
+                        u1, v1 = proj_fn(float(p1[0]), float(p1[1]))
+                        u2, v2 = proj_fn(float(p2[0]), float(p2[1]))
+                        rec = _recortar_segmento_profundidade_com_z(u1, v1, float(p1[2]), u2, v2, float(p2[2]), -0.02, profundidade)
+                        if rec is None:
+                            continue
+                        ru1, rv1, rz1, ru2, rv2, rz2 = rec
+                        if max(ru1, ru2) < -0.05 or min(ru1, ru2) > L_plano + 0.05:
+                            continue
+                        # Recorta no intervalo u ∈ [0, L_plano]
+                        ua1 = max(0.0, min(L_plano, ru1))
+                        ua2 = max(0.0, min(L_plano, ru2))
+                        if math.hypot(ua2 - ua1, rz2 - rz1) < 0.03:
+                            continue
+                        v_eff = max(0.004, min(rv1, rv2) - 0.01)
+                        eixos_tubos.append({"v": v_eff, "p1": (ua1, rz1), "p2": (ua2, rz2), "camada": cam_s, "tag": f"{tag_s} Ø{dn_r}"})
+                        itens_tubos_extra.append({
+                            "kind": "linha_movel",
+                            "v": v_eff,
+                            "chave_oculta": "hidraulica",
+                            "seg": {"camada": cam_s, "pts": [(ua1, rz1), (ua2, rz2)]},
+                        })
+        except Exception:
+            pass
+
+    # 3) Coleta pontos hidráulicos (e nós de coluna/registro) dentro do alcance da vista para conexões + cotas
+    #    E, caso não haja nenhum segmento de tubulação vindo do motor 3D, gera prumadas verticais construtivas!
+    precisa_prumada_fallback = len(eixos_tubos) == 0
+
+    for hp in dados.get("hidro_pontos") or []:
+        if not isinstance(hp, dict) or not hp.get("ativo", True):
+            continue
+        amb_hp = str(hp.get("ambiente") or "").strip()
+        if eh_vista_interna and amb_alvo and amb_hp and normalizar_texto(amb_hp) != normalizar_texto(amb_alvo):
+            continue
+        uh, vh = proj_fn(float(hp.get("cx", 0.0)), float(hp.get("cy", 0.0)))
+        if not (-0.02 <= uh <= L_plano + 0.02 and -0.04 <= vh <= profundidade):
+            continue
+
+        uh_c = max(0.0, min(L_plano, uh))
+        amb_obj = amb_por_nome.get(amb_hp) or (amb_por_nome.get(amb_alvo) if amb_alvo else {}) or {}
+        z_ref = float(amb_obj.get("nivel_piso", z_piso_base))
+        alt_h = float(hp.get("altura_m", 0.60))
+        zh = z_ref + alt_h
+        z_forro = z_ref + float(amb_obj.get("altura_gesso", 2.65)) if amb_obj.get("tem_gesso", True) else z_laje_sup
+        v_eff = max(0.003, vh - 0.02)
+
+        usa_af = bool(hp.get("usa_af", True))
+        usa_aq = bool(hp.get("usa_aq", False))
+        usa_esg = bool(hp.get("usa_esg", True))
+        usa_ap = bool(hp.get("usa_ap", False))
+
+        sis_list = []
+        if usa_af:
+            sis_list.append(f"AF Ø{int(hp.get('dn_af_manual_mm') or 25)}")
+        if usa_aq:
+            sis_list.append(f"AQ Ø{int(hp.get('dn_aq_manual_mm') or 22)}")
+        if usa_esg:
+            sis_list.append(f"ESG Ø{int(hp.get('dn_esg_manual_mm') or 50)}")
+        if usa_ap:
+            sis_list.append("AP Ø75")
+
+        cam_p = "hidro_aq" if usa_aq else ("hidro_af" if usa_af else ("hidro_esg" if usa_esg else "hidro_ap"))
+        con_txt = str(
+            (hp.get("tipo_conexao_af") if usa_af else "")
+            or (hp.get("tipo_conexao_aq") if usa_aq else "")
+            or (hp.get("tipo_conexao_esg") if usa_esg else "")
+            or "Joelho 90°"
+        ).strip()
+
+        conexoes.append({
+            "v": v_eff,
+            "u": uh_c,
+            "z": zh,
+            "z_ref": z_ref,
+            "altura_m": alt_h,
+            "id": str(hp.get("id") or "HP"),
+            "peca": str(hp.get("peca") or "Ponto Hidro").strip(),
+            "conexao": con_txt,
+            "sistemas_txt": "/".join(sis_list),
+            "camada": cam_p,
+        })
+
+        if precisa_prumada_fallback:
+            z_topo_prum = min(z_laje_sup, max(z_forro, zh + 0.35))
+            if usa_af and z_topo_prum > zh + 0.05:
+                eixos_tubos.append({"v": v_eff, "p1": (uh_c, z_topo_prum), "p2": (uh_c, zh), "camada": "hidro_af"})
+                itens_tubos_extra.append({"kind": "linha_movel", "v": v_eff, "chave_oculta": "hidraulica", "seg": {"camada": "hidro_af", "pts": [(uh_c, z_topo_prum), (uh_c, zh)]}})
+            if usa_aq and z_topo_prum > zh + 0.05:
+                uaq = min(L_plano, uh_c + 0.07)
+                eixos_tubos.append({"v": v_eff, "p1": (uaq, z_topo_prum), "p2": (uaq, zh), "camada": "hidro_aq"})
+                itens_tubos_extra.append({"kind": "linha_movel", "v": v_eff, "chave_oculta": "hidraulica", "seg": {"camada": "hidro_aq", "pts": [(uaq, z_topo_prum), (uaq, zh)]}})
+            if usa_esg and zh > z_ref + 0.03:
+                eixos_tubos.append({"v": v_eff, "p1": (uh_c, zh), "p2": (uh_c, z_ref), "camada": "hidro_esg"})
+                itens_tubos_extra.append({"kind": "linha_movel", "v": v_eff, "chave_oculta": "hidraulica", "seg": {"camada": "hidro_esg", "pts": [(uh_c, zh), (uh_c, z_ref)]}})
+
+    # Nós hidráulicos relevantes (registros / colunas / joelhos) visíveis na vista
+    for hn in dados.get("hidro_nos") or []:
+        if not isinstance(hn, dict) or not hn.get("ativo", True):
+            continue
+        amb_hn = str(hn.get("ambiente") or "").strip()
+        if eh_vista_interna and amb_alvo and amb_hn and normalizar_texto(amb_hn) != normalizar_texto(amb_alvo):
+            continue
+        un, vn = proj_fn(float(hn.get("cx", 0.0)), float(hn.get("cy", 0.0)))
+        if not (0.0 <= un <= L_plano and -0.04 <= vn <= profundidade):
+            continue
+        amb_obj = amb_por_nome.get(amb_hn) or (amb_por_nome.get(amb_alvo) if amb_alvo else {}) or {}
+        z_ref = float(amb_obj.get("nivel_piso", z_piso_base))
+        zn = float(hn.get("z_inst", z_ref + 1.10))
+        if zn < z_ref - 0.15 or zn > z_laje_sup + 0.20:
+            continue
+        sis_n = str(hn.get("sistema") or "AF").upper()
+        cam_n = "hidro_aq" if sis_n == "AQ" else ("hidro_esg" if sis_n == "ESG" else ("hidro_ap" if sis_n == "AP" else "hidro_af"))
+        dn_n = int(hn.get("dn_manual_mm") or (25 if sis_n in ("AF", "AQ") else 50))
+        conexoes.append({
+            "v": max(0.003, vn - 0.02),
+            "u": un,
+            "z": zn,
+            "z_ref": z_ref,
+            "altura_m": max(0.0, zn - z_ref),
+            "id": str(hn.get("id") or "HN"),
+            "peca": str(hn.get("nome") or hn.get("tipo") or "Nó Hidro").strip(),
+            "conexao": str(hn.get("tipo_conexao") or "Tê / Joelho").strip(),
+            "sistemas_txt": f"{sis_n} Ø{dn_n}",
+            "camada": cam_n,
+            "eh_no": True,
+        })
+
+    return itens_tubos_extra, eixos_tubos, conexoes
+
+
 def gerar_vista_ou_corte(
     dados: dict,
     cfg_global: dict,
@@ -704,6 +904,9 @@ def gerar_vista_ou_corte(
     incluir_hachuras = bool(opc.get("incluir_hachuras", True))
     incluir_cotas = bool(opc.get("incluir_cotas", True))
     cotar_eletrica = bool(opc.get("cotar_eletrica", True))
+    cotar_hidraulica = bool(opc.get("cotar_hidraulica", True))
+    incluir_faixa_perigo_hidro = bool(opc.get("incluir_faixa_perigo_hidro", True))
+    raio_perigo_furo_m = max(0.02, min(0.50, float(opc.get("raio_perigo_furo_m", 0.10) or 0.10)))
     ocultar_ocultas = bool(opc.get("ocultar_linhas_ocultas", True))
     camadas_tracejadas = set(opc.get("layers_ocultas_tracejadas") or [])
 
@@ -719,6 +922,7 @@ def gerar_vista_ou_corte(
             "segmentos": [],
             "hachuras": [],
             "cotas_verticais": [],
+            "cotas_horizontais": [],
             "textos": [],
         }
 
@@ -752,6 +956,7 @@ def gerar_vista_ou_corte(
     segmentos = []
     hachuras = []
     cotas_verticais = []
+    cotas_horizontais = []
     textos = []
     labels_amb_usados = []
     itens_vista = []
@@ -771,6 +976,19 @@ def gerar_vista_ou_corte(
                     "u_ref": round(u_ref, 4),
                     "z0": round(z0, 4),
                     "z1": round(z1, 4),
+                    "rotulo": rotulo,
+                }
+            )
+
+    def add_cota_h(u0: float, u1: float, z_cota: float, z_ref: float, rotulo: str = ""):
+        ua_h, ub_h = min(float(u0), float(u1)), max(float(u0), float(u1))
+        if incluir_cotas and (ub_h - ua_h) >= 0.02:
+            cotas_horizontais.append(
+                {
+                    "u0": round(ua_h, 4),
+                    "u1": round(ub_h, 4),
+                    "z": round(float(z_cota), 4),
+                    "z_ref": round(float(z_ref), 4),
                     "rotulo": rotulo,
                 }
             )
@@ -1215,20 +1433,47 @@ def gerar_vista_ou_corte(
         except Exception:
             pass
 
-    if mhidro is not None and dados.get("hidro_pontos"):
+    itens_hidro_raw = []
+    if mhidro is not None and (dados.get("hidro_pontos") or dados.get("hidro_nos")):
         try:
-            itens_vista.extend(
-                mhidro.projetar_hidro_para_vista_2d(
-                    dados,
-                    cfg_global,
-                    proj_fn=proj,
-                    L_plano=L_plano,
-                    profundidade=profundidade,
-                    eh_vista_interna=eh_vista_interna,
-                    eh_fachada=eh_fachada,
-                    amb_alvo=amb_alvo,
-                )
+            res_mh = mhidro.projetar_hidro_para_vista_2d(
+                dados,
+                cfg_global,
+                proj_fn=proj,
+                L_plano=L_plano,
+                profundidade=profundidade,
+                eh_vista_interna=eh_vista_interna,
+                eh_fachada=eh_fachada,
+                amb_alvo=amb_alvo,
             )
+            if isinstance(res_mh, list):
+                itens_hidro_raw.extend(res_mh)
+                itens_vista.extend(res_mh)
+        except Exception:
+            pass
+
+    if (not eh_fachada) and (dados.get("hidro_pontos") or dados.get("hidro_nos") or itens_hidro_raw):
+        try:
+            itens_tub_ex, eixos_hidro_faixa, conexoes_hidro_vista = _extrair_trechos_hidro_2d_do_plano(
+                dados,
+                cfg_global,
+                itens_hidro_raw=itens_hidro_raw,
+                proj_fn=proj,
+                L_plano=L_plano,
+                profundidade=profundidade,
+                z_piso_base=z_piso_base,
+                z_laje_sup=z_laje_sup,
+                amb_por_nome=amb_por_nome,
+                eh_vista_interna=eh_vista_interna,
+                eh_fachada=eh_fachada,
+                amb_alvo=amb_alvo,
+            )
+            itens_vista.extend(itens_tub_ex)
+            if incluir_faixa_perigo_hidro:
+                for ef in eixos_hidro_faixa:
+                    itens_vista.append({"kind": "hidro_eixo_faixa", **ef})
+            for cx_h in conexoes_hidro_vista:
+                itens_vista.append({"kind": "hidro_conexao", **cx_h})
         except Exception:
             pass
 
@@ -1320,6 +1565,8 @@ def gerar_vista_ou_corte(
     esquadrias_em_vista = []
     pos_cotas_usadas = []
     u_vis_lista = []
+    faixas_perigo_polys = []
+    conexoes_hidro_visiveis = []
 
     for grupo in planos_prof:
         occ_ativo = occluder if ocultar_ocultas else None
@@ -1487,6 +1734,56 @@ def gerar_vista_ou_corte(
                     seg_e["tracejado"] = True
                     segmentos.append(seg_e)
 
+        for it in grupo:
+            if it["kind"] != "hidro_eixo_faixa":
+                continue
+            try:
+                ls_f = LineString([it["p1"], it["p2"]])
+                if ls_f.length < 0.02:
+                    continue
+                if ocultar_ocultas and occ_ativo is not None and not occ_ativo.is_empty:
+                    ls_vis = ls_f.difference(occ_ativo.buffer(0.004))
+                    for l_sub in _extrair_linhas_sh(ls_vis):
+                        if l_sub.length >= 0.02:
+                            buf_p = l_sub.buffer(raio_perigo_furo_m, cap_style=2, join_style=2)
+                            buf_p = buf_p.difference(occ_ativo)
+                            if not buf_p.is_empty and buf_p.area > 0.001:
+                                faixas_perigo_polys.append(buf_p)
+                else:
+                    buf_p = ls_f.buffer(raio_perigo_furo_m, cap_style=2, join_style=2)
+                    if not buf_p.is_empty and buf_p.area > 0.001:
+                        faixas_perigo_polys.append(buf_p)
+            except Exception:
+                pass
+
+        for it in grupo:
+            if it["kind"] != "hidro_conexao":
+                continue
+            uh, zh = float(it["u"]), float(it["z"])
+            p_chk = Point(uh, zh)
+            eh_vis_hc = (not ocultar_ocultas) or occ_ativo is None or (not occ_ativo.contains(p_chk))
+            if not eh_vis_hc:
+                continue
+            # Símbolo vetorial da conexão hidráulica (quadro/octógono + cruz no eixo exato)
+            r_c = 0.032
+            cam_hc = it.get("camada", "hidro_af")
+            pts_oct = [
+                (uh + r_c * math.cos(math.radians(a_d)), zh + r_c * math.sin(math.radians(a_d)))
+                for a_d in (0, 45, 90, 135, 180, 225, 270, 315, 0)
+            ]
+            segmentos.append({"camada": cam_hc, "pts": pts_oct})
+            segmentos.append({"camada": cam_hc, "pts": [(uh - r_c * 1.35, zh), (uh + r_c * 1.35, zh)]})
+            segmentos.append({"camada": cam_hc, "pts": [(uh, zh - r_c * 1.35), (uh, zh + r_c * 1.35)]})
+            lbl_con = f"{it['id']} ({it['conexao'][:16]}) {it['sistemas_txt']} h={it['altura_m']:.2f}m".strip()
+            textos.append({
+                "camada": "textos",
+                "u": uh + 0.06,
+                "z": zh + 0.045,
+                "texto": lbl_con,
+                "h": 0.052,
+            })
+            conexoes_hidro_visiveis.append(it)
+
         if ocultar_ocultas:
             opacos_plano = [
                 it["poly"]
@@ -1508,6 +1805,36 @@ def gerar_vista_ou_corte(
 
     if telhados_em_corte_segs:
         segmentos.extend(telhados_em_corte_segs)
+
+    # 7b. Unifica e emite a Faixa Hachurada de Perigo de Furo (±10 cm do eixo das tubulações hidráulicas)
+    if incluir_faixa_perigo_hidro and faixas_perigo_polys:
+        try:
+            clip_vista = box(0.0, z_piso_base - esp_piso, L_plano, z_topo_laje)
+            uniao_perigo = unary_union(faixas_perigo_polys).intersection(clip_vista)
+            desenhou_perigo = False
+            for pg_pf in _extrair_poligonos_sh(uniao_perigo):
+                if pg_pf.area < 0.002:
+                    continue
+                ext_pts = list(pg_pf.exterior.coords)
+                if len(ext_pts) >= 4:
+                    segmentos.append({"camada": "hidro_perigo_furo", "pts": ext_pts, "tracejado": True})
+                    if incluir_hachuras:
+                        hachuras.append({"material": "perigo_furo", "pts": ext_pts})
+                    desenhou_perigo = True
+                for intr in pg_pf.interiors:
+                    ci = list(intr.coords)
+                    if len(ci) >= 4:
+                        segmentos.append({"camada": "hidro_perigo_furo", "pts": ci, "tracejado": True})
+            if desenhou_perigo:
+                textos.append({
+                    "camada": "textos",
+                    "u": 0.5 * L_plano,
+                    "z": z_piso_base - esp_piso - 0.52,
+                    "texto": f"ATENCAO: HACHURA = AREA DE PERIGO DE FURO (+/-{raio_perigo_furo_m*100:.0f} cm DO EIXO DA TUBULACAO)",
+                    "h": 0.062,
+                })
+        except Exception:
+            pass
 
     # 8. Lajes inferior e superior (opcionais e recortadas pelas dimensões reais das layers)
     if eh_fachada and u_vis_lista:
@@ -1615,6 +1942,35 @@ def gerar_vista_ou_corte(
             add_cota_v(u_cg, u_ref_g, z0_g, z1_g, rot_g)
             pos_cotas_usadas.append(u_cg)
 
+    # 9c. Cotas verticais (altura h do piso) e horizontais (distância desde a quina) das conexões hidráulicas
+    if cotar_hidraulica and conexoes_hidro_visiveis:
+        u_origem_h = trechos_ambientes[0][0] if trechos_ambientes else u_edif_min
+        u_fim_h = trechos_ambientes[0][1] if trechos_ambientes else u_edif_max
+        con_ord = sorted(conexoes_hidro_visiveis, key=lambda x: (round(float(x["u"]), 2), float(x["z"])))
+        us_hid_cotados = []
+        for idx_ch, ch_it in enumerate(con_ord):
+            uh_i = float(ch_it["u"])
+            zh_i = float(ch_it["z"])
+            z_ref_i = float(ch_it["z_ref"])
+            # Cota vertical da conexão (altura do piso acabado)
+            if zh_i - z_ref_i >= 0.05:
+                u_cv = uh_i - 0.14 if uh_i >= u_origem_h + 0.24 else uh_i + 0.14
+                if any(abs(u_cv - u_ex) < 0.16 for u_ex in pos_cotas_usadas):
+                    u_cv = uh_i + 0.16 if u_cv < uh_i else uh_i - 0.16
+                if all(abs(u_cv - u_ex) >= 0.13 for u_ex in pos_cotas_usadas):
+                    add_cota_v(u_cv, uh_i, z_ref_i, zh_i, f"{ch_it['id']}")
+                    pos_cotas_usadas.append(u_cv)
+            if all(abs(uh_i - u_prev) >= 0.04 for u_prev in us_hid_cotados):
+                us_hid_cotados.append(uh_i)
+
+        # Cadeia de cotas horizontais abaixo da linha do piso (quina esquerda -> conexões -> quina direita)
+        if us_hid_cotados:
+            z_linha_ch = z_piso_base - esp_piso - 0.22
+            pts_cad_h = [u_origem_h] + [u for u in us_hid_cotados if u_origem_h + 0.03 < u < u_fim_h - 0.03] + [u_fim_h]
+            for k_h in range(len(pts_cad_h) - 1):
+                if pts_cad_h[k_h + 1] - pts_cad_h[k_h] >= 0.04:
+                    add_cota_h(pts_cad_h[k_h], pts_cad_h[k_h + 1], z_linha_ch, z_piso_base, "")
+
     # 10. Cotas de nível à esquerda (só mostra LAJE superior se ela existir!)
     niveis_esq = [(z_piso_base, f"N.P. {z_piso_base:+.2f}")]
     if desenhou_ls:
@@ -1631,6 +1987,7 @@ def gerar_vista_ou_corte(
         "segmentos": segmentos,
         "hachuras": hachuras,
         "cotas_verticais": cotas_verticais,
+        "cotas_horizontais": cotas_horizontais,
         "textos": textos,
     }
 
@@ -2073,6 +2430,7 @@ def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.F
         "gesso": ("rgba(206, 147, 216, 0.35)", "Hachura Gesso (1,5cm)"),
         "alvenaria": ("rgba(120, 144, 156, 0.30)", "Hachura Alvenaria"),
         "concreto": ("rgba(141, 110, 99, 0.35)", "Hachura Concreto"),
+        "perigo_furo": ("rgba(248, 113, 113, 0.22)", "⚠️ Perigo de Furo (±10 cm)"),
     }
     por_mat = {}
     for h in vista.get("hachuras", []):
@@ -2130,6 +2488,20 @@ def criar_figura_vista_2d_plotly(vista: dict, fundo_escuro: bool = True) -> go.F
     if cx:
         fig.add_trace(go.Scatter(x=cx, y=cz, mode="lines", line=dict(color="#ef5350", width=1.1), name="COTAS VERTICAIS"))
         fig.add_trace(go.Scatter(x=tx_c, y=tz_c, mode="text", text=tlbl_c, textposition="middle right", textfont=dict(color="#ef5350", size=9.5), showlegend=False))
+
+    # 3b. Cotas horizontais (distâncias das conexões hidráulicas)
+    chx, chz, th_x, th_z, th_lbl = [], [], [], [], []
+    for ch in vista.get("cotas_horizontais", []):
+        u0, u1, zc, z_ref = ch["u0"], ch["u1"], ch["z"], ch["z_ref"]
+        chx.extend([u0, u1, None, u0, u0, None, u1, u1, None, u0 - 0.035, u0 + 0.035, None, u1 - 0.035, u1 + 0.035, None])
+        chz.extend([zc, zc, None, z_ref, zc - 0.05, None, z_ref, zc - 0.05, None, zc - 0.035, zc + 0.035, None, zc - 0.035, zc + 0.035, None])
+        rot = ch.get("rotulo", "")
+        val_txt = f"{rot} {u1 - u0:.2f}".strip()
+        th_x.append(0.5 * (u0 + u1)); th_z.append(zc - 0.075); th_lbl.append(val_txt)
+
+    if chx:
+        fig.add_trace(go.Scatter(x=chx, y=chz, mode="lines", line=dict(color="#2dd4bf", width=1.1), name="COTAS HORIZONTAIS (HIDRO)"))
+        fig.add_trace(go.Scatter(x=th_x, y=th_z, mode="text", text=th_lbl, textposition="bottom center", textfont=dict(color="#2dd4bf", size=9.5), showlegend=False))
 
     # 4. Textos de ambientes, esquadrias e níveis
     txts = vista.get("textos", [])
@@ -2324,6 +2696,37 @@ def exportar_vistas_dxf(
                 msp.add_line((u - 0.04, z1 - 0.04), (u + 0.04, z1 + 0.04), dxfattribs={"layer": ly_cota})
                 txt_v = f"{rot} {z1 - z0:.2f}".strip()
                 msp.add_text(txt_v, dxfattribs={"layer": ly_cota, "height": 0.075, "rotation": 90}).set_placement((u - 0.03, 0.5 * (z0 + z1) - 0.12))
+
+            # Cotas horizontais (distâncias das conexões hidráulicas)
+            for ch in vista.get("cotas_horizontais", []):
+                u0 = ox + float(ch["u0"])
+                u1 = ox + float(ch["u1"])
+                zc = oy + float(ch["z"])
+                z_ref = oy + float(ch["z_ref"])
+                rot = str(ch.get("rotulo", "")).strip()
+                if usar_dim_nativa:
+                    try:
+                        dim_h = msp.add_linear_dim(
+                            base=(0.5 * (u0 + u1), zc),
+                            p1=(u0, z_ref),
+                            p2=(u1, z_ref),
+                            angle=0,
+                            dimstyle="ARQ_BIM_VISTAS",
+                            dxfattribs={"layer": ly_cota},
+                        )
+                        if rot:
+                            dim_h.dim.dxf.text = f"{rot} <>"
+                        dim_h.render()
+                        continue
+                    except Exception:
+                        pass
+                msp.add_line((u0, zc), (u1, zc), dxfattribs={"layer": ly_cota})
+                msp.add_line((u0, z_ref), (u0, zc - 0.05), dxfattribs={"layer": ly_cota})
+                msp.add_line((u1, z_ref), (u1, zc - 0.05), dxfattribs={"layer": ly_cota})
+                msp.add_line((u0 - 0.04, zc - 0.04), (u0 + 0.04, zc + 0.04), dxfattribs={"layer": ly_cota})
+                msp.add_line((u1 - 0.04, zc - 0.04), (u1 + 0.04, zc + 0.04), dxfattribs={"layer": ly_cota})
+                txt_h = f"{rot} {u1 - u0:.2f}".strip()
+                msp.add_text(txt_h, dxfattribs={"layer": ly_cota, "height": 0.075}).set_placement((0.5 * (u0 + u1) - 0.12, zc + 0.03))
 
         # Textos
         ly_txt = ls_map["textos"]

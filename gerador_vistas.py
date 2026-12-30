@@ -2813,13 +2813,18 @@ def _render_aba_cortes_inline():
 
     st.divider()
     opc = cfg["opcoes_dxf"]
-    c_t1, c_t2, c_t3, c_t4, c_t5 = st.columns(5)
+    c_t1, c_t2, c_t3, c_t4, c_t5, c_t6 = st.columns(6)
     fundo_esc = c_t1.toggle("Fundo CAD Escuro", value=True)
     opc["ocultar_linhas_ocultas"] = c_t2.toggle("Ocultar Linhas Atrás", value=bool(opc.get("ocultar_linhas_ocultas", True)))
     opc["incluir_hachuras"] = c_t3.toggle("Hachuras em Corte", value=bool(opc["incluir_hachuras"]))
-    opc["incluir_cotas"] = c_t4.toggle("Cotas Verticais", value=bool(opc["incluir_cotas"]))
-    opc["incluir_paginacao_revestimentos"] = c_t5.toggle(
-        "Paginação Revestimentos",
+    opc["incluir_cotas"] = c_t4.toggle("Cotas (Vert./Hidro)", value=bool(opc["incluir_cotas"]))
+    opc["incluir_faixa_perigo_hidro"] = c_t5.toggle(
+        "Perigo Furo ±10cm",
+        value=bool(opc.get("incluir_faixa_perigo_hidro", True)),
+        help="Desenha a faixa hachurada de 10 cm para cada lado do eixo das tubulações hidráulicas nas vistas 2D e no DXF.",
+    )
+    opc["incluir_paginacao_revestimentos"] = c_t6.toggle(
+        "Paginação Revest.",
         value=bool(opc.get("incluir_paginacao_revestimentos", False)),
         help="Projeta as juntas e zonas de revestimentos das paredes nas vistas internas (e no DXF).",
     )
@@ -2992,12 +2997,14 @@ def _render_aba_export_inline():
 
         opc = cfg["opcoes_dxf"]
         with st.expander("🎨 Configurar Hachuras Automáticas, Oclusão e Cotas Verticais no DXF", expanded=True):
-            ch1, ch2, ch3, ch4, ch5 = st.columns(5)
+            ch1, ch2, ch3, ch4, ch5, ch6 = st.columns(6)
             opc["incluir_hachuras"] = ch1.checkbox("Hachuras em Corte", value=bool(opc["incluir_hachuras"]))
-            opc["incluir_cotas"] = ch2.checkbox("Cotas Verticais", value=bool(opc["incluir_cotas"]))
+            opc["incluir_cotas"] = ch2.checkbox("Cotas Vert./Horiz.", value=bool(opc["incluir_cotas"]))
             opc["cotar_eletrica"] = ch3.checkbox("Cotar Elétrica", value=bool(opc["cotar_eletrica"]))
-            opc["ocultar_linhas_ocultas"] = ch4.checkbox("Ocultar Linhas Atrás", value=bool(opc.get("ocultar_linhas_ocultas", True)))
-            opc["incluir_paginacao_revestimentos"] = ch5.checkbox("Paginação nas Vistas", value=bool(opc.get("incluir_paginacao_revestimentos", False)))
+            opc["cotar_hidraulica"] = ch4.checkbox("Cotar Conexões Hidro", value=bool(opc.get("cotar_hidraulica", True)))
+            opc["incluir_faixa_perigo_hidro"] = ch5.checkbox("Faixa Perigo ±10cm", value=bool(opc.get("incluir_faixa_perigo_hidro", True)))
+            opc["incluir_paginacao_revestimentos"] = ch6.checkbox("Paginação Vistas", value=bool(opc.get("incluir_paginacao_revestimentos", False)))
+            opc["ocultar_linhas_ocultas"] = st.checkbox("Ocultar Linhas Atrás (Remoção Ortogonal de Linhas Ocultas)", value=bool(opc.get("ocultar_linhas_ocultas", True)), key="chk_lote_oc_linhas")
 
             p1, p2, p3 = st.columns(3)
             op_alv = ["ANSI31", "ANSI32", "ANSI37", "SOLID"]
