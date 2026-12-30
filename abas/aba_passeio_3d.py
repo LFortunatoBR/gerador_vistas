@@ -1097,7 +1097,8 @@ _TEMPLATE_HTML_PASSEIO_3D = r"""<!DOCTYPE html>
   window.__VP_SET_STATUS__ = _setStatus;
   window.addEventListener('error', function(ev) {
     const msg = (ev && ev.message) ? ev.message : 'Erro desconhecido de script';
-    _setStatus('⚠️ Erro no Passeio 3D: ' + msg, true);
+    const ln = (ev && ev.lineno) ? (' (L' + ev.lineno + ')') : '';
+    _setStatus('⚠️ Erro no Passeio 3D: ' + msg + ln, true);
   });
   window.addEventListener('unhandledrejection', function(ev) {
     const r = ev && ev.reason;
@@ -1105,7 +1106,8 @@ _TEMPLATE_HTML_PASSEIO_3D = r"""<!DOCTYPE html>
     _setStatus('⚠️ Erro assíncrono no Passeio 3D: ' + msg, true);
   });
 })();
-
+</script>
+<script>
 let CENA_DATA = {};
 try {
   const _rawJsonEl = document.getElementById('vp-cena-json');
@@ -3019,25 +3021,36 @@ function iniciarPasseio() {
     if (grps.length === 0) {
       html += '<div style="color:#94a3b8;font-size:11px;margin-bottom:6px;">Nenhuma luminária vinculada a esta caixa ainda. Vincule na aba Planta Refletida de Teto (RCP).</div>';
     } else {
+      const escAttr = function(v) {
+        return String(v || '').replace(/&/g, '&amp;').replace(/"/g, '&quot;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+      };
       grps.forEach(function(g) {
         const on = grupoEstaAceso(g.chave);
-        const safeK = String(g.chave).replace(/'/g, "\'");
-        const safeT = String(g.titulo).replace(/'/g, "\'");
         const ic = g.tem_ventilador ? '🌀 ' : '💡 ';
         const parcTxt = (g.parceiros && g.parceiros.length >= 2) ? (' • ' + g.parceiros.join('+')) : '';
-        html += '<button class="sw-key-btn' + (on ? ' is-on' : '') + '" onclick="window.__vpToggleTeclaSwitch('' + safeK + '', '' + safeT + '')">'
-          + '<span><b>' + ic + g.titulo + '</b><br><span style="font-size:9.5px;color:#94a3b8;">' + Math.round(g.pot_w) + 'W' + parcTxt + '</span></span>'
+        html += '<button class="sw-key-btn' + (on ? ' is-on' : '') + '" data-sw-key="' + escAttr(g.chave) + '" data-sw-tit="' + escAttr(g.titulo) + '">'
+          + '<span><b>' + ic + escAttr(g.titulo) + '</b><br><span style="font-size:9.5px;color:#94a3b8;">' + Math.round(g.pot_w) + 'W' + escAttr(parcTxt) + '</span></span>'
           + '<span class="sw-badge" style="background:' + (on ? '#ca8a04' : '#334155') + ';color:#fff;">' + (on ? 'ON' : 'OFF') + '</span>'
           + '</button>';
       });
       if (grps.length >= 2) {
         html += '<div style="display:flex;gap:5px;margin-top:6px;">'
-          + '<button class="q-btn active" style="flex:1;" onclick="window.__vpToggleTodasCaixaSwitch('' + sw.id + '', true)">💡 Ligar Todas</button>'
-          + '<button class="q-btn" style="flex:1;" onclick="window.__vpToggleTodasCaixaSwitch('' + sw.id + '', false)">🌑 Apagar Todas</button>'
+          + '<button class="q-btn active" style="flex:1;" data-sw-all="' + escAttr(sw.id) + '" data-sw-on="1">💡 Ligar Todas</button>'
+          + '<button class="q-btn" style="flex:1;" data-sw-all="' + escAttr(sw.id) + '" data-sw-on="0">🌑 Apagar Todas</button>'
           + '</div>';
       }
     }
     pn.innerHTML = html;
+    pn.querySelectorAll('[data-sw-key]').forEach(function(btnK) {
+      btnK.addEventListener('click', function() {
+        window.__vpToggleTeclaSwitch(btnK.getAttribute('data-sw-key'), btnK.getAttribute('data-sw-tit'));
+      });
+    });
+    pn.querySelectorAll('[data-sw-all]').forEach(function(btnA) {
+      btnA.addEventListener('click', function() {
+        window.__vpToggleTodasCaixaSwitch(btnA.getAttribute('data-sw-all'), btnA.getAttribute('data-sw-on') === '1');
+      });
+    });
     pn.style.display = 'block';
   }
 
