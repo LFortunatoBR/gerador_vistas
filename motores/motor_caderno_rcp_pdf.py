@@ -2983,8 +2983,8 @@ def desenhar_pranchas_estrutura_no_canvas(
         f"• Fundação Eleita: {res['fundacao_eleita']}",
         f"• Concreto Fundações: {res['vol_conc_fundacoes_m3']:.1f} m³" + (f" ({res['comp_estacas_tot_m']:.0f}m est.)" if res["comp_estacas_tot_m"] > 0 else ""),
         f"• Pavimentos: {res['n_pav']} | Carga Total: {res['carga_total_obra_kn']:.0f} kN",
-        f"• Vento (NBR 6123): Vk={res['vento']['vk_ms']} m/s | q={res['vento']['q_kn_m2']} kN/m²",
-        f"• Força Horizontal Vento: {res['vento']['f_vento_max_kn']:.1f} kN",
+        f"• Pórtico DSM: γz X/Y = {res['portico']['gamma_z_x']:.2f}/{res['portico']['gamma_z_y']:.2f} | Drift={res['portico']['drift_x_mm']}/{res['portico']['drift_y_mm']}mm",
+        f"• Vento (NBR 6123): Vk={res['vento']['vk_ms']}m/s | F={res['vento']['f_vento_max_kn']:.0f}kN | Suc.Telh={res['vento']['telhado_succao_kn_m2']}kN/m²",
         f"• CAA: {res['est']['caa'][:36]}",
         f"• Lajes: {res['materiais']['lajes']} ({res['est']['laje_sistema'][:26]})",
         f"• Vigas: {res['materiais']['vigas']} | Pilares: {res['materiais']['pilares']}",
@@ -3039,15 +3039,17 @@ def desenhar_pranchas_estrutura_no_canvas(
         ])
     y_e = _draw_tbl(rows_v, [16*mm, 20*mm, 15*mm, 15*mm, 16*mm, 16*mm, 28*mm, w_col_esq - 144*mm, 18*mm], x0 + pad, y_e, "#1e3a5f", 115 * mm)
 
-    rows_p = [[Paragraph(h, st_th) for h in ("Pilar", "Seção", "Á.Infl.", "Nk (kN)", "Nrd (kN)", "λ", "Fundação Preliminar", "Status")]]
+    rows_p = [[Paragraph(h, st_th) for h in ("Pilar", "Seção", "Nk", "Mxd/Myd", "Biax.", "Fundação (SPT / Sapata)", "Status")]]
     f_map = {f["Pilar"]: f["Dimensionamento Preliminar"] for f in res["fundacoes"]}
     for rp in res["pilares"][:16]:
+        biax_s = str(rp.get("Interação Biaxial", rp.get("Taxa Uso", "-"))).replace("🟢 ", "").replace("🔴 ", "!")
         rows_p.append([
-            Paragraph(rp["Pilar"], st_tdb), Paragraph(rp["Seção"], st_td), Paragraph(f"{rp['Área Infl. (m²)']:.1f}m²", st_td),
-            Paragraph(f"{rp['Nk (kN)']:.0f}", st_td), Paragraph(f"{rp['Nrd (kN)']:.0f}", st_td), Paragraph(f"{rp['Esbeltez λ']:.0f}", st_td),
-            Paragraph(str(f_map.get(rp["Pilar"], "-"))[:34], st_td), Paragraph("OK" if rp["ok"] else "REVISAR", st_tdb),
+            Paragraph(rp["Pilar"], st_tdb), Paragraph(rp["Seção"], st_td),
+            Paragraph(f"{rp['Nk (kN)']:.0f}kN", st_td), Paragraph(str(rp.get("Mxd/Myd (kN·m)", "-")), st_td),
+            Paragraph(biax_s, st_tdb), Paragraph(str(f_map.get(rp["Pilar"], "-"))[:38], st_td),
+            Paragraph("OK" if rp["ok"] else "REVISAR", st_tdb),
         ])
-    _draw_tbl(rows_p, [16*mm, 20*mm, 16*mm, 16*mm, 18*mm, 12*mm, w_col_esq - 116*mm, 18*mm], x0 + pad, y_e, "#0c4a6e", 115 * mm)
+    _draw_tbl(rows_p, [15*mm, 19*mm, 16*mm, 22*mm, 13*mm, w_col_esq - 103*mm, 18*mm], x0 + pad, y_e, "#0c4a6e", 115 * mm)
 
     # Direita: Panos de Laje + Checklist Normativo (acima do carimbo)
     rows_l = [[Paragraph(h, st_th) for h in ("Pano Laje", "Lx×Ly", "h", "Flecha/Lim", "Status")]]
