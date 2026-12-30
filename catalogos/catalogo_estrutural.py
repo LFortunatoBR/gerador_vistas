@@ -1,67 +1,134 @@
 """
-Catálogos Técnicos de Engenharia Estrutural & Geotecnia (Normas ABNT Brasileiras):
-- Solos Brasileiros e tensões admissíveis (ABNT NBR 6122 / SPT);
-- Velocidades Básicas do Vento por UF / Região (ABNT NBR 6123 — Isopletas V0);
+Catálogos Técnicos Avançados de Engenharia Estrutural & Geotecnia (Normas ABNT Brasileiras):
+- Solos Brasileiros com parâmetros completos de Aoki-Velloso (K, alpha) e Décourt-Quaresma (C) (ABNT NBR 6122);
+- Perfis típicos de Boletim de Sondagem SPT (metro a metro) + Fatores de Execução de Estacas (F1, F2, alpha_DQ, beta_DQ);
+- Velocidades Básicas do Vento V0 por UF / Região e Rugosidade (ABNT NBR 6123);
 - Classes de Agressividade Ambiental (CAA I a IV — NBR 6118);
 - Cargas Acidentais por Uso da Edificação (ABNT NBR 6120:2019);
-- Concretos Estruturais C20 a C50 (NBR 6118 / NBR 8953);
-- Ferragens / Aços CA-50, CA-60 e Telas Soldadas (NBR 7480);
-- Alvenarias, Tijolos e Blocos (NBR 6120);
-- Sistemas de Lajes e Vigotas Treliçadas / Steel Deck (NBR 14859 / NBR 6118);
-- Perfis Metálicos Gerdau (W, HP, Metalon/Tubular, UDC) e Aços Estruturais (ASTM A36, A572 Gr.50, USI SAC-350 — NBR 8800);
-- Madeiras Estruturais Brasileiras e MLC (ABNT NBR 7190:2022).
+- Concretos Estruturais C20 a C50 (NBR 6118 / NBR 8953) e Ferragens CA-50/CA-60 (NBR 7480);
+- Alvenarias/Tijolos e Sistemas de Lajes/Vigotas (NBR 14859 / NBR 6118);
+- Perfis Metálicos Gerdau (W e Tubulares com propriedades completas Ix, Iy, Zx, Zy, rx, ry, J, Cw, tf, tw — NBR 8800);
+- Madeiras Estruturais Brasileiras e MLC com fc90k e Ec0,05 (ABNT NBR 7190:2022).
 """
 
-# 1. SOLOS & FUNDAÇÕES (ABNT NBR 6122)
+# 1. SOLOS & FUNDAÇÕES (ABNT NBR 6122 + AOKI-VELLOSO + DÉCOURT-QUARESMA)
+# K em MPa (Aoki-Velloso: qp = K * N / F1; ql = alpha * K * N / F2), C em kPa (Décourt-Quaresma: qp = alpha_dq * C * Np)
 CATALOGO_SOLOS = {
     "Areia Fofa / Aterro Arenoso (SPT 2–4)": {
         "spt_tipico": 3, "sigma_adm_kpa": 80.0, "peso_esp_kn_m3": 17.0, "empolamento_pct": 18.0, "compactacao_pct": 10.0,
+        "av_K_mpa": 0.60, "av_alpha_pct": 1.4, "dq_C_kpa": 400.0, "grupo_dq": "Areia",
         "fundacao_rec": "Estaca Escavada / Hélice Contínua ou Radier Enrijecido",
         "fundacoes_possiveis": ["Estaca Hélice Contínua", "Estaca Escavada (Broca)", "Radier Armado", "Estaca Raiz"],
         "obs": "Baixa capacidade superficial; risco de recalque diferencial sob sapatas isoladas.",
     },
     "Areia Medianamente Compacta (SPT 5–12) — Típico Litoral/Maricá": {
         "spt_tipico": 9, "sigma_adm_kpa": 180.0, "peso_esp_kn_m3": 18.5, "empolamento_pct": 20.0, "compactacao_pct": 12.0,
+        "av_K_mpa": 0.80, "av_alpha_pct": 1.4, "dq_C_kpa": 400.0, "grupo_dq": "Areia",
         "fundacao_rec": "Sapata Isolada / Radier (se NA profundo) ou Estaca Hélice/Escavada (se NA raso)",
         "fundacoes_possiveis": ["Sapata Isolada", "Radier Armado", "Estaca Hélice Contínua", "Estaca Escavada (Broca)"],
         "obs": "Bom comportamento drenado; conferir profundidade do lençol freático em áreas litorâneas.",
     },
     "Areia Compacta / Muito Compacta (SPT 15–35)": {
         "spt_tipico": 22, "sigma_adm_kpa": 320.0, "peso_esp_kn_m3": 19.5, "empolamento_pct": 22.0, "compactacao_pct": 10.0,
+        "av_K_mpa": 1.00, "av_alpha_pct": 1.4, "dq_C_kpa": 400.0, "grupo_dq": "Areia",
         "fundacao_rec": "Sapata Isolada ou Sapata Corrida (Fundação Direta Econômica)",
         "fundacoes_possiveis": ["Sapata Isolada", "Sapata Corrida", "Radier Armado"],
         "obs": "Excelente resistência superficial para edificações térreas e multipavimentos leves.",
     },
     "Argila Mole / Solo Orgânico / Turfa (SPT 1–3)": {
         "spt_tipico": 2, "sigma_adm_kpa": 45.0, "peso_esp_kn_m3": 15.5, "empolamento_pct": 30.0, "compactacao_pct": 25.0,
+        "av_K_mpa": 0.20, "av_alpha_pct": 6.0, "dq_C_kpa": 120.0, "grupo_dq": "Argila",
         "fundacao_rec": "Fundação Profunda Obrigatória (Estaca Hélice Contínua / Pré-Moldada até impenetrável)",
         "fundacoes_possiveis": ["Estaca Hélice Contínua", "Estaca Pré-Moldada de Concreto", "Estaca Raiz"],
         "obs": "PROIBIDO sapata rasa: risco severo de ruptura e recalques contínuos por adensamento.",
     },
     "Argila Média / Silte Argiloso (SPT 6–10)": {
         "spt_tipico": 8, "sigma_adm_kpa": 140.0, "peso_esp_kn_m3": 18.0, "empolamento_pct": 28.0, "compactacao_pct": 18.0,
+        "av_K_mpa": 0.30, "av_alpha_pct": 4.0, "dq_C_kpa": 200.0, "grupo_dq": "Silte",
         "fundacao_rec": "Sapata Isolada (obras até 2 pav.) ou Estaca Escavada / Hélice Contínua (3+ pav.)",
         "fundacoes_possiveis": ["Sapata Isolada", "Radier Armado", "Estaca Escavada (Broca)", "Estaca Hélice Contínua"],
         "obs": "Atenção à perda de resistência se saturada; prever drenagem perimetral.",
     },
     "Argila Rija / Dura ou Solo Residual / Saibro (SPT 12–28)": {
         "spt_tipico": 18, "sigma_adm_kpa": 260.0, "peso_esp_kn_m3": 19.0, "empolamento_pct": 30.0, "compactacao_pct": 15.0,
+        "av_K_mpa": 0.45, "av_alpha_pct": 3.0, "dq_C_kpa": 250.0, "grupo_dq": "Silte",
         "fundacao_rec": "Sapata Isolada / Sapata Corrida ou Tubulão a Céu Aberto (acima do NA)",
         "fundacoes_possiveis": ["Sapata Isolada", "Sapata Corrida", "Tubulão a Céu Aberto", "Estaca Escavada (Broca)"],
         "obs": "Solo coesivo de ótima estabilidade para escavação de valas e sapatas diretas.",
     },
     "Aterro Não Controlado / Entulho": {
         "spt_tipico": 2, "sigma_adm_kpa": 40.0, "peso_esp_kn_m3": 16.5, "empolamento_pct": 25.0, "compactacao_pct": 22.0,
+        "av_K_mpa": 0.25, "av_alpha_pct": 2.0, "dq_C_kpa": 120.0, "grupo_dq": "Argila",
         "fundacao_rec": "Transpassar camada de aterro com Estacas (Hélice / Raiz / Escavada) ou Troca de Solo",
         "fundacoes_possiveis": ["Estaca Hélice Contínua", "Estaca Raiz", "Estaca Escavada (Broca)"],
         "obs": "Aterros não compactados exigem fundação profunda ancorada no terreno natural firme.",
     },
     "Rocha Alterada / Rocha Sã (SPT > 40)": {
         "spt_tipico": 50, "sigma_adm_kpa": 800.0, "peso_esp_kn_m3": 24.0, "empolamento_pct": 45.0, "compactacao_pct": 5.0,
+        "av_K_mpa": 1.20, "av_alpha_pct": 1.4, "dq_C_kpa": 450.0, "grupo_dq": "Areia",
         "fundacao_rec": "Sapata Direta / Bloco Ancorado sobre Rocha",
         "fundacoes_possiveis": ["Sapata Isolada", "Sapata Corrida", "Estaca Raiz (em rocha inclinada)"],
         "obs": "Altíssima capacidade portante; prever chumbamento se houver inclinação acentuada.",
     },
+}
+
+# Coeficientes executivos de Estacas (Aoki-Velloso F1, F2 & Décourt-Quaresma 1996 alpha_dq, beta_dq)
+FATORES_ESTACA_BR = {
+    "Estaca Hélice Contínua": {"F1": 2.0, "F2": 4.0, "alpha_dq": {"Areia": 0.30, "Silte": 0.30, "Argila": 0.30}, "beta_dq": {"Areia": 1.00, "Silte": 1.00, "Argila": 1.00}},
+    "Estaca Escavada (Broca)": {"F1": 3.0, "F2": 6.0, "alpha_dq": {"Areia": 0.50, "Silte": 0.60, "Argila": 0.85}, "beta_dq": {"Areia": 0.50, "Silte": 0.65, "Argila": 0.80}},
+    "Estaca Pré-Moldada de Concreto": {"F1": 1.75, "F2": 3.5, "alpha_dq": {"Areia": 1.00, "Silte": 1.00, "Argila": 1.00}, "beta_dq": {"Areia": 1.00, "Silte": 1.00, "Argila": 1.00}},
+    "Estaca Raiz": {"F1": 2.0, "F2": 4.0, "alpha_dq": {"Areia": 0.50, "Silte": 0.60, "Argila": 0.85}, "beta_dq": {"Areia": 1.50, "Silte": 1.50, "Argila": 1.50}},
+    "Tubulão a Céu Aberto": {"F1": 3.0, "F2": 6.0, "alpha_dq": {"Areia": 0.50, "Silte": 0.60, "Argila": 0.85}, "beta_dq": {"Areia": 0.50, "Silte": 0.65, "Argila": 0.80}},
+}
+
+# Tipos de solo simplificados para cada metro do Boletim de Sondagem SPT
+SOLOS_SPT_CAMADA = {
+    "Aterro / Entulho": {"av_K_mpa": 0.25, "av_alpha_pct": 1.5, "dq_C_kpa": 120.0, "grupo_dq": "Argila"},
+    "Argila Mole / Orgânica": {"av_K_mpa": 0.20, "av_alpha_pct": 6.0, "dq_C_kpa": 120.0, "grupo_dq": "Argila"},
+    "Argila Média / Arenosa": {"av_K_mpa": 0.35, "av_alpha_pct": 2.4, "dq_C_kpa": 160.0, "grupo_dq": "Argila"},
+    "Silte Argiloso": {"av_K_mpa": 0.30, "av_alpha_pct": 3.4, "dq_C_kpa": 200.0, "grupo_dq": "Silte"},
+    "Silte Arenoso": {"av_K_mpa": 0.55, "av_alpha_pct": 2.2, "dq_C_kpa": 250.0, "grupo_dq": "Silte"},
+    "Areia Argilosa / Siltosa": {"av_K_mpa": 0.70, "av_alpha_pct": 2.0, "dq_C_kpa": 320.0, "grupo_dq": "Areia"},
+    "Areia Fofa": {"av_K_mpa": 0.60, "av_alpha_pct": 1.4, "dq_C_kpa": 400.0, "grupo_dq": "Areia"},
+    "Areia Média a Compacta": {"av_K_mpa": 0.90, "av_alpha_pct": 1.4, "dq_C_kpa": 400.0, "grupo_dq": "Areia"},
+    "Areia Muito Compacta / Impenetrável": {"av_K_mpa": 1.00, "av_alpha_pct": 1.4, "dq_C_kpa": 400.0, "grupo_dq": "Areia"},
+}
+
+PERFIS_SPT_PRESETS = {
+    "Litoral Arenoso (Maricá / Itaipuaçu — NA raso 2,5m)": [
+        {"prof_m": 1, "solo": "Areia Fofa", "nspt": 4},
+        {"prof_m": 2, "solo": "Areia Fofa", "nspt": 6},
+        {"prof_m": 3, "solo": "Areia Média a Compacta", "nspt": 9},
+        {"prof_m": 4, "solo": "Areia Média a Compacta", "nspt": 11},
+        {"prof_m": 5, "solo": "Areia Média a Compacta", "nspt": 14},
+        {"prof_m": 6, "solo": "Areia Média a Compacta", "nspt": 18},
+        {"prof_m": 7, "solo": "Areia Muito Compacta / Impenetrável", "nspt": 23},
+        {"prof_m": 8, "solo": "Areia Muito Compacta / Impenetrável", "nspt": 29},
+        {"prof_m": 9, "solo": "Areia Muito Compacta / Impenetrável", "nspt": 36},
+        {"prof_m": 10, "solo": "Areia Muito Compacta / Impenetrável", "nspt": 42},
+    ],
+    "Argila Mole + Camada Firme em Profundidade (NA 1,5m)": [
+        {"prof_m": 1, "solo": "Aterro / Entulho", "nspt": 2},
+        {"prof_m": 2, "solo": "Argila Mole / Orgânica", "nspt": 2},
+        {"prof_m": 3, "solo": "Argila Mole / Orgânica", "nspt": 3},
+        {"prof_m": 4, "solo": "Argila Mole / Orgânica", "nspt": 3},
+        {"prof_m": 5, "solo": "Argila Média / Arenosa", "nspt": 6},
+        {"prof_m": 6, "solo": "Silte Arenoso", "nspt": 11},
+        {"prof_m": 7, "solo": "Silte Arenoso", "nspt": 16},
+        {"prof_m": 8, "solo": "Areia Média a Compacta", "nspt": 22},
+        {"prof_m": 9, "solo": "Areia Muito Compacta / Impenetrável", "nspt": 32},
+        {"prof_m": 10, "solo": "Areia Muito Compacta / Impenetrável", "nspt": 45},
+    ],
+    "Solo Residual Firme / Saibro (Terreno Alto — NA 6,0m)": [
+        {"prof_m": 1, "solo": "Silte Argiloso", "nspt": 8},
+        {"prof_m": 2, "solo": "Silte Argiloso", "nspt": 13},
+        {"prof_m": 3, "solo": "Silte Arenoso", "nspt": 18},
+        {"prof_m": 4, "solo": "Silte Arenoso", "nspt": 22},
+        {"prof_m": 5, "solo": "Areia Argilosa / Siltosa", "nspt": 26},
+        {"prof_m": 6, "solo": "Areia Argilosa / Siltosa", "nspt": 31},
+        {"prof_m": 7, "solo": "Areia Muito Compacta / Impenetrável", "nspt": 38},
+        {"prof_m": 8, "solo": "Areia Muito Compacta / Impenetrável", "nspt": 48},
+    ],
 }
 
 # 2. VELOCIDADE BÁSICA DO VENTO V0 (ABNT NBR 6123 — ISOPLETAS DO BRASIL)
@@ -152,39 +219,39 @@ CATALOGO_LAJES_VIGOTAS = {
     "Assoalho / Tablado de Madeira Estrutural c/ Barrotes": {"h_cm": 16.0, "peso_pp_kn_m2": 0.95, "vao_max_m": 4.20, "tipo": "Madeira", "ix_cm4_m": 14000.0},
 }
 
-# 7. AÇOS ESTRUTURAIS & PERFIS COMERCIAIS GERDAU / TUBULARES (ABNT NBR 8800)
+# 7. AÇOS ESTRUTURAIS & PERFIS COMERCIAIS GERDAU / TUBULARES (ABNT NBR 8800 — PROPRIEDADES COMPLETAS P/ FLT/FLA/FLM)
 CATALOGO_ACOS_GRAUS = {
-    "ASTM A36 / MR-250 (fy=250 MPa, fu=400 MPa)": {"fy_mpa": 250.0, "fu_mpa": 400.0, "E_mpa": 200000.0, "uso": "Perfis soldados, chapas e uso geral"},
-    "ASTM A572 Gr.50 / AR-350 (fy=345 MPa, fu=450 MPa)": {"fy_mpa": 345.0, "fu_mpa": 450.0, "E_mpa": 200000.0, "uso": "Perfis Gerdau W/HP de alta resistência"},
-    "USI SAC-350 / COR-TEN (fy=350 MPa, fu=500 MPa — Patinável/Litoral)": {"fy_mpa": 350.0, "fu_mpa": 500.0, "E_mpa": 200000.0, "uso": "Excelente resistência à corrosão atmosférica / litoral"},
-    "ASTM A992 (fy=345 MPa, fu=450 MPa — Vigas W)": {"fy_mpa": 345.0, "fu_mpa": 450.0, "E_mpa": 200000.0, "uso": "Vigas laminadas de grandes vãos"},
-    "NBR 7008 ZAR-250 (fy=250 MPa — Galvanizado Dobrado)": {"fy_mpa": 250.0, "fu_mpa": 360.0, "E_mpa": 200000.0, "uso": "Perfis U enrijecidos (Light Steel / Coberturas)"},
+    "ASTM A36 / MR-250 (fy=250 MPa, fu=400 MPa)": {"fy_mpa": 250.0, "fu_mpa": 400.0, "E_mpa": 200000.0, "G_mpa": 77000.0, "uso": "Perfis soldados, chapas e uso geral"},
+    "ASTM A572 Gr.50 / AR-350 (fy=345 MPa, fu=450 MPa)": {"fy_mpa": 345.0, "fu_mpa": 450.0, "E_mpa": 200000.0, "G_mpa": 77000.0, "uso": "Perfis Gerdau W/HP de alta resistência"},
+    "USI SAC-350 / COR-TEN (fy=350 MPa, fu=500 MPa — Patinável/Litoral)": {"fy_mpa": 350.0, "fu_mpa": 500.0, "E_mpa": 200000.0, "G_mpa": 77000.0, "uso": "Excelente resistência à corrosão atmosférica / litoral"},
+    "ASTM A992 (fy=345 MPa, fu=450 MPa — Vigas W)": {"fy_mpa": 345.0, "fu_mpa": 450.0, "E_mpa": 200000.0, "G_mpa": 77000.0, "uso": "Vigas laminadas de grandes vãos"},
+    "NBR 7008 ZAR-250 (fy=250 MPa — Galvanizado Dobrado)": {"fy_mpa": 250.0, "fu_mpa": 360.0, "E_mpa": 200000.0, "G_mpa": 77000.0, "uso": "Perfis U enrijecidos (Light Steel / Coberturas)"},
 }
 
 CATALOGO_PERFIS_ACO = {
-    "W 150 x 13.0 (Viga Leve)": {"d_mm": 148, "bf_mm": 100, "tw_mm": 4.3, "A_cm2": 16.6, "Ix_cm4": 635, "Wx_cm3": 85.8, "Zx_cm3": 96.4, "rx_cm": 6.18, "ry_cm": 2.13, "massa_kg_m": 13.0},
-    "W 150 x 18.0 (Viga/Pilar Leve)": {"d_mm": 153, "bf_mm": 102, "tw_mm": 5.8, "A_cm2": 23.4, "Ix_cm4": 939, "Wx_cm3": 122.8, "Zx_cm3": 139.4, "rx_cm": 6.34, "ry_cm": 2.19, "massa_kg_m": 18.0},
-    "W 150 x 24.0 (Pilar/Viga Resid.)": {"d_mm": 160, "bf_mm": 102, "tw_mm": 6.6, "A_cm2": 31.1, "Ix_cm4": 1384, "Wx_cm3": 173.0, "Zx_cm3": 197.6, "rx_cm": 6.67, "ry_cm": 2.34, "massa_kg_m": 24.0},
-    "W 200 x 19.3 (Viga Padrão 4–5m)": {"d_mm": 203, "bf_mm": 102, "tw_mm": 5.8, "A_cm2": 25.1, "Ix_cm4": 1686, "Wx_cm3": 166.1, "Zx_cm3": 190.6, "rx_cm": 8.19, "ry_cm": 2.14, "massa_kg_m": 19.3},
-    "W 200 x 26.6 (Viga/Pilar Médio)": {"d_mm": 207, "bf_mm": 133, "tw_mm": 5.8, "A_cm2": 34.2, "Ix_cm4": 2611, "Wx_cm3": 252.3, "Zx_cm3": 282.5, "rx_cm": 8.73, "ry_cm": 3.12, "massa_kg_m": 26.6},
-    "W 200 x 35.9 (Pilar Robusto)": {"d_mm": 201, "bf_mm": 165, "tw_mm": 6.2, "A_cm2": 45.7, "Ix_cm4": 3437, "Wx_cm3": 342.0, "Zx_cm3": 379.2, "rx_cm": 8.67, "ry_cm": 4.09, "massa_kg_m": 35.9},
-    "W 250 x 32.7 (Viga Vão 5–7m)": {"d_mm": 258, "bf_mm": 146, "tw_mm": 6.1, "A_cm2": 42.1, "Ix_cm4": 4937, "Wx_cm3": 382.7, "Zx_cm3": 428.5, "rx_cm": 10.83, "ry_cm": 3.40, "massa_kg_m": 32.7},
-    "W 310 x 38.7 (Viga Vão 6–8m)": {"d_mm": 310, "bf_mm": 165, "tw_mm": 5.8, "A_cm2": 49.7, "Ix_cm4": 8581, "Wx_cm3": 553.6, "Zx_cm3": 615.4, "rx_cm": 13.14, "ry_cm": 3.85, "massa_kg_m": 38.7},
-    "W 360 x 44.0 (Viga Grande Vão 7–10m)": {"d_mm": 352, "bf_mm": 171, "tw_mm": 6.9, "A_cm2": 57.7, "Ix_cm4": 12258, "Wx_cm3": 696.5, "Zx_cm3": 784.3, "rx_cm": 14.58, "ry_cm": 3.79, "massa_kg_m": 44.0},
-    "W 410 x 53.0 (Viga Transição / Vão 9–12m)": {"d_mm": 403, "bf_mm": 177, "tw_mm": 7.5, "A_cm2": 68.4, "Ix_cm4": 18734, "Wx_cm3": 929.7, "Zx_cm3": 1052.0, "rx_cm": 16.55, "ry_cm": 3.86, "massa_kg_m": 53.0},
-    "Tubo Quadrado 150x150x4.75mm (Pilar Metalon)": {"d_mm": 150, "bf_mm": 150, "tw_mm": 9.5, "A_cm2": 27.2, "Ix_cm4": 950, "Wx_cm3": 126.7, "Zx_cm3": 148.0, "rx_cm": 5.91, "ry_cm": 5.91, "massa_kg_m": 21.4},
-    "Tubo Quadrado 200x200x6.35mm (Pilar Pesado)": {"d_mm": 200, "bf_mm": 200, "tw_mm": 12.7, "A_cm2": 48.5, "Ix_cm4": 3020, "Wx_cm3": 302.0, "Zx_cm3": 354.0, "rx_cm": 7.89, "ry_cm": 7.89, "massa_kg_m": 38.1},
+    "W 150 x 13.0 (Viga Leve)": {"tipo": "I", "d_mm": 148, "bf_mm": 100, "tw_mm": 4.3, "tf_mm": 4.9, "A_cm2": 16.6, "Ix_cm4": 635, "Iy_cm4": 82, "Wx_cm3": 85.8, "Wy_cm3": 16.4, "Zx_cm3": 96.4, "Zy_cm3": 25.5, "rx_cm": 6.18, "ry_cm": 2.13, "J_cm4": 1.65, "Cw_cm6": 4140, "massa_kg_m": 13.0},
+    "W 150 x 18.0 (Viga/Pilar Leve)": {"tipo": "I", "d_mm": 153, "bf_mm": 102, "tw_mm": 5.8, "tf_mm": 7.1, "A_cm2": 23.4, "Ix_cm4": 939, "Iy_cm4": 126, "Wx_cm3": 122.8, "Wy_cm3": 24.7, "Zx_cm3": 139.4, "Zy_cm3": 38.5, "rx_cm": 6.34, "ry_cm": 2.19, "J_cm4": 4.34, "Cw_cm6": 6670, "massa_kg_m": 18.0},
+    "W 150 x 24.0 (Pilar/Viga Resid.)": {"tipo": "I", "d_mm": 160, "bf_mm": 102, "tw_mm": 6.6, "tf_mm": 10.3, "A_cm2": 31.1, "Ix_cm4": 1384, "Iy_cm4": 183, "Wx_cm3": 173.0, "Wy_cm3": 35.9, "Zx_cm3": 197.6, "Zy_cm3": 55.8, "rx_cm": 6.67, "ry_cm": 2.34, "J_cm4": 11.1, "Cw_cm6": 10200, "massa_kg_m": 24.0},
+    "W 200 x 19.3 (Viga Padrão 4–5m)": {"tipo": "I", "d_mm": 203, "bf_mm": 102, "tw_mm": 5.8, "tf_mm": 6.5, "A_cm2": 25.1, "Ix_cm4": 1686, "Iy_cm4": 116, "Wx_cm3": 166.1, "Wy_cm3": 22.7, "Zx_cm3": 190.6, "Zy_cm3": 35.9, "rx_cm": 8.19, "ry_cm": 2.14, "J_cm4": 4.02, "Cw_cm6": 11100, "massa_kg_m": 19.3},
+    "W 200 x 26.6 (Viga/Pilar Médio)": {"tipo": "I", "d_mm": 207, "bf_mm": 133, "tw_mm": 5.8, "tf_mm": 8.4, "A_cm2": 34.2, "Ix_cm4": 2611, "Iy_cm4": 330, "Wx_cm3": 252.3, "Wy_cm3": 49.6, "Zx_cm3": 282.5, "Zy_cm3": 75.9, "rx_cm": 8.73, "ry_cm": 3.12, "J_cm4": 7.65, "Cw_cm6": 32500, "massa_kg_m": 26.6},
+    "W 200 x 35.9 (Pilar Robusto)": {"tipo": "I", "d_mm": 201, "bf_mm": 165, "tw_mm": 6.2, "tf_mm": 10.2, "A_cm2": 45.7, "Ix_cm4": 3437, "Iy_cm4": 764, "Wx_cm3": 342.0, "Wy_cm3": 92.6, "Zx_cm3": 379.2, "Zy_cm3": 141.0, "rx_cm": 8.67, "ry_cm": 4.09, "J_cm4": 14.6, "Cw_cm6": 69800, "massa_kg_m": 35.9},
+    "W 250 x 32.7 (Viga Vão 5–7m)": {"tipo": "I", "d_mm": 258, "bf_mm": 146, "tw_mm": 6.1, "tf_mm": 9.1, "A_cm2": 42.1, "Ix_cm4": 4937, "Iy_cm4": 473, "Wx_cm3": 382.7, "Wy_cm3": 64.8, "Zx_cm3": 428.5, "Zy_cm3": 99.6, "rx_cm": 10.83, "ry_cm": 3.40, "J_cm4": 10.8, "Cw_cm6": 73200, "massa_kg_m": 32.7},
+    "W 310 x 38.7 (Viga Vão 6–8m)": {"tipo": "I", "d_mm": 310, "bf_mm": 165, "tw_mm": 5.8, "tf_mm": 9.7, "A_cm2": 49.7, "Ix_cm4": 8581, "Iy_cm4": 727, "Wx_cm3": 553.6, "Wy_cm3": 88.1, "Zx_cm3": 615.4, "Zy_cm3": 134.9, "rx_cm": 13.14, "ry_cm": 3.85, "J_cm4": 13.7, "Cw_cm6": 164000, "massa_kg_m": 38.7},
+    "W 360 x 44.0 (Viga Grande Vão 7–10m)": {"tipo": "I", "d_mm": 352, "bf_mm": 171, "tw_mm": 6.9, "tf_mm": 9.8, "A_cm2": 57.7, "Ix_cm4": 12258, "Iy_cm4": 818, "Wx_cm3": 696.5, "Wy_cm3": 95.7, "Zx_cm3": 784.3, "Zy_cm3": 148.0, "rx_cm": 14.58, "ry_cm": 3.79, "J_cm4": 17.6, "Cw_cm6": 238000, "massa_kg_m": 44.0},
+    "W 410 x 53.0 (Viga Transição / Vão 9–12m)": {"tipo": "I", "d_mm": 403, "bf_mm": 177, "tw_mm": 7.5, "tf_mm": 10.9, "A_cm2": 68.4, "Ix_cm4": 18734, "Iy_cm4": 1009, "Wx_cm3": 929.7, "Wy_cm3": 114.0, "Zx_cm3": 1052.0, "Zy_cm3": 177.2, "rx_cm": 16.55, "ry_cm": 3.86, "J_cm4": 24.4, "Cw_cm6": 387000, "massa_kg_m": 53.0},
+    "Tubo Quadrado 150x150x4.75mm (Pilar Metalon)": {"tipo": "TUBO", "d_mm": 150, "bf_mm": 150, "tw_mm": 9.5, "tf_mm": 4.75, "A_cm2": 27.2, "Ix_cm4": 950, "Iy_cm4": 950, "Wx_cm3": 126.7, "Wy_cm3": 126.7, "Zx_cm3": 148.0, "Zy_cm3": 148.0, "rx_cm": 5.91, "ry_cm": 5.91, "J_cm4": 1480.0, "Cw_cm6": 0.0, "massa_kg_m": 21.4},
+    "Tubo Quadrado 200x200x6.35mm (Pilar Pesado)": {"tipo": "TUBO", "d_mm": 200, "bf_mm": 200, "tw_mm": 12.7, "tf_mm": 6.35, "A_cm2": 48.5, "Ix_cm4": 3020, "Iy_cm4": 3020, "Wx_cm3": 302.0, "Wy_cm3": 302.0, "Zx_cm3": 354.0, "Zy_cm3": 354.0, "rx_cm": 7.89, "ry_cm": 7.89, "J_cm4": 4720.0, "Cw_cm6": 0.0, "massa_kg_m": 38.1},
 }
 
-# 8. MADEIRAS ESTRUTURAIS BRASILEIRAS & MLC (ABNT NBR 7190:2022)
+# 8. MADEIRAS ESTRUTURAIS BRASILEIRAS & MLC (ABNT NBR 7190:2022 — COM fc90k E Ec0,05)
 CATALOGO_MADEIRAS = {
-    "Pinus Autoclavado (Conífera C25)": {"classe": "C25", "fc0k_mpa": 25.0, "fmk_mpa": 25.0, "fv0k_mpa": 4.0, "Ec0m_mpa": 10000.0, "dens_kg_m3": 550.0},
-    "Eucalipto Citriodora / Grandis (Dicot. D30)": {"classe": "D30", "fc0k_mpa": 30.0, "fmk_mpa": 30.0, "fv0k_mpa": 5.0, "Ec0m_mpa": 13500.0, "dens_kg_m3": 750.0},
-    "Angelim-Pedra / Garapa (Dicot. D40)": {"classe": "D40", "fc0k_mpa": 40.0, "fmk_mpa": 40.0, "fv0k_mpa": 6.0, "Ec0m_mpa": 15500.0, "dens_kg_m3": 830.0},
-    "Itaúba / Maçaranduba (Dicot. D50)": {"classe": "D50", "fc0k_mpa": 50.0, "fmk_mpa": 50.0, "fv0k_mpa": 7.0, "Ec0m_mpa": 18500.0, "dens_kg_m3": 960.0},
-    "Cumaru / Ipê (Dicot. D60 — Altíssima Resistência)": {"classe": "D60", "fc0k_mpa": 60.0, "fmk_mpa": 60.0, "fv0k_mpa": 8.0, "Ec0m_mpa": 21500.0, "dens_kg_m3": 1050.0},
-    "MLC — Madeira Laminada Colada (GL28h)": {"classe": "GL28h", "fc0k_mpa": 28.0, "fmk_mpa": 28.0, "fv0k_mpa": 3.5, "Ec0m_mpa": 12600.0, "dens_kg_m3": 480.0},
-    "MLC — Madeira Laminada Colada Alta (GL32h)": {"classe": "GL32h", "fc0k_mpa": 32.0, "fmk_mpa": 32.0, "fv0k_mpa": 4.0, "Ec0m_mpa": 14200.0, "dens_kg_m3": 520.0},
+    "Pinus Autoclavado (Conífera C25)": {"classe": "C25", "fc0k_mpa": 25.0, "fmk_mpa": 25.0, "fv0k_mpa": 4.0, "fc90k_mpa": 2.5, "Ec0m_mpa": 10000.0, "Ec0_05_mpa": 7000.0, "dens_kg_m3": 550.0},
+    "Eucalipto Citriodora / Grandis (Dicot. D30)": {"classe": "D30", "fc0k_mpa": 30.0, "fmk_mpa": 30.0, "fv0k_mpa": 5.0, "fc90k_mpa": 7.5, "Ec0m_mpa": 13500.0, "Ec0_05_mpa": 9450.0, "dens_kg_m3": 750.0},
+    "Angelim-Pedra / Garapa (Dicot. D40)": {"classe": "D40", "fc0k_mpa": 40.0, "fmk_mpa": 40.0, "fv0k_mpa": 6.0, "fc90k_mpa": 9.5, "Ec0m_mpa": 15500.0, "Ec0_05_mpa": 10850.0, "dens_kg_m3": 830.0},
+    "Itaúba / Maçaranduba (Dicot. D50)": {"classe": "D50", "fc0k_mpa": 50.0, "fmk_mpa": 50.0, "fv0k_mpa": 7.0, "fc90k_mpa": 11.5, "Ec0m_mpa": 18500.0, "Ec0_05_mpa": 12950.0, "dens_kg_m3": 960.0},
+    "Cumaru / Ipê (Dicot. D60 — Altíssima Resistência)": {"classe": "D60", "fc0k_mpa": 60.0, "fmk_mpa": 60.0, "fv0k_mpa": 8.0, "fc90k_mpa": 14.0, "Ec0m_mpa": 21500.0, "Ec0_05_mpa": 15050.0, "dens_kg_m3": 1050.0},
+    "MLC — Madeira Laminada Colada (GL28h)": {"classe": "GL28h", "fc0k_mpa": 28.0, "fmk_mpa": 28.0, "fv0k_mpa": 3.5, "fc90k_mpa": 3.0, "Ec0m_mpa": 12600.0, "Ec0_05_mpa": 10500.0, "dens_kg_m3": 480.0},
+    "MLC — Madeira Laminada Colada Alta (GL32h)": {"classe": "GL32h", "fc0k_mpa": 32.0, "fmk_mpa": 32.0, "fv0k_mpa": 4.0, "fc90k_mpa": 3.5, "Ec0m_mpa": 14200.0, "Ec0_05_mpa": 11800.0, "dens_kg_m3": 520.0},
 }
 
 SECOES_COMERCIAIS_MADEIRA = [
