@@ -1851,18 +1851,163 @@ def exportar_maquete_ifc4(dados: dict, cfg_global: dict, modelo_3d: dict) -> byt
                 nome_m = normalizar_texto(mov_n.get("nome", mov_n["id"]))
                 elementos.append(add(f"IFCFURNISHINGELEMENT('{_ifc_guid()}',#{owner},'{nome_m}',$,$,#{pl_m},#{pds_m},$)"))
 
-    # Escadas (IFCSTAIR), Rampas (IFCRAMP) e Piscinas (IFCSLAB)
-    for ch_i, ifc_cls, nome_i, enum_i in (
-        ("escadas", "IFCSTAIR", "Escadas_Parametricas", ".STRAIGHT_RUN_STAIR."),
-        ("rampas", "IFCRAMP", "Rampas_NBR9050", ".STRAIGHT_RUN_RAMP."),
-        ("piscinas", "IFCSLAB", "Piscinas_Deck", ".BASESLAB."),
-    ):
-        faces_i = []
-        for vm, qm in malhas.get(ch_i, []):
-            faces_i.extend(_malha_para_faces_3d(vm, qm))
-        pl_i, pds_i = criar_superficie_faces(faces_i)
-        if pl_i and pds_i:
-            elementos.append(add(f"{ifc_cls}('{_ifc_guid()}',#{owner},'{nome_i}',$,$,#{pl_i},#{pds_i},$,{enum_i})"))
+    # Recortes Automáticos na Laje Superior (IFCOPENINGELEMENT + IFCRELVOIDSELEMENT)
+    if slab_s_id and mesp is not None and hasattr(mesp, "obter_poligonos_recorte_laje_superior"):
+        try:
+            for rc in mesp.obter_poligonos_recorte_laje_superior(dados, cfg_global):
+                pg_rc = rc.get("polygon")
+                if pg_rc is None or pg_rc.is_empty:
+                    continue
+                bx0_r, by0_r, bx1_r, by1_r = pg_rc.bounds
+                pl_op, pds_op = criar_extrusao_retangular(
+                    0.5 * (bx0_r + bx1_r), 0.5 * (by0_r + by1_r),
+                    z_laje - 0.02, max(0.2, bx1_r - bx0_r), max(0.2, by1_r - by0_r),
+                    float(cfg_global.get("espessura_laje_sup", 0.12)) + 0.04, 0.0,
+                )
+                if pl_op and pds_op:
+                    op_id = add(f"IFCOPENINGELEMENT('{_ifc_guid()}',#{owner},'{normalizar_texto(rc.get('nome', 'Vao_Laje'))}',$,$,#{pl_op},#{pds_op},$,.OPENING.)")
+                    add(f"IFCRELVOIDSELEMENT('{_ifc_guid()}',#{owner},$,$,#{slab_s_id},#{op_id})")
+        except Exception:
+            pass
+
+    def _anexar_qto_e_pset_ifc(ent_id: int, qto_nome: str, quantidades: list[tuple[str, str, float]], pset_nome: str, props: list[tuple[str, str]], mat_nome: str = ""):
+        q_ids = []
+        for q_cls, q_lbl, q_val in quantidades:
+            if q_cls == "COUNT":
+                q_ids.append(add(f"IFCQUANTITYCOUNT('{q_lbl}',$,$,{int(round(q_val))},$)"))
+            elif q_cls == "LENGTH":
+                q_ids.append(add(f"IFCQUANTITYLENGTH('{q_lbl}',$,$,{float(q_val):.4f},$)"))
+            elif q_cls == "AREA":
+                q_ids.append(add(f"IFCQUANTITYAREA('{q_lbl}',$,$,{float(q_val):.4f},$)"))
+            elif q_cls == "VOLUME":
+                q_ids.append(add(f"IFCQUANTITYVOLUME('{q_lbl}',$,$,{float(q_val):.4f},$)"))
+            elif q_cls == "WEIGHT":
+                q_ids.append(add(f"IFCQUANTITYWEIGHT('{q_lbl}',$,$,{float(q_val):.2f},$)"))
+        if q_ids:
+            qset = add(f"IFCELEMENTQUANTITY('{_ifc_guid()}',#{owner},'{qto_nome}',$,$,({','.join(f'#{x}' for x in q_ids)}))")
+            add(f"IFCRELDEFINESBYPROPERTIES('{_ifc_guid()}',#{owner},$,$,(#{ent_id}),#{qset})")
+        p_ids = []
+        for p_k, p_v in props:
+            val_limpo = str(p_v).replace("'", "")[:64]
+            p_ids.append(add(f"IFCPROPERTYSINGLEVALUE('{p_k}',$,IFCTEXT('{val_limpo}'),$)"))
+        if p_ids:
+            pset = add(f"IFCPROPERTYSET('{_ifc_guid()}',#{owner},'{pset_nome}',$,({','.join(f'#{x}' for x in p_ids)}))")
+            add(f"IFCRELDEFINESBYPROPERTIES('{_ifc_guid()}',#{owner},$,$,(#{ent_id}),#{pset})")
+        if mat_nome:
+            mat_id = add(f"IFCMATERIAL('{str(mat_nome).replace(chr(39), '')[:48]}',$,$)")
+            add(f"IFCRELASSOCIATESMATERIAL('{_ifc_guid()}',#{owner},$,$,(#{ent_id}),#{mat_id})")
+
+    # Escadas Individualizadas em IFC4 (IFCSTAIR + IFCSTAIRFLIGHT + IFCSLAB .LANDING. + IFCBEAM + IFCRAILING + Qto_StairBaseQuantities)
+    if mesp is not None and hasattr(mesp, "gerar_malhas_3d_escada_detalhada"):
+        for idx_es, esc_raw in enumerate(dados.get("escadas", []) or [], start=1):
+            if not esc_raw.get("ativo", True):
+                continue
+            esc_n = mesp.normalizar_escada(dict(esc_raw), idx=idx_es)
+            q_es = mesp.calcular_quantitativos_escada_ifc(esc_n, cfg_global)
+            det_es = mesp.gerar_malhas_3d_escada_detalhada(esc_n)
+            pl_st = add(f"IFCLOCALPLACEMENT(#{pl_bldg},#{ax_w})")
+            st_id = add(f"IFCSTAIR('{_ifc_guid()}',#{owner},'{normalizar_texto(esc_n['id'])}','{normalizar_texto(esc_n['nome'])}',$,#{pl_st},$,$,{q_es['ifc_enum']})")
+            elementos.append(st_id)
+            filhos_st = []
+            for ch_sub, cls_sub, nm_sub, en_sub in (
+                ("flight", "IFCSTAIRFLIGHT", f"{esc_n['id']}_Lance", ".SPIRAL." if "Espiral" in esc_n["tipo"] else ".STRAIGHT."),
+                ("landings", "IFCSLAB", f"{esc_n['id']}_Patamar", ".LANDING."),
+                ("structure", "IFCBEAM", f"{esc_n['id']}_Sustentacao", ".BEAM."),
+                ("railings", "IFCRAILING", f"{esc_n['id']}_Corrimao", ".HANDRAIL."),
+            ):
+                f_sub = []
+                for vm, qm in det_es.get(ch_sub, []):
+                    f_sub.extend(_malha_para_faces_3d(vm, qm))
+                pl_sb, pds_sb = criar_superficie_faces(f_sub)
+                if pl_sb and pds_sb:
+                    if cls_sub == "IFCSTAIRFLIGHT":
+                        fid = add(f"IFCSTAIRFLIGHT('{_ifc_guid()}',#{owner},'{normalizar_texto(nm_sub)}',$,$,#{pl_sb},#{pds_sb},$,{q_es['num_degraus']},{q_es['num_degraus']},{q_es['espelho_m']:.4f},{q_es['piso_m']:.4f},{en_sub})")
+                    else:
+                        fid = add(f"{cls_sub}('{_ifc_guid()}',#{owner},'{normalizar_texto(nm_sub)}',$,$,#{pl_sb},#{pds_sb},$,{en_sub})")
+                    filhos_st.append(fid)
+            if filhos_st:
+                add(f"IFCRELAGGREGATES('{_ifc_guid()}',#{owner},$,$,#{st_id},({','.join(f'#{x}' for x in filhos_st)}))")
+            _anexar_qto_e_pset_ifc(
+                st_id,
+                "Qto_StairBaseQuantities",
+                [
+                    ("COUNT", "NumberOfRiser", q_es["num_degraus"]),
+                    ("LENGTH", "Length", q_es["comp_inclinado_m"]),
+                    ("LENGTH", "HandrailLength", q_es["comp_corrimao_m"]),
+                    ("AREA", "TreadArea", q_es["area_pisos_m2"]),
+                    ("AREA", "RiserArea", q_es["area_espelhos_m2"]),
+                    ("AREA", "LandingArea", q_es["area_patamares_m2"]),
+                    ("AREA", "OpeningArea", q_es["area_recorte_laje_m2"]),
+                    ("VOLUME", "GrossVolume", q_es["volume_material_m3"]),
+                    ("WEIGHT", "SteelWeightKg", q_es["peso_aco_kg"]),
+                ],
+                "Pset_StairCommon",
+                [
+                    ("TipoEscada", esc_n["tipo"]),
+                    ("Material", esc_n["material"]),
+                    ("SistemaSustentacao", esc_n["sistema_sustentacao"]),
+                    ("ComEspelho", "Sim" if esc_n["com_espelho"] else "Nao (Vazada)"),
+                    ("LadoCorrimao", esc_n["lado_corrimao"]),
+                    ("GuardaCorpo", esc_n["tipo_guarda_corpo"]),
+                    ("Blondel", f"{q_es['blondel_m']:.3f} m"),
+                ],
+                mat_nome=esc_n["material"],
+            )
+
+        # Rampas Individualizadas em IFC4 (IFCRAMP + IFCRAMPFLIGHT + IFCSLAB .LANDING. + IFCRAILING + Qto_RampBaseQuantities)
+        for idx_rm, rmp_raw in enumerate(dados.get("rampas", []) or [], start=1):
+            if not rmp_raw.get("ativo", True):
+                continue
+            rmp_n = mesp.normalizar_rampa(dict(rmp_raw), idx=idx_rm)
+            q_rm = mesp.calcular_quantitativos_rampa_ifc(rmp_n, cfg_global)
+            det_rm = mesp.gerar_malhas_3d_rampa_detalhada(rmp_n)
+            pl_rm = add(f"IFCLOCALPLACEMENT(#{pl_bldg},#{ax_w})")
+            rm_id = add(f"IFCRAMP('{_ifc_guid()}',#{owner},'{normalizar_texto(rmp_n['id'])}','{normalizar_texto(rmp_n['nome'])}',$,#{pl_rm},$,$,{q_rm['ifc_enum']})")
+            elementos.append(rm_id)
+            filhos_rm = []
+            for ch_sub, cls_sub, nm_sub, en_sub in (
+                ("flight", "IFCRAMPFLIGHT", f"{rmp_n['id']}_Rampa", ".STRAIGHT."),
+                ("landings", "IFCSLAB", f"{rmp_n['id']}_Patamar", ".LANDING."),
+                ("railings", "IFCRAILING", f"{rmp_n['id']}_Corrimao", ".HANDRAIL."),
+            ):
+                f_sub = []
+                for vm, qm in det_rm.get(ch_sub, []):
+                    f_sub.extend(_malha_para_faces_3d(vm, qm))
+                pl_sb, pds_sb = criar_superficie_faces(f_sub)
+                if pl_sb and pds_sb:
+                    filhos_rm.append(add(f"{cls_sub}('{_ifc_guid()}',#{owner},'{normalizar_texto(nm_sub)}',$,$,#{pl_sb},#{pds_sb},$,{en_sub})"))
+            if filhos_rm:
+                add(f"IFCRELAGGREGATES('{_ifc_guid()}',#{owner},$,$,#{rm_id},({','.join(f'#{x}' for x in filhos_rm)}))")
+            _anexar_qto_e_pset_ifc(
+                rm_id,
+                "Qto_RampBaseQuantities",
+                [
+                    ("LENGTH", "Length", q_rm["comp_total_m"]),
+                    ("LENGTH", "HandrailLength", q_rm["comp_corrimao_m"]),
+                    ("AREA", "GrossFloorArea", q_rm["area_piso_total_m2"]),
+                    ("AREA", "LandingArea", q_rm["area_patamares_m2"]),
+                    ("AREA", "OpeningArea", q_rm["area_recorte_laje_m2"]),
+                    ("VOLUME", "GrossVolume", q_rm["volume_material_m3"]),
+                    ("WEIGHT", "SteelWeightKg", q_rm["peso_aco_kg"]),
+                ],
+                "Pset_RampCommon",
+                [
+                    ("TipoRampa", rmp_n["tipo"]),
+                    ("InclinacaoPct", f"{q_rm['inclinacao_pct']:.2f}%"),
+                    ("Material", rmp_n["material"]),
+                    ("SistemaSustentacao", rmp_n["sistema_sustentacao"]),
+                    ("LadoCorrimao", rmp_n["lado_corrimao"]),
+                ],
+                mat_nome=rmp_n["material"],
+            )
+
+    # Piscinas (IFCSLAB .BASESLAB.)
+    faces_pisc = []
+    for vm, qm in malhas.get("piscinas", []):
+        faces_pisc.extend(_malha_para_faces_3d(vm, qm))
+    pl_pi, pds_pi = criar_superficie_faces(faces_pisc)
+    if pl_pi and pds_pi:
+        elementos.append(add(f"IFCSLAB('{_ifc_guid()}',#{owner},'Piscinas_Deck',$,$,#{pl_pi},#{pds_pi},$,.BASESLAB.)"))
 
     # Humanização 3D (IFCFURNISHINGELEMENT — Camas, Sofás, Mesas, Plantas, Eletros)
     faces_hm = []

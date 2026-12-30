@@ -51,6 +51,8 @@ from abas import aba_esquadrias as ui_esq
 from abas import aba_gesso_luz as ui_gesso
 from abas import aba_planta_refletida_teto as ui_rcp
 from abas import aba_cftv as ui_cftv
+from abas import aba_fundacao_estrutura as ui_estrutura
+from abas import aba_terraplanagem as ui_terraplanagem
 from abas import aba_hidraulica as ui_hidro
 from abas import aba_humanizacao as ui_hum
 from abas import aba_hvac_analises as ui_hvac
@@ -3173,7 +3175,7 @@ def _render_aba_export_inline():
 MACRO_MODULOS = [
     "🏛️ 1. Arquitetura & Legal",
     "🛋️ 2. Interiores & Humanização",
-    "⚡ 3. Engenharia MEP",
+    "⚡ 3. Engenharia (MEP, Estrutura & Terra)",
     "🚶 4. Passeio 3D & Simulações",
     "📋 5. QA BIM, Revisões & Custos",
     "📐 6. Pranchas & Exportação",
@@ -3247,12 +3249,18 @@ elif macro_sel == MACRO_MODULOS[1]:
         pschema.executar_aba_segura(st, "Planta Refletida de Teto (RCP)", ui_rcp.renderizar_aba_planta_refletida_teto, dados, cfg, mdxf, _limpar_cache_lotes)
 
 elif macro_sel == MACRO_MODULOS[2]:
-    t_ele, t_hid, t_ac, t_cftv = st.tabs([
+    t_est, t_ter, t_ele, t_hid, t_ac, t_cftv = st.tabs([
+        "🏗️ Fundação & Estrutura",
+        "🚜 Terraplanagem",
         "⚡ Elétrica & NBR 5410",
         "💧 Hidráulica (AF / AQ / ESG / AP)",
         "❄️ AC & Análises (Lux / BTU)",
         "📹 Câmeras & CFTV",
     ])
+    with t_est:
+        pschema.executar_aba_segura(st, "Fundação & Estrutura", ui_estrutura.renderizar_aba_fundacao_estrutura, dados, cfg, _limpar_cache_lotes)
+    with t_ter:
+        pschema.executar_aba_segura(st, "Terraplanagem", ui_terraplanagem.renderizar_aba_terraplanagem, dados, cfg, _limpar_cache_lotes)
     with t_ele:
         pschema.executar_aba_segura(st, "Elétrica & NBR 5410", ui_ele_nbr.renderizar_aba_eletrica_nbr5410, dados, cfg, _limpar_cache_lotes)
     with t_hid:
