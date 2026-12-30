@@ -592,6 +592,15 @@ _TEMPLATE_HTML_RCP = r"""
           p.push(`<rect x="${(-2.8*u).toFixed(3)}" y="${(-24*u).toFixed(3)}" width="${(5.6*u).toFixed(3)}" height="${(20*u).toFixed(3)}" rx="${(2*u).toFixed(3)}" fill="rgba(56,189,248,0.35)" stroke="#38bdf8" stroke-width="${(1.4*u).toFixed(4)}" transform="rotate(${rot + aDeg})" />`);
         }
         p.push(`<circle cx="0" cy="0" r="${rB*0.65}" fill="rgba(250,204,21,0.35)" stroke="${corB}" stroke-width="${(2.0*u).toFixed(4)}" />`);
+      } else if (sub === 'exaustor_banheiro') {
+        const sE = (sel ? 10.5 : 8.5) * u;
+        const corEx = sel ? corB : '#22d3ee';
+        p.push(`<rect x="${(-sE).toFixed(3)}" y="${(-sE).toFixed(3)}" width="${(2*sE).toFixed(3)}" height="${(2*sE).toFixed(3)}" rx="${(1.6*u).toFixed(3)}" fill="rgba(34,211,238,0.22)" stroke="${corEx}" stroke-width="${(2.0*u).toFixed(4)}" />`);
+        p.push(`<circle cx="0" cy="0" r="${(sE*0.68).toFixed(3)}" fill="rgba(14,116,144,0.35)" stroke="${corEx}" stroke-width="${(1.3*u).toFixed(4)}" />`);
+        for (const aDeg of [35, 125, 215, 305]) {
+          p.push(`<line x1="0" y1="0" x2="${(sE*0.64).toFixed(3)}" y2="0" stroke="${corEx}" stroke-width="${(1.4*u).toFixed(4)}" transform="rotate(${rot + aDeg})" />`);
+        }
+        p.push(`<text x="0" y="${(-sE - 3*u).toFixed(3)}" fill="${corEx}" font-size="${(6.8*u).toFixed(4)}" font-weight="bold" text-anchor="middle">EX</text>`);
       } else if (sub === 'refletor_quintal') {
         p.push(`<g transform="rotate(${rot})">`);
         p.push(`<polygon points="0,0 ${(24*u).toFixed(3)},${(-11*u).toFixed(3)} ${(24*u).toFixed(3)},${(11*u).toFixed(3)}" fill="rgba(250,204,21,0.22)" stroke="${corB}" stroke-width="${(1.1*u).toFixed(4)}" stroke-dasharray="${(3*u).toFixed(4)} ${(2*u).toFixed(4)}" />`);
@@ -714,7 +723,7 @@ _TEMPLATE_HTML_RCP = r"""
       quadro_id: pDoc.getElementById('rcp-m-qdr').value,
       circuito: pDoc.getElementById('rcp-m-circ').value,
       potencia_w: parseFloat(pDoc.getElementById('rcp-m-pot').value) || 7.0,
-      fluxo_lm: parseFloat(pDoc.getElementById('rcp-m-flx').value) || 560.0,
+      fluxo_lm: (function(){ const v = parseFloat(pDoc.getElementById('rcp-m-flx').value); return Number.isFinite(v) && v >= 0 ? v : 560.0; })(),
       temp_cor: pDoc.getElementById('rcp-m-cor').value,
       tensao: pDoc.getElementById('rcp-m-ten').value,
       qtd_no_ponto: parseInt(pDoc.getElementById('rcp-m-qtd').value || '1', 10) || 1,
@@ -1127,7 +1136,7 @@ _TEMPLATE_HTML_RCP = r"""
         <button onclick="window.__rcpFecharModal()" style="background:transparent;border:none;color:#94a3b8;font-size:19px;cursor:pointer;">✖</button>
       </div>
       <div style="margin-bottom:8px;">
-        <label style="display:block;font-size:11px;color:#cbd5e1;margin-bottom:2px;">Modelo (inclui Ventilador de Teto e Refletores Quintal):</label>
+        <label style="display:block;font-size:11px;color:#cbd5e1;margin-bottom:2px;">Modelo (inclui Ventilador de Teto, Exaustor de Banheiro e Refletores Quintal):</label>
         <select id="rcp-m-mod" onchange="window.__rcpSyncModeloModal()" style="width:100%;background:#1e293b;color:#fff;border:1px solid #facc15;border-radius:6px;padding:6px;">
           ${optsHtml(DATA.modelos, il.modelo)}
         </select>
@@ -1295,7 +1304,7 @@ _TEMPLATE_HTML_RCP = r"""
       quadro_id: pDoc.getElementById('rcp-b-qdr').value,
       circuito: pDoc.getElementById('rcp-b-circ').value,
       potencia_w: parseFloat(pDoc.getElementById('rcp-b-pot').value) || 7.0,
-      fluxo_lm: parseFloat(pDoc.getElementById('rcp-b-flx').value) || 560.0,
+      fluxo_lm: (function(){ const v = parseFloat(pDoc.getElementById('rcp-b-flx').value); return Number.isFinite(v) && v >= 0 ? v : 560.0; })(),
       temp_cor: pDoc.getElementById('rcp-b-cor').value,
       tensao: pDoc.getElementById('rcp-b-ten').value,
       qtd_no_ponto: parseInt(pDoc.getElementById('rcp-b-qtd').value || '1', 10) || 1,

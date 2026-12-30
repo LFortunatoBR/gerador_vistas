@@ -269,6 +269,8 @@ def _fluxo_realista_passeio(il: dict) -> tuple[float, float, str]:
     pot_u = max(0.0, float(il.get("potencia_w", 9.0) or 0.0))
     flx_u = max(0.0, float(il.get("fluxo_lm", 0.0) or 0.0))
 
+    if "EXAUST" in mod_u:
+        return flx_u * fator, pot_u * fator, "exaustor"
     if "VENTIL" in mod_u:
         flx_ok = flx_u if flx_u >= 200.0 else 2100.0
         return flx_ok * fator, pot_u * fator, "ventilador"
@@ -639,6 +641,8 @@ def montar_cena_passeio_json(
             ix, iy = float(il.get("cx", 0.0)), float(il.get("cy", 0.0))
             iz = float(il.get("altura_z", z_p_ref + 2.65)) - 0.12
             flx_tot, pot_w, sub_l = _fluxo_realista_passeio(il)
+            if flx_tot <= 1.0:
+                continue
             # Intensidade física calibrada pelo fluxo luminoso real (lm) baseado na potência (W):
             # 500 lm (spot 6-7W) -> ~0.72 | 1200 lm (14W) -> ~1.18 | 2100 lm (plafon 24W) -> ~1.62 | 4500 lm (refletor 50W) -> ~2.45
             int_real = round(max(0.35, min(2.90, 0.32 + (flx_tot / 1450.0) ** 0.78 * 1.10)), 2)
