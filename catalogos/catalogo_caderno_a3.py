@@ -14,7 +14,7 @@ Calibrado segundo os padrões gráficos dos cadernos executivos profissionais de
 import datetime
 
 # ==============================================================================
-# DIMENSÕES A3 PAISAGEM (ABNT NBR 16752:2020) EM MILÍMETROS
+# FORMATOS DE FOLHA ABNT NBR 16752:2020 (A3, A2, A1 e A0 PAISAGEM) EM MILÍMETROS
 # ==============================================================================
 A3_LARG_MM = 420.0
 A3_ALT_MM = 297.0
@@ -27,16 +27,104 @@ CARIMBO_LARG_MM = 178.0
 CARIMBO_ALT_MM = 48.0
 LEGENDA_LARG_MM = 86.0
 
+ORDEM_FORMATOS_ABNT = ["A3", "A2", "A1", "A0"]
+
+FORMATOS_FOLHA_ABNT = {
+    "A3": {
+        "nome": "A3 (420 × 297 mm)",
+        "larg_mm": 420.0,
+        "alt_mm": 297.0,
+        "margem_esq": 25.0,
+        "margem_dir": 10.0,
+        "margem_sup": 10.0,
+        "margem_inf": 10.0,
+        "dobras_x": [135.0, 232.0],
+        "dobras_y": [],
+    },
+    "A2": {
+        "nome": "A2 (594 × 420 mm)",
+        "larg_mm": 594.0,
+        "alt_mm": 420.0,
+        "margem_esq": 25.0,
+        "margem_dir": 10.0,
+        "margem_sup": 10.0,
+        "margem_inf": 10.0,
+        "dobras_x": [210.0, 409.0],
+        "dobras_y": [297.0],
+    },
+    "A1": {
+        "nome": "A1 (841 × 594 mm)",
+        "larg_mm": 841.0,
+        "alt_mm": 594.0,
+        "margem_esq": 25.0,
+        "margem_dir": 10.0,
+        "margem_sup": 10.0,
+        "margem_inf": 10.0,
+        "dobras_x": [210.0, 395.0, 656.0],
+        "dobras_y": [297.0],
+    },
+    "A0": {
+        "nome": "A0 (1189 × 841 mm)",
+        "larg_mm": 1189.0,
+        "alt_mm": 841.0,
+        "margem_esq": 25.0,
+        "margem_dir": 10.0,
+        "margem_sup": 10.0,
+        "margem_inf": 10.0,
+        "dobras_x": [210.0, 395.0, 580.0, 765.0, 1004.0],
+        "dobras_y": [297.0, 594.0],
+    },
+}
+
+MODOS_AJUSTE_FOLHA = [
+    "Priorizar Escala (Aumentar Folha A3 ➔ A0 se não couber)",
+    "Priorizar Folha (Ajustar Escala p/ Caber na Folha)",
+    "Folha Fixa Manual (Sem Troca de Formato)",
+]
+
+# ==============================================================================
+# TIPOGRAFIA ANOTATIVA ABNT NBR 16861 / ISO 3098 (ALTURAS MAIÚSCULAS EM MM NO PAPEL)
+# ==============================================================================
+PRESETS_TIPOGRAFIA_ABNT = {
+    "ABNT Padrão (NBR 16861 — 1,8 a 2,5 mm)": {
+        "ambientes_mm": 2.2,
+        "subtitulo_amb_mm": 1.8,
+        "cotas_mm": 2.0,
+        "simbolos_mm": 1.8,
+        "titulos_mm": 3.5,
+        "tabelas_mm": 1.8,
+    },
+    "ABNT Conforto / Folha Grande (2,0 a 3,0 mm)": {
+        "ambientes_mm": 2.6,
+        "subtitulo_amb_mm": 2.0,
+        "cotas_mm": 2.4,
+        "simbolos_mm": 2.0,
+        "titulos_mm": 4.0,
+        "tabelas_mm": 2.0,
+    },
+    "Compacto A3 (1,3 a 1,8 mm)": {
+        "ambientes_mm": 1.5,
+        "subtitulo_amb_mm": 1.25,
+        "cotas_mm": 1.45,
+        "simbolos_mm": 1.25,
+        "titulos_mm": 2.4,
+        "tabelas_mm": 1.5,
+    },
+    "Personalizado (Manual em mm)": None,
+}
+
 # ==============================================================================
 # ESCALAS ARQUITETÔNICAS NORMATIVAS (ABNT NBR 8196)
 # ==============================================================================
 ESCALAS_PLANTA = [
     "Auto (Melhor Escala ABNT)",
-    "1:75",
     "1:50",
+    "1:75",
     "1:100",
-    "1:25",
     "1:125",
+    "1:150",
+    "1:200",
+    "1:25",
 ]
 
 ESCALAS_VISTA = [
@@ -56,7 +144,7 @@ ESCALAS_DETALHE = [
     "Auto (Melhor Escala ABNT)",
 ]
 
-ESCALAS_PADRAO_NUM = [10, 15, 20, 25, 50, 75, 100, 125, 150, 200]
+ESCALAS_PADRAO_NUM = [10, 15, 20, 25, 50, 75, 100, 125, 150, 200, 250, 300, 500]
 
 ESTILOS_CARIMBO = [
     "Executivo Limpo Branco (Padrão Escritório)",
@@ -260,8 +348,22 @@ SELECAO_PRANCHAS_PADRAO = {
     "orc_ifc4": True,
     "escala_planta": "Auto (Melhor Escala ABNT)",
     "escala_vistas": "Auto (Melhor Escala ABNT)",
+    "formato_folha_base": "A3",
+    "modo_ajuste_folha": MODOS_AJUSTE_FOLHA[0],
+    "permitir_rotacao_90": True,
     "incluir_paginacao_nas_vistas": True,
     "max_ambientes_vistas": 0,  # 0 = todos
+}
+
+TIPOGRAFIA_PADRAO = {
+    "preset": "ABNT Padrão (NBR 16861 — 1,8 a 2,5 mm)",
+    "fator_global": 1.00,
+    "ambientes_mm": 2.2,
+    "subtitulo_amb_mm": 1.8,
+    "cotas_mm": 2.0,
+    "simbolos_mm": 1.8,
+    "titulos_mm": 3.5,
+    "tabelas_mm": 1.8,
 }
 
 
@@ -276,9 +378,217 @@ def garantir_cfg_caderno_a3(cfg_global: dict) -> dict:
     penas = bloco.setdefault("penas_mm", {})
     for k, spec in PENAS_ABNT_PADRAO.items():
         penas.setdefault(k, float(spec["mm"]))
+    tip = bloco.setdefault("tipografia", {})
+    for k, v in TIPOGRAFIA_PADRAO.items():
+        tip.setdefault(k, v)
     bloco.setdefault("fonte_arial_b64", "")
     bloco.setdefault("fonte_arial_bold_b64", "")
     return bloco
+
+
+def mm_para_pt_cap(altura_mm: float, fator_global: float = 1.0) -> float:
+    """
+    Converte altura maiúscula normativa (cap-height em mm no papel, ABNT NBR 16861)
+    para tamanho em pontos (pt) no ReportLab (Arial/Helvetica têm cap-height ≈ 0,72 × em).
+    Ex.: 2,0 mm -> ~7,9 pt | 2,5 mm -> ~9,8 pt | 1,8 mm -> ~7,1 pt.
+    """
+    h_ef = max(0.9, float(altura_mm or 1.8)) * max(0.55, min(2.0, float(fator_global or 1.0)))
+    pt = (h_ef * 72.0 / 25.4) / 0.72
+    return round(max(3.6, min(28.0, pt)), 2)
+
+
+def resolver_tipografia_pt(cfg_global: dict | None, formato_folha: str = "A3") -> dict[str, float]:
+    """
+    Retorna o dicionário pronto em pontos (`pt`) para cada categoria de texto no PDF,
+    já respeitando o preset/manual em milímetros e o fator global configurados pelo usuário.
+    """
+    bloco = garantir_cfg_caderno_a3(cfg_global or {})
+    tip = bloco["tipografia"]
+    fg = float(tip.get("fator_global", 1.0) or 1.0)
+    return {
+        "ambientes_pt": mm_para_pt_cap(tip.get("ambientes_mm", 2.2), fg),
+        "subtitulo_amb_pt": mm_para_pt_cap(tip.get("subtitulo_amb_mm", 1.8), fg),
+        "cotas_pt": mm_para_pt_cap(tip.get("cotas_mm", 2.0), fg),
+        "simbolos_pt": mm_para_pt_cap(tip.get("simbolos_mm", 1.8), fg),
+        "titulos_pt": mm_para_pt_cap(tip.get("titulos_mm", 3.5), fg),
+        "tabelas_pt": mm_para_pt_cap(tip.get("tabelas_mm", 1.8), fg),
+        "fator_global": fg,
+    }
+
+
+def obter_dimensoes_folha_abnt(formato: str = "A3", com_legenda: bool = True, reserva_rodape_mm: float = 12.0) -> dict:
+    """
+    Retorna dimensões exatas da folha ABNT (`A3`, `A2`, `A1`, `A0`) e a área útil do viewport
+    (já descontando margens normativas, carimbo `178 × 48 mm` e coluna lateral de legenda `86 mm`).
+    """
+    cod = str(formato or "A3").strip().upper()
+    if cod not in FORMATOS_FOLHA_ABNT:
+        cod = "A3"
+    spec = FORMATOS_FOLHA_ABNT[cod]
+    larg = float(spec["larg_mm"])
+    alt = float(spec["alt_mm"])
+    xL = float(spec["margem_esq"])
+    xR = larg - float(spec["margem_dir"])
+    yB = float(spec["margem_inf"])
+    yT = alt - float(spec["margem_sup"])
+
+    vp_x = xL + 3.0
+    vp_y = yB + CARIMBO_ALT_MM + 4.0
+    x_dir_lim = (xR - LEGENDA_LARG_MM - 3.0) if com_legenda else (xR - 3.0)
+    vp_w = max(80.0, x_dir_lim - vp_x)
+    vp_h = max(80.0, (yT - 4.0) - vp_y)
+    return {
+        "formato": cod,
+        "larg_mm": larg,
+        "alt_mm": alt,
+        "xL": xL,
+        "xR": xR,
+        "yB": yB,
+        "yT": yT,
+        "vp_x": vp_x,
+        "vp_y": vp_y,
+        "vp_w": vp_w,
+        "vp_h": vp_h,
+        "vp_full_w": max(100.0, (xR - 3.0) - vp_x),
+        "draw_w": max(60.0, vp_w - 14.0),
+        "draw_h": max(60.0, vp_h - reserva_rodape_mm - 10.0),
+        "dobras_x": list(spec["dobras_x"]),
+        "dobras_y": list(spec["dobras_y"]),
+    }
+
+
+def _parse_escala_den(escala_pref: str) -> int | None:
+    s = str(escala_pref or "").strip()
+    if ":" in s:
+        try:
+            d = int(s.split(":")[1].strip())
+            if d >= 5:
+                return d
+        except Exception:
+            pass
+    return None
+
+
+def _melhor_escala_na_area(w_m: float, h_m: float, area_w_mm: float, area_h_mm: float) -> int:
+    w_req = max(0.4, float(w_m))
+    h_req = max(0.4, float(h_m))
+    esc_min = max((w_req * 1000.0) / max(20.0, area_w_mm * 0.92), (h_req * 1000.0) / max(20.0, area_h_mm * 0.90))
+    for esc in ESCALAS_PADRAO_NUM:
+        if esc >= esc_min:
+            return esc
+    return int(math.ceil(esc_min / 25.0) * 25)
+
+
+def resolver_folha_e_escala_abnt(
+    w_m: float,
+    h_m: float,
+    escala_pref: str = "Auto (Melhor Escala ABNT)",
+    modo_ajuste: str | None = None,
+    formato_base: str = "A3",
+    com_legenda: bool = True,
+    reserva_rodape_mm: float = 12.0,
+    permitir_rot90: bool = True,
+    folga_m: float = 2.4,
+) -> dict:
+    """
+    Motor inteligente de decisão Folha ABNT (A3 ➔ A2 ➔ A1 ➔ A0) × Escala (1:25 .. 1:500):
+      - Se `Priorizar Escala` e o usuário escolheu escala fixa (ex.: `1:50`, `1:75`, `1:100`):
+        testa a folha base e sobe automaticamente para `A2`, `A1` ou `A0` até o desenho caber
+        inteiro com folga para cotas, cortes e Norte (testando 90° se permitido).
+      - Se `Priorizar Folha` (ou escala = Auto): mantém a folha base escolhida e calcula
+        a melhor escala ABNT que faz o desenho caber inteiramente (testando 90° se melhorar a escala).
+      - Se `Folha Fixa Manual`: mantém a folha base; se a escala fixa não couber, avisa e ajusta.
+    """
+    w_eff = max(0.5, float(w_m) + float(folga_m))
+    h_eff = max(0.5, float(h_m) + float(folga_m))
+    base_cod = str(formato_base or "A3").strip().upper()
+    if base_cod not in FORMATOS_FOLHA_ABNT:
+        base_cod = "A3"
+    idx_base = ORDEM_FORMATOS_ABNT.index(base_cod)
+    modo_s = str(modo_ajuste or MODOS_AJUSTE_FOLHA[0])
+    den_fixo = _parse_escala_den(escala_pref)
+
+    def _cabe(dim_d: dict, den: int, rot90: bool) -> bool:
+        ww = (h_eff if rot90 else w_eff) * (1000.0 / float(den))
+        hh = (w_eff if rot90 else h_eff) * (1000.0 / float(den))
+        return ww <= dim_d["draw_w"] * 0.96 and hh <= dim_d["draw_h"] * 0.94
+
+    # CASO 1: Escala fixa + Priorizar Escala (sobe de A3 até A0!)
+    if den_fixo is not None and "Priorizar Escala" in modo_s:
+        for cod in ORDEM_FORMATOS_ABNT[idx_base:]:
+            dim_c = obter_dimensoes_folha_abnt(cod, com_legenda=com_legenda, reserva_rodape_mm=reserva_rodape_mm)
+            if _cabe(dim_c, den_fixo, False):
+                prom = cod != base_cod
+                return {
+                    **dim_c,
+                    "escala_den": den_fixo,
+                    "escala_str": f"1:{den_fixo}",
+                    "rot90": False,
+                    "coube": True,
+                    "promovida": prom,
+                    "alerta": f"Folha ampliada {base_cod}➔{cod} p/ caber em 1:{den_fixo}" if prom else "",
+                }
+            if permitir_rot90 and _cabe(dim_c, den_fixo, True):
+                prom = cod != base_cod
+                return {
+                    **dim_c,
+                    "escala_den": den_fixo,
+                    "escala_str": f"1:{den_fixo}",
+                    "rot90": True,
+                    "coube": True,
+                    "promovida": prom,
+                    "alerta": (f"Folha ampliada {base_cod}➔{cod} (Rot. 90°) p/ 1:{den_fixo}" if prom else f"Rot. 90° p/ caber em {cod} 1:{den_fixo}"),
+                }
+
+        dim_a0 = obter_dimensoes_folha_abnt("A0", com_legenda=com_legenda, reserva_rodape_mm=reserva_rodape_mm)
+        den_n = _melhor_escala_na_area(w_eff, h_eff, dim_a0["draw_w"], dim_a0["draw_h"])
+        den_r = _melhor_escala_na_area(h_eff, w_eff, dim_a0["draw_w"], dim_a0["draw_h"]) if permitir_rot90 else den_n + 999
+        usa_r = permitir_rot90 and den_r < den_n
+        den_ok = den_r if usa_r else den_n
+        return {
+            **dim_a0,
+            "escala_den": den_ok,
+            "escala_str": f"1:{den_ok}",
+            "rot90": usa_r,
+            "coube": False,
+            "promovida": base_cod != "A0",
+            "alerta": f"⚠️ 1:{den_fixo} excede A0 — ajustado p/ A0 em 1:{den_ok}",
+        }
+
+    # CASO 2: Priorizar Folha / Folha Fixa / Escala Automática
+    dim_b = obter_dimensoes_folha_abnt(base_cod, com_legenda=com_legenda, reserva_rodape_mm=reserva_rodape_mm)
+    if den_fixo is not None:
+        if _cabe(dim_b, den_fixo, False):
+            return {**dim_b, "escala_den": den_fixo, "escala_str": f"1:{den_fixo}", "rot90": False, "coube": True, "promovida": False, "alerta": ""}
+        if permitir_rot90 and _cabe(dim_b, den_fixo, True):
+            return {**dim_b, "escala_den": den_fixo, "escala_str": f"1:{den_fixo}", "rot90": True, "coube": True, "promovida": False, "alerta": f"Rot. 90° p/ caber em {base_cod} 1:{den_fixo}"}
+        den_n = _melhor_escala_na_area(w_eff, h_eff, dim_b["draw_w"], dim_b["draw_h"])
+        den_r = _melhor_escala_na_area(h_eff, w_eff, dim_b["draw_w"], dim_b["draw_h"]) if permitir_rot90 else den_n + 999
+        usa_r = permitir_rot90 and den_r < den_n
+        den_ok = den_r if usa_r else den_n
+        return {
+            **dim_b,
+            "escala_den": den_ok,
+            "escala_str": f"1:{den_ok}",
+            "rot90": usa_r,
+            "coube": False,
+            "promovida": False,
+            "alerta": f"⚠️ 1:{den_fixo} não cabe em {base_cod} — ajustado p/ 1:{den_ok}" + (" (Rot. 90°)" if usa_r else ""),
+        }
+
+    den_n = _melhor_escala_na_area(w_eff, h_eff, dim_b["draw_w"], dim_b["draw_h"])
+    den_r = _melhor_escala_na_area(h_eff, w_eff, dim_b["draw_w"], dim_b["draw_h"]) if permitir_rot90 else den_n + 999
+    usa_r = permitir_rot90 and den_r < den_n
+    den_ok = den_r if usa_r else den_n
+    return {
+        **dim_b,
+        "escala_den": den_ok,
+        "escala_str": f"1:{den_ok}",
+        "rot90": usa_r,
+        "coube": True,
+        "promovida": False,
+        "alerta": f"Rot. 90° (melhor escala em {base_cod})" if usa_r else "",
+    }
 
 
 def criar_chamada_detalhe(
