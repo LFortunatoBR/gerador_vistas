@@ -127,7 +127,7 @@ _TEMPLATE_HTML_RCP = r"""
   </div>
   <div id="rcp-status">
     <span id="rcp-st-txt">🌟 Clique em qualquer LUMINÁRIA (amarelo) ou INTERRUPTOR (vermelho) para editar e vincular circuitos (Simples, Série, 3-Way, 4-Way).</span>
-    <span>Scroll = Zoom • Arraste = Mover • Vermelho = Interruptores | Amarelo = Luz | Ciano = Gesso</span>
+    <span>Scroll = Zoom • Arraste = Mover • Cheia (Grossa→Fina) = Tetos/Forros/Lajes | Tracej. Vermelho = Oculto Acima do Forro | Amarelo = Luz | Vermelho = Interruptores</span>
   </div>
 </div>
 
@@ -515,61 +515,76 @@ _TEMPLATE_HTML_RCP = r"""
       }
     }
 
-    // 2. Destaque Teto / Forro de Gesso / Sancas — Hierarquia ABNT (Gesso +Baixo = Pena Grossa, +Alto = Pena Fina, Projeções = Tracej. Fina)
+    // 2. Representação Unificada RCP: TODOS os Tetos, Lajes, Forros e Variações de Altura em LINHA CHEIA;
+    //    Gessos ocultos / berços / vigas ACIMA do forro exclusivamente em LINHA TRACEJADA FINA
     if (DATA.mostrar_gesso) {
-      const ambsComGessoComplexo = new Set((DATA.gesso_complexo || []).map(g => String(g.ambiente || '').trim()).filter(Boolean));
-      for (const a of (DATA.ambientes || [])) {
-        if (a.tem_gesso && a.pts && a.pts.length >= 3 && !ambsComGessoComplexo.has(String(a.nome || '').trim())) {
-          p.push(`<polygon points="${a.pts.map(pt => sx(pt[0]).toFixed(3)+','+sy(pt[1]).toFixed(3)).join(' ')}" fill="${corGessoFill}" stroke="${corGesso}" stroke-opacity="0.35" stroke-width="${(1.0 * u).toFixed(4)}" stroke-dasharray="${(5*u).toFixed(4)} ${(3*u).toFixed(4)}" />`);
-        }
-        const fTxt = a.tem_gesso ? `F=${Number(a.altura_gesso).toFixed(2)}m` : 'Sem Forro';
-        p.push(`<text x="${sx(a.cx)}" y="${sy(a.cy)}" fill="${corTxtAmb}" font-size="${(10.0 * u).toFixed(4)}" text-anchor="middle" font-weight="600" style="pointer-events:none;">${esc(a.nome)}</text>`);
-        p.push(`<text x="${sx(a.cx)}" y="${sy(a.cy) + 12 * u}" fill="${corGesso}" font-size="${(8.2 * u).toFixed(4)}" text-anchor="middle" style="pointer-events:none;">${esc(fTxt)}</text>`);
-      }
-      for (const gs of (DATA.gesso_complexo || [])) {
-        const corBaixo = DATA.tema_escuro ? '#38bdf8' : '#1e3a8a';
-        const corMedio = DATA.tema_escuro ? '#0ea5e9' : '#0369a1';
-        const corAlto = DATA.tema_escuro ? '#7dd3fc' : '#64748b';
-        const corProj = DATA.tema_escuro ? '#f87171' : '#dc2626';
-        const lBaixo = Array.isArray(gs.linhas_gesso_baixo) ? gs.linhas_gesso_baixo : (Array.isArray(gs.linhas_corte) ? gs.linhas_corte : []);
-        const lMedio = Array.isArray(gs.linhas_gesso_medio) ? gs.linhas_gesso_medio : [];
-        const lAlto = Array.isArray(gs.linhas_gesso_alto) ? gs.linhas_gesso_alto : [];
-        const lProj = Array.isArray(gs.linhas_projecao) ? gs.linhas_projecao : [];
+      const corBaixo = DATA.tema_escuro ? '#38bdf8' : '#1e3a8a';
+      const corMedio = DATA.tema_escuro ? '#0ea5e9' : '#0369a1';
+      const corAlto  = DATA.tema_escuro ? '#7dd3fc' : '#475569';
+      const corProj  = DATA.tema_escuro ? '#f87171' : '#dc2626';
 
-        if (lBaixo.length > 0 || lAlto.length > 0 || lProj.length > 0) {
-          for (const ring of (gs.poligonos_baixo || [])) {
-            if (!Array.isArray(ring) || ring.length < 3) continue;
-            const ptsS = ring.map(pt => `${sx(pt[0]).toFixed(3)},${sy(pt[1]).toFixed(3)}`).join(' ');
-            p.push(`<polygon points="${ptsS}" fill="rgba(56,189,248,0.06)" stroke="none" style="pointer-events:none;" />`);
+      const estTier = {
+        alto:  { stroke: corAlto,  lw: 1.25, op: 0.84, fillForro: DATA.tema_escuro ? 'rgba(125,211,252,0.035)' : 'rgba(71,85,105,0.04)',  fillLaje: DATA.tema_escuro ? 'rgba(125,211,252,0.02)' : 'rgba(71,85,105,0.02)' },
+        medio: { stroke: corMedio, lw: 1.95, op: 0.94, fillForro: DATA.tema_escuro ? 'rgba(14,165,233,0.060)'  : 'rgba(3,105,161,0.055)', fillLaje: DATA.tema_escuro ? 'rgba(14,165,233,0.03)' : 'rgba(3,105,161,0.025)' },
+        baixo: { stroke: corBaixo, lw: 2.75, op: 0.99, fillForro: DATA.tema_escuro ? 'rgba(56,189,248,0.095)'  : 'rgba(30,58,138,0.075)', fillLaje: DATA.tema_escuro ? 'rgba(56,189,248,0.04)' : 'rgba(30,58,138,0.03)' },
+      };
+
+      const cam = DATA.camadas_tetos_rcp || null;
+      if (cam) {
+        // 2A. Contorno de Laje Superior (linha cheia fina)
+        for (const ringL of (cam.lajes_contorno || [])) {
+          if (!Array.isArray(ringL) || ringL.length < 3) continue;
+          const ptsL = ringL.map(pt => `${sx(pt[0]).toFixed(3)},${sy(pt[1]).toFixed(3)}`).join(' ');
+          p.push(`<polygon points="${ptsL}" fill="none" stroke="${corAlto}" stroke-width="${(1.15 * u).toFixed(4)}" stroke-linejoin="round" opacity="0.78" style="pointer-events:none;" />`);
+        }
+
+        // 2B. Todos os tetos / forros / lajes de ambientes (ordenados do mais alto para o mais baixo — SEMPRE LINHA CHEIA!)
+        for (const tp of (cam.tetos_poligonos || [])) {
+          const ptsT = Array.isArray(tp.poligono) ? tp.poligono : [];
+          const stT = estTier[tp.tier] || estTier.medio;
+          if (ptsT.length >= 3) {
+            const ptsStr = ptsT.map(pt => `${sx(pt[0]).toFixed(3)},${sy(pt[1]).toFixed(3)}`).join(' ');
+            const fillT = tp.tipo_teto === 'forro' ? stT.fillForro : stT.fillLaje;
+            p.push(`<polygon points="${ptsStr}" fill="${fillT}" stroke="${stT.stroke}" stroke-opacity="${stT.op}" stroke-width="${(stT.lw * u).toFixed(4)}" stroke-linejoin="round" style="pointer-events:none;" />`);
           }
-          // 1º: Gesso Mais Alto (pena mais fina, linha cheia)
-          for (const seg of lAlto) {
-            p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corAlto}" stroke-width="${(0.95 * u).toFixed(4)}" opacity="0.72" style="pointer-events:none;" />`);
+        }
+
+        // 2C. Preenchimento suave de painéis rebaixados de gesso_complexo
+        for (const ringB of (cam.poligonos_baixo || [])) {
+          if (!Array.isArray(ringB) || ringB.length < 3) continue;
+          const ptsB = ringB.map(pt => `${sx(pt[0]).toFixed(3)},${sy(pt[1]).toFixed(3)}`).join(' ');
+          p.push(`<polygon points="${ptsB}" fill="rgba(56,189,248,0.08)" stroke="none" style="pointer-events:none;" />`);
+        }
+
+        // 2D. Arestas de peças de gesso e vigas em ordem estrita de profundidade (Alto -> Médio -> Ocultas Tracejadas -> Baixo Forte)
+        for (const seg of (cam.linhas_alto || [])) {
+          p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corAlto}" stroke-width="${(1.15 * u).toFixed(4)}" opacity="0.82" style="pointer-events:none;" />`);
+        }
+        for (const seg of (cam.linhas_medio || [])) {
+          p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corMedio}" stroke-width="${(1.95 * u).toFixed(4)}" stroke-linecap="round" style="pointer-events:none;" />`);
+        }
+        for (const seg of (cam.linhas_ocultas || [])) {
+          p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corProj}" stroke-width="${(0.95 * u).toFixed(4)}" stroke-dasharray="${(3.8*u).toFixed(4)} ${(2.2*u).toFixed(4)}" opacity="0.92" style="pointer-events:none;" />`);
+        }
+        for (const seg of (cam.linhas_baixo || [])) {
+          p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corBaixo}" stroke-width="${(2.90 * u).toFixed(4)}" stroke-linecap="round" style="pointer-events:none;" />`);
+        }
+
+        // 2E. Rótulos de ambiente + cota real de teto/forro/laje (sempre legíveis acima dos preenchimentos)
+        for (const tp of (cam.tetos_poligonos || [])) {
+          const stT = estTier[tp.tier] || estTier.medio;
+          p.push(`<text x="${sx(tp.cx)}" y="${sy(tp.cy)}" fill="${corTxtAmb}" font-size="${(10.0 * u).toFixed(4)}" text-anchor="middle" font-weight="600" style="pointer-events:none;">${esc(tp.nome)}</text>`);
+          p.push(`<text x="${sx(tp.cx)}" y="${sy(tp.cy) + 12 * u}" fill="${stT.stroke}" font-size="${(8.2 * u).toFixed(4)}" text-anchor="middle" font-weight="600" style="pointer-events:none;">${esc(tp.rotulo_z)}</text>`);
+        }
+      } else {
+        // Fallback seguro caso a cena seja legada (também em linha cheia contínua!)
+        for (const a of (DATA.ambientes || [])) {
+          if (a.pts && a.pts.length >= 3) {
+            p.push(`<polygon points="${a.pts.map(pt => sx(pt[0]).toFixed(3)+','+sy(pt[1]).toFixed(3)).join(' ')}" fill="${corGessoFill}" stroke="${corMedio}" stroke-width="${(1.85 * u).toFixed(4)}" stroke-linejoin="round" style="pointer-events:none;" />`);
           }
-          // 2º: Gesso Intermediário (pena média, linha cheia)
-          for (const seg of lMedio) {
-            p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corMedio}" stroke-width="${(1.75 * u).toFixed(4)}" stroke-linecap="round" style="pointer-events:none;" />`);
-          }
-          // 3º: Projeções ocultas do gesso (pena bem fina tracejada — fiéis ao detalhamento 1:5!)
-          for (const seg of lProj) {
-            p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corProj}" stroke-width="${(0.85 * u).toFixed(4)}" stroke-dasharray="${(3.8*u).toFixed(4)} ${(2.2*u).toFixed(4)}" opacity="0.88" style="pointer-events:none;" />`);
-          }
-          // 4º: Gesso Mais Baixo (PENA MAIS GROSSA / FORTE, linha cheia — sempre em destaque no topo!)
-          for (const seg of lBaixo) {
-            p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corBaixo}" stroke-width="${(2.90 * u).toFixed(4)}" stroke-linecap="round" style="pointer-events:none;" />`);
-          }
-        } else if (Array.isArray(gs.poligonos) && gs.poligonos.length > 0) {
-          for (const ring of gs.poligonos) {
-            if (!Array.isArray(ring) || ring.length < 3) continue;
-            const ptsS = ring.map(pt => `${sx(pt[0]).toFixed(3)},${sy(pt[1]).toFixed(3)}`).join(' ');
-            p.push(`<polygon points="${ptsS}" fill="rgba(56,189,248,0.10)" stroke="${corCorteG}" stroke-width="${(2.1 * u).toFixed(4)}" />`);
-          }
-        } else {
-          const x0 = sx(gs.cx - gs.lx * 0.5), y0 = sy(gs.cy + gs.ly * 0.5);
-          p.push(`<rect x="${x0}" y="${y0}" width="${gs.lx}" height="${gs.ly}" fill="rgba(56,189,248,0.10)" stroke="${corGesso}" stroke-width="${(1.8 * u).toFixed(4)}" />`);
-          if (gs.tem_led) {
-            p.push(`<rect x="${x0 + 3*u}" y="${y0 + 3*u}" width="${Math.max(0.05, gs.lx - 6*u)}" height="${Math.max(0.05, gs.ly - 6*u)}" fill="none" stroke="#facc15" stroke-width="${(1.5 * u).toFixed(4)}" stroke-dasharray="${(4*u).toFixed(4)} ${(2*u).toFixed(4)}" />`);
-          }
+          const fTxt = a.tem_gesso ? `Forro +${Number(a.altura_gesso).toFixed(2)}m` : 'Laje / Teto';
+          p.push(`<text x="${sx(a.cx)}" y="${sy(a.cy)}" fill="${corTxtAmb}" font-size="${(10.0 * u).toFixed(4)}" text-anchor="middle" font-weight="600" style="pointer-events:none;">${esc(a.nome)}</text>`);
+          p.push(`<text x="${sx(a.cx)}" y="${sy(a.cy) + 12 * u}" fill="${corMedio}" font-size="${(8.2 * u).toFixed(4)}" text-anchor="middle" style="pointer-events:none;">${esc(fTxt)}</text>`);
         }
       }
     }
@@ -1621,6 +1636,42 @@ _TEMPLATE_HTML_RCP = r"""
 """
 
 
+def _serializar_camadas_tetos_rcp_para_svg(dados: dict, cfg: dict | None = None) -> dict:
+    """
+    Serializa a geometria RCP unificada (`mrcp.gerar_camadas_tetos_rcp_unificado`) para o visor SVG 2D:
+      - Todos os tetos, lajes, forros de gesso e variações de altura -> linhas cheias por nível;
+      - Gessos escondidos, berços e vigas acima de um forro mais baixo -> linhas tracejadas finas.
+    """
+    if hasattr(mrcp, "gerar_camadas_tetos_rcp_unificado"):
+        cam = mrcp.gerar_camadas_tetos_rcp_unificado(dados, cfg_global=cfg)
+    else:
+        cam = {"z_min": 2.4, "z_max": 2.9, "tetos_poligonos": [], "lajes_contorno": [], "linhas_baixo": [], "linhas_medio": [], "linhas_alto": [], "linhas_ocultas": []}
+
+    pols_baixo = []
+    for gs in _serializar_gessos_para_rcp(dados):
+        for ring in (gs.get("poligonos_baixo") or []):
+            if isinstance(ring, list) and len(ring) >= 3:
+                pols_baixo.append([[round(float(pt[0]), 4), round(float(pt[1]), 4)] for pt in ring])
+
+    def _conv_segs(segs):
+        return [
+            [[round(float(s[0][0]), 4), round(float(s[0][1]), 4)], [round(float(s[1][0]), 4), round(float(s[1][1]), 4)]]
+            for s in (segs or [])
+        ]
+
+    return {
+        "z_min": round(float(cam.get("z_min", 2.4)), 3),
+        "z_max": round(float(cam.get("z_max", 2.9)), 3),
+        "tetos_poligonos": cam.get("tetos_poligonos") or [],
+        "lajes_contorno": cam.get("lajes_contorno") or [],
+        "poligonos_baixo": pols_baixo,
+        "linhas_baixo": _conv_segs(cam.get("linhas_baixo")),
+        "linhas_medio": _conv_segs(cam.get("linhas_medio")),
+        "linhas_alto": _conv_segs(cam.get("linhas_alto")),
+        "linhas_ocultas": _conv_segs(cam.get("linhas_ocultas")),
+    }
+
+
 def _serializar_gessos_para_rcp(dados: dict) -> list[dict]:
     try:
         from motores import motor_gesso_iluminacao as _mgl_r
@@ -1666,9 +1717,9 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
 
     st.subheader("🌟 Planta Baixa Refletida de Teto (RCP) — Iluminação, Gesso & Interruptores")
     st.caption(
-        "Paredes e mobiliário em **linhas fracas cinzas** destacando o **forro de gesso, sancas, pontos de iluminação** "
-        "e **todos os interruptores**. Clique em **qualquer luminária ou interruptor** no gráfico 2D — ou edite direto na **tabela interativa abaixo** — "
-        "para vincular 1, 2 (Three-Way), 3+ (Four-Way) interruptores ao mesmo circuito de luminárias."
+        "Paredes e mobiliário em **linhas cinzas discretas** destacando **todos os tetos, lajes, forros de gesso e variações de altura em linhas cheias** "
+        "(mais baixo = traço mais forte; mais alto = traço mais fino), **gessos/vigas ocultos acima do forro em tracejado fino**, **luminárias** e **interruptores**. "
+        "Clique em **qualquer luminária ou interruptor** no gráfico 2D — ou edite na tabela abaixo — para vincular 1, 2 (Three-Way) ou 3+ (Four-Way) interruptores."
     )
 
     c1, c2, c3, c4, c5, c6 = st.columns([1.25, 0.85, 0.85, 0.85, 1.0, 1.05])
@@ -1703,7 +1754,7 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
 
     c5.download_button(
         "⬇️ Exportar RCP (.DXF)",
-        data=mrcp.exportar_planta_refletida_teto_dxf(dados),
+        data=mrcp.exportar_planta_refletida_teto_dxf(dados, cfg_global=cfg),
         file_name="PLANTA_REFLETIDA_TETO_RCP.dxf",
         mime="application/dxf",
         use_container_width=True,
@@ -1760,6 +1811,7 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
             {"nome": a["nome"], "cx": round(float(a["cx"]), 3), "cy": round(float(a["cy"]), 3), "tem_gesso": bool(a.get("tem_gesso", True)), "altura_gesso": float(a.get("altura_gesso", 2.70)), "pts": [[round(float(p[0]), 3), round(float(p[1]), 3)] for p in (a.get("poligono") or [])]}
             for a in dados.get("ambientes", [])
         ],
+        "camadas_tetos_rcp": _serializar_camadas_tetos_rcp_para_svg(dados, cfg),
         "gesso_complexo": _serializar_gessos_para_rcp(dados),
         "interruptores": interruptores_disp,
         "iluminacao": [il for il in dados.get("iluminacao", []) if il.get("ativo", True)],
