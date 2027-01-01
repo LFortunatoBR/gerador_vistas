@@ -11,9 +11,14 @@ Calibrado no padrão gráfico profissional dos cadernos executivos de arquitetur
 import base64
 import pandas as pd
 import streamlit as st
+import streamlit.components.v1 as components
 
 from catalogos import catalogo_caderno_a3 as ca3
 from motores import motor_caderno_pdf_a3 as mpdf
+try:
+    from motores import motor_diagramacao_2d as mdiag
+except Exception:
+    mdiag = None
 try:
     from motores import motor_caderno_rcp_pdf as mrcp_pdf
 except Exception:
@@ -33,29 +38,33 @@ def renderizar_aba_caderno_executivo(
     cortes_salvos: list[dict] | None = None,
     limpar_cache_fn=None,
 ) -> None:
-    st.subheader("📑 Caderno de Projetos Executivos em PDF A3 (Vetorial em Escala + Carimbo ABNT)")
+    st.subheader("📑 Caderno de Projetos Executivos em PDF (Folhas Dinâmicas A3–A0 + Tipografia ABNT + Diagramação 2D)")
 
     bloco = ca3.garantir_cfg_caderno_a3(cfg)
     car = bloco["carimbo"]
     sel = bloco["selecao"]
+    tip = bloco["tipografia"]
     dados.setdefault("detalhes_executivo", [])
 
     _, _, desc_fonte = mpdf.registrar_fontes_arial(cfg)
     pranchas_prev_raw = mpdf.planejar_pranchas_caderno(dados, cfg, cortes_salvos=cortes_salvos)
     pranchas_prev, _ = _filtrar_pranchas_vistas(pranchas_prev_raw, dados, cfg)
 
+    fmts_usados = sorted({str(p.get("formato", "A3")) for p in pranchas_prev}, key=lambda x: ca3.ORDEM_FORMATOS_ABNT.index(x) if x in ca3.ORDEM_FORMATOS_ABNT else 9)
+    n_prom = sum(1 for p in pranchas_prev if p.get("alerta"))
     k1, k2, k3, k4 = st.columns(4)
-    k1.metric("Pranchas Planejadas (A3)", f"{len(pranchas_prev)} folhas")
-    k2.metric("Chamadas de Detalhe", f"{sum(1 for d in dados['detalhes_executivo'] if d.get('ativo', True))} ativas")
-    k3.metric("Estilo Carimbo", "Moderno" if "Moderno" in str(car.get("estilo_carimbo", "")) else "Limpo Branco")
-    k4.metric("Fonte Ativa", "Arial" if "Arial" in desc_fonte else "Sans-Serif UTF-8")
+    k1.metric("Pranchas Planejadas", f"{len(pranchas_prev)} folhas")
+    k2.metric("Formatos ABNT Ativos", " + ".join(fmts_usados) if fmts_usados else "A3")
+    k3.metric("Tipografia (Papel)", f"{float(tip.get('ambientes_mm', 2.2)):.1f} / {float(tip.get('cotas_mm', 2.0)):.1f} mm")
+    k4.metric("Ajustes Automáticos", f"{n_prom} alerta(s)" if n_prom else "Tudo encaixado")
 
-    sub_car, sub_pr, sub_det, sub_ger = st.tabs(
+    sub_car, sub_pr, sub_diag, sub_det, sub_ger = st.tabs(
         [
-            "🖋️ Carimbo, Logo, Arial & Penas ABNT",
+            "🖋️ Folhas (A3–A0), Tipografia ABNT & Carimbo",
             f"📋 Seleção & Índice de Pranchas ({len(pranchas_prev)})",
+            "📐 Diagramação 2D (Pré-Plotagem)",
             f"🔍 Chamadas de Detalhamento ({len(dados['detalhes_executivo'])})",
-            "🚀 Gerar & Baixar Caderno PDF A3",
+            "🚀 Gerar & Baixar Caderno PDF",
         ]
     )
 
@@ -63,7 +72,62 @@ def renderizar_aba_caderno_executivo(
     # SUB-ABA 1: CARIMBO PROFISSIONAL, LOGO, FONTE ARIAL & PENAS NORMATIVAS
     # ==========================================================================
     with sub_car:
-        st.caption(f"**Tipografia ativa:** `{desc_fonte}` • Formato **A3 Paisagem (420 × 297 mm)** — ABNT NBR 16752.")
+        st.markdown("### 📏 1. Formato de Folha Dinâmico (ABNT NBR 16752: A3 ➔ A2 ➔ A1 ➔ A0)")
+        cf1, cf2, cf3 = st.columns([0.9, 1.8, 0.95])
+        idx_fb = ca3.ORDEM_FORMATOS_ABNT.index(sel["formato_folha_base"]) if sel.get("formato_folha_base") in ca3.ORDEM_FORMATOS_ABNT else 0
+        sel["formato_folha_base"] = cf1.selectbox(
+            "Folha Base Preferencial:",
+            ca3.ORDEM_FORMATOS_ABNT,
+            index=idx_fb,
+            format_func=lambda k: ca3.FORMATOS_FOLHA_ABNT[k]["nome"],
+            key="cad_fmt_base",
+        )
+        idx_ma = ca3.MODOS_AJUSTE_FOLHA.index(sel["modo_ajuste_folha"]) if sel.get("modo_ajuste_folha") in ca3.MODOS_AJUSTE_FOLHA else 0
+        sel["modo_ajuste_folha"] = cf2.selectbox(
+            "Quando o projeto não couber na folha:",
+            ca3.MODOS_AJUSTE_FOLHA,
+            index=idx_ma,
+            key="cad_modo_ajuste_folha",
+            help="Em 'Priorizar Escala', se você fixar 1:50 ou 1:75 e não couber em A3, o programa promove automaticamente apenas aquela prancha para A2, A1 ou A0.",
+        )
+        sel["permitir_rotacao_90"] = cf3.checkbox(
+            "🔄 Rotacionar 90° se couber melhor",
+            value=bool(sel.get("permitir_rotacao_90", True)),
+            key="cad_rot90_auto",
+            help="Em terrenos compridos, rotacionar a planta 90° (junto com o Norte) permite escalas maiores ou folhas menores.",
+        )
+
+        st.markdown("### 🔤 2. Tipografia Anotativa ABNT (NBR 16861 / ISO 3098 — Altura Real em mm no Papel)")
+        st.caption(
+            f"**Fonte ativa:** `{desc_fonte}` • Na norma ABNT, o tamanho das letras é definido em **milímetros no papel plotado** "
+            "(constante em qualquer escala: `1,8 mm` mínimo, `2,0–2,5 mm` padrão para cotas/ambientes, `3,5+ mm` títulos)."
+        )
+        op_pres_tip = list(ca3.PRESETS_TIPOGRAFIA_ABNT.keys())
+        ct1, ct2 = st.columns([1.6, 1.0])
+        idx_pt = op_pres_tip.index(tip["preset"]) if tip.get("preset") in op_pres_tip else 0
+        preset_novo = ct1.selectbox("Preset Normativo de Letras:", op_pres_tip, index=idx_pt, key="cad_tip_preset")
+        if preset_novo != tip.get("preset"):
+            tip["preset"] = preset_novo
+            vals_p = ca3.PRESETS_TIPOGRAFIA_ABNT.get(preset_novo)
+            if isinstance(vals_p, dict):
+                tip.update(vals_p)
+                st.rerun()
+        tip["fator_global"] = ct2.slider("Multiplicador Global de Letras:", 0.65, 1.60, float(tip.get("fator_global", 1.0)), 0.05, format="%.2f×", key="cad_tip_fator")
+
+        m1, m2, m3, m4, m5 = st.columns(5)
+        tip["ambientes_mm"] = m1.number_input("Ambientes (mm)", 1.0, 5.0, float(tip.get("ambientes_mm", 2.2)), 0.1, format="%.1f", key="cad_tip_amb")
+        tip["subtitulo_amb_mm"] = m2.number_input("Área/PD (mm)", 0.9, 4.0, float(tip.get("subtitulo_amb_mm", 1.8)), 0.1, format="%.1f", key="cad_tip_sub")
+        tip["cotas_mm"] = m3.number_input("Cotas (mm)", 1.0, 4.5, float(tip.get("cotas_mm", 2.0)), 0.1, format="%.1f", key="cad_tip_cota")
+        tip["simbolos_mm"] = m4.number_input("Portas/Símbolos (mm)", 1.0, 4.0, float(tip.get("simbolos_mm", 1.8)), 0.1, format="%.1f", key="cad_tip_simb")
+        tip["titulos_mm"] = m5.number_input("Títulos (mm)", 1.8, 7.0, float(tip.get("titulos_mm", 3.5)), 0.2, format="%.1f", key="cad_tip_tit")
+        tip_pts_now = ca3.resolver_tipografia_pt(cfg)
+        st.caption(
+            f"Equivalente efetivo no PDF: Ambientes `{tip_pts_now['ambientes_pt']:.1f} pt` • Área/PD `{tip_pts_now['subtitulo_amb_pt']:.1f} pt` • "
+            f"Cotas `{tip_pts_now['cotas_pt']:.1f} pt` • Esquadrias/Símbolos `{tip_pts_now['simbolos_pt']:.1f} pt`."
+        )
+
+        st.divider()
+        st.markdown("### 🖋️ 3. Carimbo Profissional, Logotipo & Penas ABNT")
 
         cs_e1, cs_e2 = st.columns(2)
         idx_ec = ca3.ESTILOS_CARIMBO.index(car["estilo_carimbo"]) if car.get("estilo_carimbo") in ca3.ESTILOS_CARIMBO else 0
@@ -183,12 +247,70 @@ def renderizar_aba_caderno_executivo(
                 f"({', '.join(ambs_vis_sel[:8]) + ('...' if len(ambs_vis_sel) > 8 else '') if ambs_vis_sel else 'Nenhum marcado'}) — "
                 f"ajuste na coluna **📐 Vistas (VIS)** da Matriz no painel superior."
             )
-        st.markdown(f"**📑 Prévia do Índice do Caderno Base ({len(pranchas_att)} pranchas A3):**")
+        st.markdown(f"**📑 Prévia do Índice do Caderno Base ({len(pranchas_att)} pranchas):**")
+        alertas_idx = [f"**{p['codigo']}**: {p['alerta']}" for p in pranchas_att if p.get("alerta")]
+        if alertas_idx:
+            st.info("📏 **Adaptações automáticas de Folha / Escala aplicadas:** " + "  |  ".join(alertas_idx[:6]))
         st.dataframe(
-            pd.DataFrame([{"Folha": f"{i:02d}/{len(pranchas_att):02d}", "Código": p["codigo"], "Disciplina": p["disciplina"], "Conteúdo": p["titulo"], "Escala": p["escala"]} for i, p in enumerate(pranchas_att, start=1)]),
+            pd.DataFrame([
+                {
+                    "Nº": f"{i:02d}/{len(pranchas_att):02d}",
+                    "Código": p["codigo"],
+                    "Folha ABNT": str(p.get("formato", sel.get("formato_folha_base", "A3"))),
+                    "Escala": p["escala"],
+                    "Rot.": "90°" if p.get("rot90") else "0°",
+                    "Disciplina": p["disciplina"],
+                    "Conteúdo": p["titulo"],
+                    "Ajuste Automático": p.get("alerta") or "OK",
+                }
+                for i, p in enumerate(pranchas_att, start=1)
+            ]),
             use_container_width=True,
             hide_index=True,
         )
+
+    # ==========================================================================
+    # SUB-ABA 3: DIAGRAMAÇÃO 2D INTERATIVA (PRÉ-PLOTAGEM WYSIWYG)
+    # ==========================================================================
+    with sub_diag:
+        st.caption(
+            "Posicione manualmente **rótulos de ambientes, Rosas de Vistas, bolhas de portas/janelas, Símbolo de Norte, "
+            "cortes e linhas de cota** diretamente sobre a folha real (**A3 / A2 / A1 / A0**). "
+            "O PDF sairá exatamente como você ajustar aqui e as posições ficam salvas no seu projeto!"
+        )
+        tipos_planta = {"ARQ_PLANTA", "ARQ_COBERTURA", "PAG_PISOS", "FORRO_LUZ", "ELE_PLANTA", "HID_PLANTA"}
+        pr_editaveis = [p for p in pranchas_att if p.get("tipo") in tipos_planta]
+        if not pr_editaveis:
+            st.info("Marque ao menos uma planta baixa (ex.: `ARQ-01`, `ARQ-02`, `ELE-01`, `HID-01`) na aba de Seleção para diagramar.")
+        elif mdiag is None:
+            st.warning("Módulo `motores/motor_diagramacao_2d.py` não encontrado.")
+        else:
+            b_g_d = dados.get("bounds_gerais") or [0.0, 0.0, 10.0, 8.0]
+            cortes_diag = list(cortes_salvos or [])
+            if not cortes_diag:
+                cortes_diag = [
+                    {"nome": "CORTE LONGITUDINAL A - B", "tipo": "corte", "x1": float(b_g_d[0]) - 0.6, "y1": 0.5 * (float(b_g_d[1]) + float(b_g_d[3])), "x2": float(b_g_d[2]) + 0.6, "y2": 0.5 * (float(b_g_d[1]) + float(b_g_d[3]))},
+                    {"nome": "CORTE TRANSVERSAL C - D", "tipo": "corte", "x1": 0.5 * (float(b_g_d[0]) + float(b_g_d[2])), "y1": float(b_g_d[1]) - 0.6, "x2": 0.5 * (float(b_g_d[0]) + float(b_g_d[2])), "y2": float(b_g_d[3]) + 0.6},
+                ]
+
+            cd1, cd2 = st.columns([1.8, 1.0])
+            op_ed_p = [f"{p['codigo']} — {p['titulo']} [{p.get('formato','A3')} • {p['escala']}]" for p in pr_editaveis]
+            idx_ed_p = cd1.selectbox("Prancha para diagramar:", range(len(pr_editaveis)), format_func=lambda k: op_ed_p[k], key="cad_diag_sel_prancha")
+            pr_alvo = pr_editaveis[idx_ed_p]
+            n_salvos_p = len(mdiag.obter_layout_prancha(dados, pr_alvo["codigo"]))
+            cd2.metric("Ajustes Salvos Nesta Prancha", f"{n_salvos_p} itens" if n_salvos_p else "Automático")
+
+            st.markdown(
+                "<style>div[data-testid='stTextInput']:has(input[aria-label='bridge_diag_2d_hidden']){display:none!important;}</style>",
+                unsafe_allow_html=True,
+            )
+            st.text_input("bridge_diag_2d_hidden", key="bridge_diag_2d_input", label_visibility="collapsed")
+
+            cena_2d = mdiag.extrair_cena_diagramacao_2d(dados, cfg, pr_alvo, cortes_diag, bridge_label="bridge_diag_2d_hidden")
+            if cena_2d.get("alerta"):
+                st.info(f"📏 {cena_2d['alerta']}")
+            html_2d = mdiag.gerar_html_editor_diagramacao_2d(cena_2d)
+            components.html(html_2d, height=640, scrolling=False)
 
     # ==========================================================================
     # SUB-ABA 3: CHAMADAS DE DETALHAMENTO (`DET. 01`, `DET. 02`...)
