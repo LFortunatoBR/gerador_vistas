@@ -1150,6 +1150,148 @@ def _desenhar_curva_eletroduto(c, p1: tuple[float, float], p2: tuple[float, floa
     c.bezier(x1 * mm, y1 * mm, cx * mm, cy * mm, cx * mm, cy * mm, x2 * mm, y2 * mm)
 
 
+
+
+def _desenhar_seta_caimento_telhado(
+    ctx: _ContextoPranchaA3,
+    cx_mm: float,
+    cy_mm: float,
+    dx_dir: float,
+    dy_dir: float,
+    comp_mm: float,
+    inc_pct: float,
+    colisor: _GerenciadorColisaoPDF | None = None,
+):
+    """
+    Desenha seta normativa de caimento de telhado apontando EXATAMENTE no sentido
+    do escoamento da água (da cumeeira para o beiral) + rótulo `i = XX.X%` sem sobreposição.
+    """
+    c = ctx.c
+    L = math.hypot(dx_dir, dy_dir)
+    if L < 1e-6:
+        return
+    ux, uy = dx_dir / L, dy_dir / L
+    nx, ny = -uy, ux
+    h_len = max(3.5, min(11.0, comp_mm * 0.5))
+
+    x0, y0 = cx_mm - ux * h_len, cy_mm - uy * h_len
+    x1, y1 = cx_mm + ux * h_len, cy_mm + uy * h_len
+
+    ctx.set_pena("telhado")
+    ctx.reset_dash()
+    c.setLineWidth(0.24 * mm)
+    c.line(x0 * mm, y0 * mm, x1 * mm, y1 * mm)
+
+    # Ponta da seta (triângulo cheio apontando exatamente para (x1, y1) = sentido da queda d'água)
+    ah = 2.2
+    aw = 1.15
+    p = c.beginPath()
+    p.moveTo(x1 * mm, y1 * mm)
+    p.lineTo((x1 - ux * ah + nx * aw) * mm, (y1 - uy * ah + ny * aw) * mm)
+    p.lineTo((x1 - ux * ah - nx * aw) * mm, (y1 - uy * ah - ny * aw) * mm)
+    p.close()
+    ctx.set_fill(0.12, 0.12, 0.12)
+    c.drawPath(p, stroke=1, fill=1)
+
+    lbl = f"i={inc_pct:.1f}%"
+    w_l = _largura_texto_mm(ctx, lbl, 4.4, bold=True) + 0.9
+    h_l = 2.3
+    tx_pref = cx_mm + nx * (2.2 if abs(ux) > 0.5 else 0.0)
+    ty_pref = cy_mm + (2.0 if abs(ux) > 0.5 else 0.0)
+    if colisor is not None:
+        lx, ly, _ = colisor.alocar(
+            tx_pref, ty_pref, w_l, h_l, pad=0.35, passo=1.4, max_aneis=12,
+            prefer_offsets=[(0.0, 0.0), (nx * 2.6, ny * 2.6), (-nx * 2.6, -ny * 2.6), (0.0, 2.5), (0.0, -2.5)],
+        )
+    else:
+        lx, ly = tx_pref, ty_pref
+    _desenhar_halo_branco(ctx, lx, ly, w_l, h_l, pad_mm=0.25)
+    ctx.txt(lx, ly - 0.75, lbl, size_pt=4.4, bold=True, align="center")
+
+
+def _calcular_aguas_desenho_cobertura(tel: dict, an: dict) -> tuple[list[tuple[tuple[float, float], tuple[float, float]]], list[tuple[float, float, float, float, float, float]]]:
+    """
+    Calcula:
+      1) `linhas_cume_esp`: lista de segmentos `((x1, y1), (x2, y2))` de cumeeiras e espigões (em metros);
+      2) `setas_aguas`: lista de `(mx, my, dx_dir, dy_dir, vao_m, inc_pct)` exatamente consistente
+         com `motor_3d_ifc._gerar_geometria_um_telhado`!
+    """
+    bx0, by0, bx1, by1 = [float(v) for v in an["bounds_ef"]]
+    rx, ry = float(an["rx"]), float(an["ry"])
+    dx_tot = max(0.2, bx1 - bx0)
+    dy_tot = max(0.2, by1 - by0)
+    num_ag = str(tel.get("num_aguas") or "2 Águas")
+    dir_u = normalizar_texto(tel.get("direcao_queda", "Norte / Sul (Cumeeira X)"))
+
+    # Mapeia inclinação real por direção a partir de `an["aguas"]`
+    inc_pad = float(an.get("inclinacao_efetiva_pct", tel.get("inclinacao_pct", 30.0)))
+    inc_por_dir = {}
+    for ag in an.get("aguas") or []:
+        cod = normalizar_texto(ag.get("codigo") or ag.get("lado") or "")
+        val = float(ag.get("inclinacao_pct", inc_pad))
+        if cod.startswith("N"):
+            inc_por_dir["N"] = val
+        elif cod.startswith("S"):
+            inc_por_dir["S"] = val
+        elif cod.startswith("L") or cod.startswith("E"):
+            inc_por_dir["L"] = val
+        elif cod.startswith("O") or cod.startswith("W"):
+            inc_por_dir["O"] = val
+
+    linhas_ce: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    setas: list[tuple[float, float, float, float, float, float]] = []
+
+    if num_ag == "1 Água":
+        cx_m, cy_m = 0.5 * (bx0 + bx1), 0.5 * (by0 + by1)
+        if "SUL" in dir_u:
+            setas.append((cx_m, cy_m, 0.0, -1.0, dy_tot, inc_por_dir.get("S", inc_pad)))
+        elif "LESTE" in dir_u:
+            setas.append((cx_m, cy_m, 1.0, 0.0, dx_tot, inc_por_dir.get("L", inc_pad)))
+        elif "OESTE" in dir_u:
+            setas.append((cx_m, cy_m, -1.0, 0.0, dx_tot, inc_por_dir.get("O", inc_pad)))
+        else:  # Norte (+Y)
+            setas.append((cx_m, cy_m, 0.0, 1.0, dy_tot, inc_por_dir.get("N", inc_pad)))
+
+    elif num_ag == "2 Águas":
+        cumeeira_em_y = ("LESTE" in dir_u) or ("OESTE" in dir_u) or ("CUMEEIRA Y" in dir_u)
+        if cumeeira_em_y:
+            linhas_ce.append(((rx, by0), (rx, by1)))
+            cy_m = 0.5 * (by0 + by1)
+            setas.append((0.5 * (bx0 + rx), cy_m, -1.0, 0.0, max(0.3, rx - bx0), inc_por_dir.get("O", inc_pad)))
+            setas.append((0.5 * (rx + bx1), cy_m, 1.0, 0.0, max(0.3, bx1 - rx), inc_por_dir.get("L", inc_pad)))
+        else:
+            linhas_ce.append(((bx0, ry), (bx1, ry)))
+            cx_m = 0.5 * (bx0 + bx1)
+            setas.append((cx_m, 0.5 * (by0 + ry), 0.0, -1.0, max(0.3, ry - by0), inc_por_dir.get("S", inc_pad)))
+            setas.append((cx_m, 0.5 * (ry + by1), 0.0, 1.0, max(0.3, by1 - ry), inc_por_dir.get("N", inc_pad)))
+
+    else:  # 4 Águas
+        comp_c = float(tel.get("comp_cumeeira", 0.0))
+        if comp_c <= 0.02 and not bool(tel.get("usar_cumeeira_xy", False)):
+            comp_c = max(0.0, abs(dx_tot - dy_tot))
+        eixo_x = dx_tot >= dy_tot
+        half_c = min(0.45 * (dx_tot if eixo_x else dy_tot), 0.5 * comp_c)
+        if eixo_x:
+            c1 = (max(bx0 + 0.05, rx - half_c), ry)
+            c2 = (min(bx1 - 0.05, rx + half_c), ry)
+            linhas_ce.extend([(c1, c2), (c1, (bx0, by0)), (c1, (bx0, by1)), (c2, (bx1, by0)), (c2, (bx1, by1))])
+            setas.append((0.5 * (bx0 + bx1), 0.5 * (by0 + ry), 0.0, -1.0, max(0.3, ry - by0), inc_por_dir.get("S", inc_pad)))
+            setas.append((0.5 * (bx0 + bx1), 0.5 * (ry + by1), 0.0, 1.0, max(0.3, by1 - ry), inc_por_dir.get("N", inc_pad)))
+            setas.append((0.5 * (bx0 + c1[0]), ry, -1.0, 0.0, max(0.3, c1[0] - bx0), inc_por_dir.get("O", inc_pad)))
+            setas.append((0.5 * (c2[0] + bx1), ry, 1.0, 0.0, max(0.3, bx1 - c2[0]), inc_por_dir.get("L", inc_pad)))
+        else:
+            c1 = (rx, max(by0 + 0.05, ry - half_c))
+            c2 = (rx, min(by1 - 0.05, ry + half_c))
+            linhas_ce.extend([(c1, c2), (c1, (bx0, by0)), (c1, (bx1, by0)), (c2, (bx0, by1)), (c2, (bx1, by1))])
+            setas.append((0.5 * (bx0 + rx), 0.5 * (by0 + by1), -1.0, 0.0, max(0.3, rx - bx0), inc_por_dir.get("O", inc_pad)))
+            setas.append((0.5 * (rx + bx1), 0.5 * (by0 + by1), 1.0, 0.0, max(0.3, bx1 - rx), inc_por_dir.get("L", inc_pad)))
+            setas.append((rx, 0.5 * (by0 + c1[1]), 0.0, -1.0, max(0.3, c1[1] - by0), inc_por_dir.get("S", inc_pad)))
+            setas.append((rx, 0.5 * (c2[1] + by1), 0.0, 1.0, max(0.3, by1 - c2[1]), inc_por_dir.get("N", inc_pad)))
+
+    return linhas_ce, setas
+
+
+
 def _desenhar_planta_vetorial(
     ctx: _ContextoPranchaA3,
     dados: dict,
@@ -1446,15 +1588,17 @@ def _desenhar_planta_vetorial(
             c.circle(px * mm, py * mm, 1.1 * mm, stroke=1, fill=0)
             pend_hid_p.append((px, py, f"{p_h['id']} H={float(p_h.get('altura_m', 0)):.2f}"))
 
-    # 10. Cobertura / Telhados (geometria)
+    # 10. Cobertura / Telhados (Perímetro, Cumeeiras, Espigões e Setas Reais de Caimento por Água!)
+    pend_cob_setas: list[tuple[float, float, float, float, float, float]] = []
     if mostrar_cobertura:
-        z_topo = float(cfg_global.get("nivel_laje_sup", 2.90)) + float(cfg_global.get("espessura_laje_sup", 0.12))
+        z_topo = float(cfg_global.get("nivel_laje_sup", 2.90)) + (float(cfg_global.get("espessura_laje_sup", 0.12)) if cfg_global.get("tem_laje_sup", True) else 0.0)
         for tel in dados.get("telhados", []):
             if not tel.get("ativo", True) or tel.get("num_aguas") == "Sem Telhado":
                 continue
-            an = calcular_analise_telhado(normalizar_telhado_dict(dict(tel), z_topo_laje=z_topo), z_topo_laje=z_topo)
+            tel_n = normalizar_telhado_dict(dict(tel), z_topo_laje=z_topo)
+            an = calcular_analise_telhado(tel_n, z_topo_laje=z_topo)
             poly_ef = an.get("poly_ef")
-            pts_t = list(poly_ef.exterior.coords) if (poly_ef is not None and not poly_ef.is_empty) else tel.get("poligono", [])
+            pts_t = list(poly_ef.exterior.coords) if (poly_ef is not None and not poly_ef.is_empty) else tel_n.get("poligono", [])
             if len(pts_t) >= 4:
                 ctx.set_pena("telhado")
                 p = c.beginPath()
@@ -1464,19 +1608,21 @@ def _desenhar_planta_vetorial(
                     p.lineTo(px * mm, py * mm)
                 p.close()
                 c.drawPath(p, stroke=1, fill=0)
-                tbx0, tby0, tbx1, tby1 = an["bounds_ef"]
-                rx, ry = float(an["rx"]), float(an["ry"])
-                dir_u = normalizar_texto(tel.get("direcao_queda", "Norte / Sul"))
+
+                linhas_ce, setas_ag = _calcular_aguas_desenho_cobertura(tel_n, an)
                 ctx.set_pena("linha_corte")
-                if tel.get("num_aguas") == "2 Águas":
-                    if "LESTE" in dir_u or "OESTE" in dir_u or "CUMEEIRA Y" in dir_u:
-                        a1, a2 = to_mm(rx, tby0), to_mm(rx, tby1)
-                    else:
-                        a1, a2 = to_mm(tbx0, ry), to_mm(tbx1, ry)
+                for pa_c, pb_c in linhas_ce:
+                    a1, a2 = to_mm(pa_c[0], pa_c[1]), to_mm(pb_c[0], pb_c[1])
                     c.line(a1[0] * mm, a1[1] * mm, a2[0] * mm, a2[1] * mm)
                 ctx.reset_dash()
-                rcx, rcy = to_mm(rx, ry)
-                pend_cob.append((rcx, rcy, f"CAIM. {an['inclinacao_efetiva_pct']:.1f}% • {tel['tipo_telha']}", f"{tel['id']} • Cumeeira Z=+{an['z_cumeeira']:.2f}m"))
+
+                for smx, smy, sdx, sdy, svao, sinc in setas_ag:
+                    scx, scy = to_mm(smx, smy)
+                    comp_seta = max(4.5, min(14.0, svao * fator_mm_m * 0.45))
+                    pend_cob_setas.append((scx, scy, sdx, sdy, comp_seta, sinc))
+
+                rcx, rcy = to_mm(float(an["rx"]), float(an["ry"]))
+                pend_cob.append((rcx, rcy, f"{tel_n['id']} • {tel_n['tipo_telha']}", f"{tel_n['num_aguas']} • Cum. Z=+{an['z_cumeeira']:.2f}m"))
 
     # ==========================================================================
     # FASE 2: COTAS EXTERNAS + CORTES (FORA DAS COTAS!) + NORTE NO ALTO AO LADO
@@ -1739,19 +1885,21 @@ def _desenhar_planta_vetorial(
         _desenhar_halo_branco(ctx, tx, ty, wp, 1.9, pad_mm=0.25)
         ctx.txt(tx, ty - 0.65, lbl_hp, size_pt=3.9, align="center")
 
+    for scx, scy, sdx, sdy, comp_s, sinc in pend_cob_setas:
+        _desenhar_seta_caimento_telhado(ctx, scx, scy, sdx, sdy, comp_s, sinc, colisor=colisor)
+
     for rcx, rcy, l1_c, l2_c in pend_cob:
-        wc = max(_largura_texto_mm(ctx, l1_c, 5.0, bold=True), _largura_texto_mm(ctx, l2_c, 4.6)) + 2.0
-        tx, ty, _ = colisor.alocar(rcx, rcy, wc, 11.0, pad=0.8, passo=2.2, max_aneis=14)
-        _desenhar_halo_branco(ctx, tx, ty, wc, 10.5, pad_mm=0.4)
-        ctx.set_pena("telhado")
-        ptri = c.beginPath()
-        ptri.moveTo(tx * mm, (ty + 4.8) * mm)
-        ptri.lineTo((tx - 3.6) * mm, (ty + 0.8) * mm)
-        ptri.lineTo((tx + 3.6) * mm, (ty + 0.8) * mm)
-        ptri.close()
-        c.drawPath(ptri, stroke=1, fill=0)
-        ctx.txt(tx, ty - 1.5, l1_c, size_pt=5.0, bold=True, align="center")
-        ctx.txt(tx, ty - 4.3, l2_c, size_pt=4.6, align="center")
+        wc = max(_largura_texto_mm(ctx, l1_c, 4.8, bold=True), _largura_texto_mm(ctx, l2_c, 4.4)) + 1.8
+        hc = 5.4
+        # Prefere deslocar a etiqueta do telhado para o lado livre (evita cobrir setas ou outros telhados)
+        dx_l, dx_r = abs(rcx - b_x0_mm), abs(b_x1_mm - rcx)
+        prefs_c = [(0.0, 5.5), (0.0, -5.5), (-(rcx - b_x0_mm) - 0.5 * wc - 4.0, 0.0) if dx_l <= dx_r else ((b_x1_mm - rcx) + 0.5 * wc + 4.0, 0.0)]
+        tx, ty, desl_c = colisor.alocar(rcx, rcy, wc, hc, pad=0.7, passo=2.0, max_aneis=22, prefer_offsets=prefs_c)
+        if desl_c:
+            _desenhar_leader_fino(ctx, rcx, rcy, tx, ty)
+        _desenhar_halo_branco(ctx, tx, ty, wc, hc, pad_mm=0.45)
+        ctx.txt(tx, ty + 0.6, l1_c, size_pt=4.8, bold=True, align="center")
+        ctx.txt(tx, ty - 1.9, l2_c, size_pt=4.4, align="center", cor=(0.22, 0.24, 0.28))
 
     # 3E. Chamadas de Detalhe (DET. 01, DET. 02...)
     if detalhes_chamada:

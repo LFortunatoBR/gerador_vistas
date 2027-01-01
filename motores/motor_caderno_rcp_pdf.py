@@ -336,6 +336,230 @@ def _desenhar_simbolo_luminaria_pdf(c, sub: str, x: float, y: float, rot_deg: fl
     c.restoreState()
 
 
+
+
+# ==============================================================================
+# GERENCIADOR DE ANTI-SOBREPOSIÇÃO (PONTOS PDF), PERTENCIMENTO ESTRITO A AMBIENTE
+# E CADEIAS DE COTAS LIMPAS (ZERO TEXTOS EMPILHADOS / ZERO VAZAMENTO DE PAREDES)
+# ==============================================================================
+
+class _ColisorPtPDF:
+    """Controla caixas ocupadas em pontos ReportLab `(x0, y0, x1, y1)` e aloca posições livres."""
+
+    def __init__(self, limites_pt: tuple[float, float, float, float] | None = None):
+        self.caixas: list[tuple[float, float, float, float]] = []
+        self.limites = limites_pt
+
+    def registrar(self, x0: float, y0: float, x1: float, y1: float) -> None:
+        self.caixas.append((min(float(x0), float(x1)), min(float(y0), float(y1)), max(float(x0), float(x1)), max(float(y0), float(y1))))
+
+    def registrar_centro(self, cx: float, cy: float, w: float, h: float) -> None:
+        self.registrar(cx - 0.5 * w, cy - 0.5 * h, cx + 0.5 * w, cy + 0.5 * h)
+
+    def _dentro(self, x0: float, y0: float, x1: float, y1: float) -> bool:
+        if self.limites is None:
+            return True
+        lx0, ly0, lx1, ly1 = self.limites
+        return (x0 >= lx0) and (x1 <= lx1) and (y0 >= ly0) and (y1 <= ly1)
+
+    def livre(self, x0: float, y0: float, x1: float, y1: float, pad: float = 1.4, checar_lim: bool = True) -> bool:
+        if checar_lim and not self._dentro(x0, y0, x1, y1):
+            return False
+        xa, ya, xb, yb = x0 - pad, y0 - pad, x1 + pad, y1 + pad
+        for cx0, cy0, cx1, cy1 in self.caixas:
+            if xa < cx1 and xb > cx0 and ya < cy1 and yb > cy0:
+                return False
+        return True
+
+    def alocar(
+        self,
+        cx: float,
+        cy: float,
+        w: float,
+        h: float,
+        pad: float = 1.4,
+        passo: float = 5.5,
+        max_aneis: int = 20,
+        prefer_offsets: list[tuple[float, float]] | None = None,
+    ) -> tuple[float, float, bool]:
+        hw, hh = 0.5 * w, 0.5 * h
+        if prefer_offsets:
+            for ox, oy in prefer_offsets:
+                tx, ty = cx + ox, cy + oy
+                if self.livre(tx - hw, ty - hh, tx + hw, ty + hh, pad=pad):
+                    self.registrar(tx - hw, ty - hh, tx + hw, ty + hh)
+                    return tx, ty, (math.hypot(tx - cx, ty - cy) > max(7.0, 0.55 * min(w, h)))
+
+        if self.livre(cx - hw, cy - hh, cx + hw, cy + hh, pad=pad):
+            self.registrar(cx - hw, cy - hh, cx + hw, cy + hh)
+            return cx, cy, False
+
+        angulos = [k * (2.0 * math.pi / 16.0) for k in range(16)]
+        for anel in range(1, max_aneis + 1):
+            r = anel * passo
+            for ang in angulos:
+                tx = cx + r * math.cos(ang)
+                ty = cy + r * math.sin(ang)
+                if self.livre(tx - hw, ty - hh, tx + hw, ty + hh, pad=pad):
+                    self.registrar(tx - hw, ty - hh, tx + hw, ty + hh)
+                    return tx, ty, (math.hypot(tx - cx, ty - cy) > 6.5)
+
+        # Fallback dentro dos limites
+        tx, ty = cx, cy
+        if self.limites is not None:
+            lx0, ly0, lx1, ly1 = self.limites
+            tx = max(lx0 + hw, min(lx1 - hw, tx))
+            ty = max(ly0 + hh, min(ly1 - hh, ty))
+        self.registrar(tx - hw, ty - hh, tx + hw, ty + hh)
+        return tx, ty, (math.hypot(tx - cx, ty - cy) > 6.5)
+
+
+def _desenhar_label_pt_livre(
+    c,
+    colisor: _ColisorPtPDF,
+    ax: float,
+    ay: float,
+    linhas: list[tuple[str, str, float, str]],
+    prefer_offsets: list[tuple[float, float]] | None = None,
+    cor_leader: str = "#64748b",
+    pad_box: float = 1.6,
+) -> tuple[float, float]:
+    """
+    Desenha um bloco de 1 ou 2 linhas de texto (cada item = `(texto, fonte, size_pt, cor_hex)`)
+    em posição 100% livre de colisões com halo branco opaco e linha de chamada fina se deslocado.
+    """
+    from reportlab.lib import colors
+    from reportlab.pdfbase import pdfmetrics
+
+    linhas_ok = [(str(t), f, float(sz), col) for t, f, sz, col in linhas if str(t or "").strip()]
+    if not linhas_ok:
+        return ax, ay
+
+    w_max = max(pdfmetrics.stringWidth(t, f, sz) for t, f, sz, _ in linhas_ok) + 3.2
+    alt_l = [sz + 1.6 for _, _, sz, _ in linhas_ok]
+    h_tot = sum(alt_l) + 1.6
+
+    prefs = prefer_offsets if prefer_offsets is not None else [
+        (0.5 * w_max + 5.5, 2.5),
+        (-0.5 * w_max - 5.5, 2.5),
+        (0.5 * w_max + 5.5, -3.5),
+        (-0.5 * w_max - 5.5, -3.5),
+        (0.0, 0.5 * h_tot + 5.5),
+        (0.0, -0.5 * h_tot - 5.5),
+    ]
+    tx, ty, desl = colisor.alocar(ax, ay, w_max, h_tot, pad=pad_box, passo=5.0, max_aneis=22, prefer_offsets=prefs)
+
+    c.saveState()
+    if desl and math.hypot(tx - ax, ty - ay) > 6.5:
+        c.setStrokeColor(colors.HexColor(cor_leader))
+        c.setLineWidth(0.38)
+        c.setDash()
+        c.line(ax, ay, tx, ty)
+        c.setFillColor(colors.HexColor(cor_leader))
+        c.circle(ax, ay, 1.1, fill=1, stroke=0)
+
+    # Halo branco opaco (limpa linhas de fundo sob o texto)
+    c.setFillColor(colors.white)
+    c.rect(tx - 0.5 * w_max - 0.8, ty - 0.5 * h_tot - 0.6, w_max + 1.6, h_tot + 1.2, fill=1, stroke=0)
+
+    y_cur = ty + 0.5 * h_tot - 1.0
+    for (txt, fnt, sz, cor_h), hl in zip(linhas_ok, alt_l):
+        y_cur -= sz
+        c.setFont(fnt, sz)
+        c.setFillColor(colors.HexColor(cor_h))
+        c.drawCentredString(tx, y_cur, txt)
+        y_cur -= (hl - sz)
+    c.restoreState()
+    return tx, ty
+
+
+def _pertence_ao_ambiente_estrito(
+    item: dict,
+    amb: dict,
+    x_key: str = "cx",
+    y_key: str = "cy",
+    tol_sem_amb: float = 0.10,
+) -> bool:
+    """
+    Evita vazamento de tomadas/hidráulica/luminárias de ambientes vizinhos através de paredes de 15 cm:
+      - Se o item já possui `ambiente` preenchido, pertence ESTRITAMENTE a esse ambiente!
+      - Somente se `ambiente` estiver vazio/nulo usa proximidade geométrica curta (`tol_sem_amb = 10 cm`).
+    """
+    if not isinstance(item, dict):
+        return False
+    amb_nome = str(amb.get("nome") or "").strip()
+    amb_item = str(item.get("ambiente") or "").strip()
+    if amb_item and amb_item.upper() not in ("_NONE_", "NONE", "GERAL", "SEM AMBIENTE"):
+        return amb_item == amb_nome
+    px_v = float(item.get(x_key, item.get("x", 0.0)))
+    py_v = float(item.get(y_key, item.get("y", 0.0)))
+    return _ponto_no_ambiente(px_v, py_v, amb, tol=tol_sem_amb)
+
+
+def _desenhar_cadeia_cotas_h_pt(
+    c,
+    coords_m: list[float],
+    x_min_m: float,
+    x_max_m: float,
+    px_fn,
+    y_pt: float,
+    cor,
+    txt_off_y: float = 2.5,
+    min_gap_m: float = 0.06,
+    min_gap_pt: float = 13.0,
+) -> None:
+    """Desenha cadeia horizontal de cotas limpa, mesclando pontos muito próximos e alternando alturas em trechos curtos."""
+    brutos = sorted(x for x in coords_m if (x_min_m + min_gap_m) < x < (x_max_m - min_gap_m))
+    filtrados = [x_min_m]
+    for xv in brutos:
+        if (xv - filtrados[-1]) >= min_gap_m and abs(px_fn(xv) - px_fn(filtrados[-1])) >= min_gap_pt:
+            filtrados.append(xv)
+    if (x_max_m - filtrados[-1]) < min_gap_m and len(filtrados) > 1:
+        filtrados[-1] = x_max_m
+    elif abs(x_max_m - filtrados[-1]) >= 0.02:
+        filtrados.append(x_max_m)
+
+    for k in range(len(filtrados) - 1):
+        xa, xb = px_fn(filtrados[k]), px_fn(filtrados[k + 1])
+        dist_m = filtrados[k + 1] - filtrados[k]
+        if dist_m < 0.03 or abs(xb - xa) < 3.0:
+            continue
+        off_cur = txt_off_y if (abs(xb - xa) >= 22.0 or (k % 2 == 0)) else (-txt_off_y - 5.2)
+        _cota_h_pdf(c, xa, xb, y_pt, f"{dist_m:.2f}", cor, off_cur)
+
+
+def _desenhar_cadeia_cotas_v_pt(
+    c,
+    coords_m: list[float],
+    y_min_m: float,
+    y_max_m: float,
+    py_fn,
+    x_pt: float,
+    cor,
+    lado: str = "esq",
+    min_gap_m: float = 0.06,
+    min_gap_pt: float = 11.0,
+) -> None:
+    """Desenha cadeia vertical de cotas limpa, evitando empilhamento de números em trechos curtos."""
+    brutos = sorted(y for y in coords_m if (y_min_m + min_gap_m) < y < (y_max_m - min_gap_m))
+    filtrados = [y_min_m]
+    for yv in brutos:
+        if (yv - filtrados[-1]) >= min_gap_m and abs(py_fn(yv) - py_fn(filtrados[-1])) >= min_gap_pt:
+            filtrados.append(yv)
+    if (y_max_m - filtrados[-1]) < min_gap_m and len(filtrados) > 1:
+        filtrados[-1] = y_max_m
+    elif abs(y_max_m - filtrados[-1]) >= 0.02:
+        filtrados.append(y_max_m)
+
+    for k in range(len(filtrados) - 1):
+        ya, yb = py_fn(filtrados[k]), py_fn(filtrados[k + 1])
+        dist_m = filtrados[k + 1] - filtrados[k]
+        if dist_m < 0.03 or abs(yb - ya) < 3.0:
+            continue
+        _cota_v_pdf(c, x_pt, ya, yb, f"{dist_m:.2f}", cor, lado=lado)
+
+
+
 def desenhar_prancha_rcp_no_canvas(
     c,
     dados: dict,
@@ -379,8 +603,9 @@ def desenhar_prancha_rcp_no_canvas(
 
     # Espaço disponível para o desenho à esquerda da faixa lateral (105 mm do carimbo/legenda)
     # 420 - 25 - 10 - 105 - 8 = 272 mm largura; 297 - 20 - 14 = 263 mm altura
-    area_w_mm = 272.0
-    area_h_mm = 256.0
+    # Folga perimetral de 16mm para que rótulos de arandelas de borda nunca sejam cortados
+    area_w_mm = 248.0
+    area_h_mm = 238.0
     rot_auto = bool(opt.get("auto_rotacionar_planta_geral", True))
     den, rot90 = _otimizar_escala_e_rotacao_abnt(larg_m, alt_m, area_w_mm, area_h_mm, escala_pref, permitir_rot90=rot_auto)
     escala_txt = f"1:{den}"
@@ -488,13 +713,7 @@ def desenhar_prancha_rcp_no_canvas(
             c.drawPath(pa_p, stroke=1, fill=1)
             c.setDash()
 
-        c.setFillColor(colors.HexColor("#475569"))
-        c.setFont("Helvetica-Bold", 6.5)
-        c.drawCentredString(tx(a["cx"]), ty(a["cy"]) + 2.0, str(a["nome"])[:24])
-        c.setFillColor(colors.HexColor("#0284c7"))
-        c.setFont("Helvetica", 5.5)
-        f_txt = f"F={float(a.get('altura_gesso', 2.70)):.2f}m" if a.get("tem_gesso", True) else "Sem Forro"
-        c.drawCentredString(tx(a["cx"]), ty(a["cy"]) - 4.5, f_txt)
+        # Rótulos de ambiente serão alocados após os símbolos com anti-colisão (_ColisorPtPDF)
 
     try:
         from motores import motor_gesso_iluminacao as _mgl_pdf
@@ -574,7 +793,14 @@ def desenhar_prancha_rcp_no_canvas(
                     if it_obj:
                         _desenhar_curva(tx(it_obj["x"]), ty(it_obj["y"]), x2, y2, tag)
 
-    # 4. Pontos de Iluminação em Destaque Vetorial (respeitando perfis LED em L, U, Retangular ou inclinados!)
+    # 4. Símbolos de Luminárias & Interruptores primeiro; TODOS os textos passam por `_ColisorPtPDF`!
+    if rot90_ctx:
+        lim_rcp = (-0.5 * (draw_y1 - draw_y0) + 6, -0.5 * (draw_x1 - draw_x0) + 6, 0.5 * (draw_y1 - draw_y0) - 6, 0.5 * (draw_x1 - draw_x0) - 6)
+    else:
+        lim_rcp = (draw_x0 + 3, draw_y0 + 10, draw_x1 - 3, draw_y1 - 4)
+    col_rcp = _ColisorPtPDF(limites_pt=lim_rcp)
+
+    pend_lum_rcp = []
     for il in ilum_ativas:
         x_p, y_p = tx(il["cx"]), ty(il["cy"])
         sub = il.get("subtipo") or mrcp.classificar_subtipo_luminaria(il.get("modelo", ""), bool(il.get("linear", False)))
@@ -594,12 +820,12 @@ def desenhar_prancha_rcp_no_canvas(
         else:
             comp_pt = float(il.get("comprimento_m", 1.5)) * pt_por_m
             _desenhar_simbolo_luminaria_pdf(c, sub, x_p, y_p, float(il.get("rotacao_graus", 0.0)), comp_pt=comp_pt)
+            col_rcp.registrar_centro(x_p, y_p, 8.0, 8.0)
         tecla_s = f" [{il['tecla_comando']}]" if str(il.get("tecla_comando") or "").strip() else ""
-        c.setFillColor(colors.HexColor("#0f172a"))
-        c.setFont("Helvetica-Bold", 5.6)
-        c.drawString(x_p + 5.5, y_p + 1.2, f"{il['id']}{tecla_s}")
+        pend_lum_rcp.append((x_p, y_p, f"{il['id']}{tecla_s}"))
 
     # 5. Todos os Interruptores da Planta (Destaque Vermelho Técnico)
+    pend_int_rcp = []
     for it in interruptores:
         ix, iy = tx(it["x"]), ty(it["y"])
         c.saveState()
@@ -607,11 +833,30 @@ def desenhar_prancha_rcp_no_canvas(
         c.setStrokeColor(colors.HexColor("#dc2626"))
         c.setLineWidth(1.0)
         c.circle(ix, iy, 3.8, fill=1, stroke=1)
-        c.line(ix - 1.8, iy + 1.8, ix + 5.2, iy + 5.2)
-        c.setFillColor(colors.HexColor("#b91c1c"))
-        c.setFont("Helvetica-Bold", 5.6)
-        c.drawString(ix + 5.2, iy + 3.0, f"{it['id']} ({it['n_teclas']}T)")
+        c.line(ix - 1.8, iy + 1.8, ix + 4.8, iy + 4.8)
         c.restoreState()
+        col_rcp.registrar_centro(ix, iy, 9.0, 9.0)
+        pend_int_rcp.append((ix, iy, f"{it['id']} ({it['n_teclas']}T)"))
+
+    # 5B. Rótulos de Ambientes + Interruptores + Luminárias SEM NENHUMA SOBREPOSIÇÃO!
+    for a in sorted(dados.get("ambientes", []), key=lambda x: float(x.get("area", 99.0))):
+        f_txt = f"F={float(a.get('altura_gesso', 2.70)):.2f}m" if a.get("tem_gesso", True) else "Sem Forro"
+        _desenhar_label_pt_livre(
+            c, col_rcp, tx(a["cx"]), ty(a["cy"]),
+            [(str(a["nome"])[:22], "Helvetica-Bold", 5.8, "#334155"), (f_txt, "Helvetica", 4.8, "#0284c7")],
+            prefer_offsets=[(0.0, 0.0), (0.0, 9.0), (0.0, -9.0), (14.0, 0.0), (-14.0, 0.0)],
+            cor_leader="#94a3b8", pad_box=1.2,
+        )
+    for ix, iy, lbl_it in pend_int_rcp:
+        _desenhar_label_pt_livre(
+            c, col_rcp, ix, iy, [(lbl_it, "Helvetica-Bold", 5.2, "#b91c1c")],
+            cor_leader="#dc2626", pad_box=1.2,
+        )
+    for x_p, y_p, lbl_il in pend_lum_rcp:
+        _desenhar_label_pt_livre(
+            c, col_rcp, x_p, y_p, [(lbl_il, "Helvetica-Bold", 4.9, "#0f172a")],
+            cor_leader="#64748b", pad_box=1.0,
+        )
 
     c.restoreState()  # fim do clip
 
@@ -1765,12 +2010,12 @@ def _coletar_tubos_hidro_ambiente(
     pts_amb = [
         hp for hp in (dados.get("hidro_pontos") or [])
         if isinstance(hp, dict) and hp.get("ativo", True)
-        and ((str(hp.get("ambiente") or "").strip() == amb_nome) or _ponto_no_ambiente(float(hp.get("cx", 0)), float(hp.get("cy", 0)), amb, tol=0.28))
+        and _pertence_ao_ambiente_estrito(hp, amb, "cx", "cy", tol_sem_amb=0.10)
     ]
     nos_amb = [
         hn for hn in (dados.get("hidro_nos") or [])
         if isinstance(hn, dict) and hn.get("ativo", True)
-        and ((str(hn.get("ambiente") or "").strip() == amb_nome) or _ponto_no_ambiente(float(hn.get("cx", 0)), float(hn.get("cy", 0)), amb, tol=0.35))
+        and _pertence_ao_ambiente_estrito(hn, amb, "cx", "cy", tol_sem_amb=0.14)
     ]
 
     segs_3d: list[dict] = []
@@ -1782,7 +2027,7 @@ def _coletar_tubos_hidro_ambiente(
                 dn_r = int(rota.get("dn_mm") or rota.get("dn") or (25 if sis_u in ("AF", "AQ") else 50))
                 for k in range(len(pts_r) - 1):
                     p1, p2 = pts_r[k], pts_r[k + 1]
-                    if _ponto_no_ambiente(p1[0], p1[1], amb, tol=0.38) or _ponto_no_ambiente(p2[0], p2[1], amb, tol=0.38):
+                    if _ponto_no_ambiente(p1[0], p1[1], amb, tol=0.16) or _ponto_no_ambiente(p2[0], p2[1], amb, tol=0.16):
                         segs_3d.append({"sistema": sis_u, "p1": (float(p1[0]), float(p1[1]), float(p1[2])), "p2": (float(p2[0]), float(p2[1]), float(p2[2])), "dn": dn_r})
 
     if not segs_3d and pts_amb:
@@ -1919,6 +2164,12 @@ def desenhar_pranchas_hidro_ambientes_no_canvas(
         def py(ym: float) -> float:
             return cy_pl + (float(ym) - mid_y) * pt_m_pl
 
+        # Recorte ESTRITO dentro do quadro da planta (impede paredes e tubos de invadirem o resto da folha!)
+        c.saveState()
+        clip_hp = c.beginPath()
+        clip_hp.rect(pl_x0 + 1.0 * mm, pl_y0 + 9.0 * mm, pl_w - 2.0 * mm, pl_h - 16.5 * mm)
+        c.clipPath(clip_hp, stroke=0, fill=0)
+
         _desenhar_mobiliario_leve_ambiente_pdf(c, dados, amb, px, py, lw_pt=0.25, cor_hex="#cbd5e1")
         _desenhar_paredes_e_esquadrias_ambiente_pdf(c, dados, amb, px, py, lw_par=1.35, lw_esq=0.85)
 
@@ -1930,6 +2181,21 @@ def desenhar_pranchas_hidro_ambientes_no_canvas(
                 c.setLineWidth(1.3)
                 c.line(px(p1[0]), py(p1[1]), px(p2[0]), py(p2[1]))
 
+        col_hp = _ColisorPtPDF(limites_pt=(pl_x0 + 2.5 * mm, pl_y0 + 10.5 * mm, pl_x0 + pl_w - 2.5 * mm, pl_y0 + pl_h - 9.0 * mm))
+        # Cotas externas da planta + indicações das vistas (com halo branco e registradas no colisor!)
+        _cota_h_pdf(c, px(ax0), px(ax1), py(ay1) + 8.5 * mm, f"{larg_m:.2f} m", colors.HexColor("#0f172a"), 2.6)
+        _cota_v_pdf(c, px(ax0) - 9.5 * mm, py(ay0), py(ay1), f"{alt_m:.2f} m", colors.HexColor("#0f172a"), lado="esq")
+        col_hp.registrar(px(ax0) - 16 * mm, py(ay0) - 3 * mm, px(ax0) - 5 * mm, py(ay1) + 3 * mm)
+        col_hp.registrar(px(ax0) - 2 * mm, py(ay1) + 6 * mm, px(ax1) + 2 * mm, py(ay1) + 14 * mm)
+
+        for v_lbl, vx_a, vy_a in (
+            ("VISTA NORTE (+Y)", px(mid_x), py(ay1) + 3.2 * mm),
+            ("VISTA SUL (-Y)", px(mid_x), py(ay0) - 5.2 * mm),
+            ("LESTE", px(ax1) + 6.5 * mm, py(mid_y)),
+            ("OESTE", px(ax0) - 5.5 * mm, py(mid_y)),
+        ):
+            _desenhar_label_pt_livre(c, col_hp, vx_a, vy_a, [(v_lbl, "Helvetica-Bold", 5.6, "#0369a1")], prefer_offsets=[(0.0, 0.0), (0.0, 4.0), (0.0, -4.0)], pad_box=1.2)
+
         for hp in pts_amb:
             hx, hy = float(hp.get("cx", 0.0)), float(hp.get("cy", 0.0))
             cor_p = "#dc2626" if hp.get("usa_aq") else ("#2563eb" if hp.get("usa_af", True) else "#92400e")
@@ -1937,8 +2203,7 @@ def desenhar_pranchas_hidro_ambientes_no_canvas(
             c.setStrokeColor(colors.HexColor("#0f172a"))
             c.setLineWidth(0.7)
             c.circle(px(hx), py(hy), 3.0, fill=1, stroke=1)
-            c.setFont("Helvetica-Bold", 5.8)
-            c.drawString(px(hx) + 4.0, py(hy) + 1.5, f"{hp.get('id')} (h={float(hp.get('altura_m', 0.6)):.2f})")
+            col_hp.registrar_centro(px(hx), py(hy), 7.0, 7.0)
 
         for hn in nos_amb:
             nx_h, ny_h = float(hn.get("cx", 0.0)), float(hn.get("cy", 0.0))
@@ -1947,27 +2212,35 @@ def desenhar_pranchas_hidro_ambientes_no_canvas(
             c.setStrokeColor(colors.HexColor(cor_n))
             c.setLineWidth(1.0)
             c.rect(px(nx_h) - 3.0, py(ny_h) - 3.0, 6.0, 6.0, fill=1, stroke=1)
-            c.setFillColor(colors.HexColor(cor_n))
-            c.setFont("Helvetica-Bold", 5.5)
-            c.drawString(px(nx_h) + 4.0, py(ny_h) - 2.0, str(hn.get("id") or "HN"))
+            col_hp.registrar_centro(px(nx_h), py(ny_h), 7.5, 7.5)
 
-        c.setFillColor(colors.HexColor("#0369a1"))
-        c.setFont("Helvetica-Bold", 6.2)
-        c.drawCentredString(px(mid_x), py(ay1) + 2.5 * mm, "VISTA NORTE (+Y)")
-        c.drawCentredString(px(mid_x), py(ay0) - 5.5 * mm, "VISTA SUL (-Y)")
-        c.drawString(px(ax1) + 2.0 * mm, py(mid_y), "LESTE")
-        c.drawRightString(px(ax0) - 2.0 * mm, py(mid_y), "OESTE")
-        _cota_h_pdf(c, px(ax0), px(ax1), py(ay1) + 7.5 * mm, f"{larg_m:.2f} m", colors.HexColor("#0f172a"), 2.6)
-        _cota_v_pdf(c, px(ax0) - 8.0 * mm, py(ay0), py(ay1), f"{alt_m:.2f} m", colors.HexColor("#0f172a"), lado="esq")
+        for hp in pts_amb:
+            hx, hy = float(hp.get("cx", 0.0)), float(hp.get("cy", 0.0))
+            cor_p = "#dc2626" if hp.get("usa_aq") else ("#2563eb" if hp.get("usa_af", True) else "#92400e")
+            _desenhar_label_pt_livre(
+                c, col_hp, px(hx), py(hy),
+                [(f"{hp.get('id')} (h={float(hp.get('altura_m', 0.6)):.2f})", "Helvetica-Bold", 5.2, cor_p)],
+                cor_leader=cor_p, pad_box=1.2,
+            )
 
-        ly_l = pl_y0 + 3.2 * mm
+        for hn in nos_amb:
+            nx_h, ny_h = float(hn.get("cx", 0.0)), float(hn.get("cy", 0.0))
+            cor_n = _CORES_SISTEMA_HIDRO.get(str(hn.get("sistema") or "AF").upper(), ("#0284c7", ""))[0]
+            _desenhar_label_pt_livre(
+                c, col_hp, px(nx_h), py(ny_h),
+                [(str(hn.get("id") or "HN"), "Helvetica-Bold", 5.0, cor_n)],
+                cor_leader=cor_n, pad_box=1.2,
+            )
+        c.restoreState()  # fim do clip da planta hidráulica
+
+        ly_l = pl_y0 + 3.0 * mm
         _desenhar_faixa_perigo_furo_pdf(c, pl_x0 + 4 * mm, ly_l + 1.8 * mm, pl_x0 + 13 * mm, ly_l + 1.8 * mm, 2.2 * mm)
         c.setFillColor(colors.HexColor("#991b1b"))
-        c.setFont("Helvetica-Bold", 5.8)
+        c.setFont("Helvetica-Bold", 5.6)
         c.drawString(pl_x0 + 15 * mm, ly_l + 0.8 * mm, "ÁREA DE PERIGO DE FURO (±10 cm do eixo da tubulação)")
         c.restoreState()
 
-        # Vistas das paredes com tubulações (Escala 1:25) + Faixa ±10cm!
+        # Vistas das paredes com tubulações (Escala 1:25) + Faixa ±10cm + Cadeia Limpa de Cotas!
         rt_x0 = pl_x0 + pl_w + 3.5 * mm
         rt_w = (x1 - pad) - rt_x0
         vis_y0 = cy_top + 40 * mm
@@ -1979,18 +2252,31 @@ def desenhar_pranchas_hidro_ambientes_no_canvas(
             ("VISTA PAREDE SUL (-Y)", larg_m, lambda x, y: (ax1 - x, y - ay0)),
             ("VISTA PAREDE OESTE (-X)", alt_m, lambda x, y: (y - ay0, x - ax0)),
         ]
+        # Cada ponto hidráulico entra na parede MAIS PRÓXIMA (evita duplicar o mesmo ponto de canto em 2 paredes!)
+        pts_por_parede: dict[int, list[tuple[float, dict]]] = {0: [], 1: [], 2: [], 3: []}
+        for hp in pts_amb:
+            hx_i, hy_i = float(hp.get("cx", 0)), float(hp.get("cy", 0))
+            melhor_pi = None
+            melhor_d = 1e9
+            melhor_u = 0.0
+            for pi_idx, (_, L_p, fn_uv) in enumerate(paredes_defs):
+                up, dist_p = fn_uv(hx_i, hy_i)
+                if -0.06 <= up <= L_p + 0.06 and -0.10 <= dist_p <= 0.35:
+                    if abs(dist_p) < melhor_d:
+                        melhor_d = abs(dist_p)
+                        melhor_pi = pi_idx
+                        melhor_u = max(0.0, min(L_p, up))
+            if melhor_pi is not None:
+                pts_por_parede[melhor_pi].append((melhor_u, hp))
+
         paredes_ativas = []
-        for tit_p, L_p, fn_uv in paredes_defs:
-            pts_p = []
-            for hp in pts_amb:
-                up, dist_p = fn_uv(float(hp.get("cx", 0)), float(hp.get("cy", 0)))
-                if -0.15 <= up <= L_p + 0.15 and -0.25 <= dist_p <= 0.45:
-                    pts_p.append((up, hp))
+        for pi_idx, (tit_p, L_p, fn_uv) in enumerate(paredes_defs):
+            pts_p = pts_por_parede[pi_idx]
             segs_p = []
             for sg in segs_3d:
                 u1, d1 = fn_uv(sg["p1"][0], sg["p1"][1])
                 u2, d2 = fn_uv(sg["p2"][0], sg["p2"][1])
-                if max(d1, d2) <= 0.48 and min(d1, d2) >= -0.30 and max(u1, u2) >= -0.10 and min(u1, u2) <= L_p + 0.10:
+                if max(d1, d2) <= 0.32 and min(d1, d2) >= -0.12 and max(u1, u2) >= -0.04 and min(u1, u2) <= L_p + 0.04:
                     segs_p.append((max(0.0, min(L_p, u1)), sg["p1"][2], max(0.0, min(L_p, u2)), sg["p2"][2], sg))
             if pts_p or segs_p:
                 paredes_ativas.append((tit_p, L_p, pts_p, segs_p))
@@ -2017,13 +2303,18 @@ def desenhar_pranchas_hidro_ambientes_no_canvas(
             c.setFillColor(colors.HexColor("#1e3a5f"))
             c.rect(vx0, vy0 + cell_h - 6.0 * mm, cell_w, 6.0 * mm, fill=1, stroke=0)
             c.setFillColor(colors.white)
-            c.setFont("Helvetica-Bold", 6.6)
+            c.setFont("Helvetica-Bold", 6.4)
             c.drawString(vx0 + 2.2 * mm, vy0 + cell_h - 4.2 * mm, f"{tit_p}  •  HACHURA = PERIGO FURO ±10cm")
             c.drawRightString(vx0 + cell_w - 2.2 * mm, vy0 + cell_h - 4.2 * mm, f"ESC. {escala_txt}")
 
-            pt_m_v = min(pt_m_nom, (cell_w - 20 * mm) / max(0.6, L_p), (cell_h - 24 * mm) / max(1.5, pd_m + 0.25))
+            # Clip estrito dentro da célula da vista
+            clip_v = c.beginPath()
+            clip_v.rect(vx0 + 0.8 * mm, vy0 + 0.8 * mm, cell_w - 1.6 * mm, cell_h - 7.0 * mm)
+            c.clipPath(clip_v, stroke=0, fill=0)
+
+            pt_m_v = min(pt_m_nom, (cell_w - 28 * mm) / max(0.6, L_p), (cell_h - 26 * mm) / max(1.5, pd_m + 0.25))
             ox_v = vx0 + 0.5 * (cell_w - L_p * pt_m_v)
-            oy_v = vy0 + 9.5 * mm
+            oy_v = vy0 + 12.0 * mm
 
             def ux(u_m: float) -> float:
                 return ox_v + float(u_m) * pt_m_v
@@ -2047,31 +2338,64 @@ def desenhar_pranchas_hidro_ambientes_no_canvas(
                 z1c = max(z_piso - 0.10, min(z_teto + 0.15, z1))
                 z2c = max(z_piso - 0.10, min(z_teto + 0.15, z2))
                 c.setStrokeColor(colors.HexColor(cor_s))
-                c.setLineWidth(1.65)
+                c.setLineWidth(1.55)
                 c.line(ux(u1), uz(z1c), ux(u2), uz(z2c))
-                if math.hypot(u2 - u1, z2c - z1c) > 0.25:
-                    c.setFillColor(colors.HexColor(cor_s))
-                    c.setFont("Helvetica-Bold", 5.0)
-                    c.drawString(ux(0.5 * (u1 + u2)) + 2.0, uz(0.5 * (z1c + z2c)), f"{sg['sistema']} Ø{sg['dn']}")
 
-            for idx_pt, (up, hp) in enumerate(sorted(pts_p, key=lambda t: t[0])):
+            col_v = _ColisorPtPDF(limites_pt=(vx0 + 2.0 * mm, vy0 + 11.5 * mm, vx0 + cell_w - 2.0 * mm, vy0 + cell_h - 7.5 * mm))
+            # Cota de Pé-Direito na borda direita (registrada no colisor)
+            _cota_v_pdf(c, ux(L_p) + 4.0 * mm, uz(z_piso), uz(z_teto), f"PD {pd_m:.2f}m", colors.HexColor("#334155"))
+            col_v.registrar(ux(L_p) + 2.0 * mm, uz(z_piso), ux(L_p) + 18.0 * mm, uz(z_teto))
+
+            pts_ord = sorted(pts_p, key=lambda t: (round(t[0], 2), float(t[1].get("altura_m", 0.60))))
+            # 1. Desenha todos os símbolos de ponto primeiro e registra no colisor
+            for up, hp in pts_ord:
                 zh = z_piso + float(hp.get("altura_m", 0.60))
                 cor_p = "#dc2626" if hp.get("usa_aq") else ("#2563eb" if hp.get("usa_af", True) else "#92400e")
                 c.setFillColor(colors.white)
                 c.setStrokeColor(colors.HexColor(cor_p))
                 c.setLineWidth(1.1)
-                c.circle(ux(up), uz(zh), 2.8, fill=1, stroke=1)
+                c.circle(ux(up), uz(zh), 2.6, fill=1, stroke=1)
                 c.setFillColor(colors.HexColor(cor_p))
-                c.circle(ux(up), uz(zh), 1.1, fill=1, stroke=0)
-                con_txt = str(hp.get("tipo_conexao_af") or hp.get("tipo_conexao_esg") or "Joelho 90°")[:16]
-                c.setFont("Helvetica-Bold", 5.2)
-                c.drawString(ux(up) + 3.6, uz(zh) + 1.5, f"{hp.get('id')} ({str(hp.get('peca',''))[:14]})")
-                c.setFont("Helvetica", 4.7)
-                c.drawString(ux(up) + 3.6, uz(zh) - 3.6, f"{con_txt} • h={float(hp.get('altura_m',0.6)):.2f}m")
-                _cota_h_pdf(c, ux(0.0), ux(up), uz(z_piso) - (4.5 + (idx_pt % 2) * 3.8) * mm, f"{up:.2f}m", colors.HexColor("#0f766e"), 1.6)
-                _cota_v_pdf(c, ux(up) - 4.2 * mm, uz(z_piso), uz(zh), f"{float(hp.get('altura_m', 0.6)):.2f}", colors.HexColor("#0369a1"), lado="esq")
+                c.circle(ux(up), uz(zh), 1.0, fill=1, stroke=0)
+                col_v.registrar_centro(ux(up), uz(zh), 6.5, 6.5)
 
-            _cota_v_pdf(c, ux(L_p) + 3.5 * mm, uz(z_piso), uz(z_teto), f"PD {pd_m:.2f}m", colors.HexColor("#334155"))
+            # 2. Cadeia Horizontal LIMPA (1 linha encadeada + 1 linha total abaixo — ZERO sobreposição!)
+            if pts_ord:
+                _desenhar_cadeia_cotas_h_pt(
+                    c, [u for u, _ in pts_ord], 0.0, L_p, ux, uz(z_piso) - 4.5 * mm,
+                    colors.HexColor("#0f766e"), txt_off_y=1.6, min_gap_m=0.06, min_gap_pt=14.0,
+                )
+            _cota_h_pdf(c, ux(0.0), ux(L_p), uz(z_piso) - 9.8 * mm, f"{L_p:.2f} m", colors.HexColor("#334155"), 1.6)
+
+            # 3. Cotas Verticais de Altura DEDUPLICADAS (somente 1 cota por coluna X e altura distinta!)
+            h_cotadas: list[tuple[float, float]] = []
+            for up, hp in pts_ord:
+                hm = float(hp.get("altura_m", 0.60))
+                if hm < 0.05:
+                    continue
+                if any(abs(up - pu) < 0.14 and abs(hm - ph) < 0.05 for pu, ph in h_cotadas):
+                    continue
+                x_c_pt = ux(up) - 3.6 * mm
+                # Desloca lateralmente se já houver outra cota vertical próxima na mesma faixa X
+                for pu, ph in h_cotadas:
+                    if abs(ux(pu) - ux(up)) < 12.0:
+                        x_c_pt -= 7.5
+                if x_c_pt > vx0 + 4.0 * mm:
+                    _cota_v_pdf(c, x_c_pt, uz(z_piso), uz(z_piso + hm), f"{hm:.2f}", colors.HexColor("#0369a1"), lado="esq")
+                    col_v.registrar(x_c_pt - 14.0, uz(z_piso), x_c_pt + 2.0, uz(z_piso + hm))
+                h_cotadas.append((up, hm))
+
+            # 4. Etiquetas compactas (`HD03 • h=0.60m`) com anti-colisão total + leader fino!
+            for up, hp in pts_ord:
+                zh = z_piso + float(hp.get("altura_m", 0.60))
+                hm = float(hp.get("altura_m", 0.60))
+                cor_p = "#dc2626" if hp.get("usa_aq") else ("#2563eb" if hp.get("usa_af", True) else "#92400e")
+                _desenhar_label_pt_livre(
+                    c, col_v, ux(up), uz(zh),
+                    [(f"{hp.get('id')} h={hm:.2f}m", "Helvetica-Bold", 5.0, cor_p)],
+                    prefer_offsets=[(0.0, 9.0), (18.0, 6.0), (-18.0, 6.0), (0.0, 17.0), (22.0, 14.0), (-22.0, 14.0)],
+                    cor_leader=cor_p, pad_box=1.2,
+                )
             c.restoreState()
 
         # Tabela de Pontos & Conexões acima do carimbo
@@ -2156,7 +2480,7 @@ def desenhar_pranchas_eletrica_ambientes_no_canvas(
         pts_el = [
             el for el in (dados.get("eletrica") or [])
             if isinstance(el, dict) and el.get("ativa", True)
-            and ((str(el.get("ambiente") or "").strip() == amb_nome) or _ponto_no_ambiente(float(el.get("x", 0)), float(el.get("y", 0)), amb, tol=0.28))
+            and _pertence_ao_ambiente_estrito(el, amb, "x", "y", tol_sem_amb=0.10)
         ]
         if not pts_el and ambientes_filtro is None:
             continue
@@ -2165,7 +2489,7 @@ def desenhar_pranchas_eletrica_ambientes_no_canvas(
 
         ax0, ay0, ax1, ay1, _ = _bounds_amb_seguro(amb)
         larg_m, alt_m = max(0.8, ax1 - ax0), max(0.8, ay1 - ay0)
-        den = _escolher_escala_abnt(larg_m + 0.6, alt_m + 0.6, 250.0, 235.0, escala_pref or "1:25")
+        den = _escolher_escala_abnt(larg_m + 0.8, alt_m + 0.8, 240.0, 225.0, escala_pref or "1:25")
         escala_txt = f"1:{den}"
         cod_prancha = f"{codigo_prefixo}-{folhas + 1:02d}"
 
@@ -2193,8 +2517,13 @@ def desenhar_pranchas_eletrica_ambientes_no_canvas(
         c.drawString(pl_x0 + 3 * mm, pl_y0 + pl_h - 5.1 * mm, f"PLANTA BAIXA ELÉTRICA — {amb_nome.upper()} (TOMADAS, INTERRUPTORES, QUADROS & COTAS)")
         c.drawRightString(pl_x0 + pl_w - 3 * mm, pl_y0 + pl_h - 5.1 * mm, f"ESC. {escala_txt}")
 
-        pt_m = min((1000.0 / float(den)) * mm, (pl_w - 34 * mm) / max(0.6, larg_m), (pl_h - 40 * mm) / max(0.6, alt_m))
-        cx_box, cy_box = pl_x0 + pl_w * 0.50, pl_y0 + (pl_h - 10 * mm) * 0.50
+        # Recorte ESTRITO abaixo da barra de título (impede paredes de atravessarem o cabeçalho/rodapé!)
+        clip_el = c.beginPath()
+        clip_el.rect(pl_x0 + 1.0 * mm, pl_y0 + 1.0 * mm, pl_w - 2.0 * mm, pl_h - 9.0 * mm)
+        c.clipPath(clip_el, stroke=0, fill=0)
+
+        pt_m = min((1000.0 / float(den)) * mm, (pl_w - 42 * mm) / max(0.6, larg_m), (pl_h - 46 * mm) / max(0.6, alt_m))
+        cx_box, cy_box = pl_x0 + pl_w * 0.50, pl_y0 + (pl_h - 12 * mm) * 0.50
         mid_x, mid_y = 0.5 * (ax0 + ax1), 0.5 * (ay0 + ay1)
 
         def px(xm: float) -> float:
@@ -2203,12 +2532,14 @@ def desenhar_pranchas_eletrica_ambientes_no_canvas(
         def py(ym: float) -> float:
             return cy_box + (float(ym) - mid_y) * pt_m
 
-        # Penas finas no fundo + Penas fortes nas paredes, esquadrias, quadros, tomadas e interruptores
         _desenhar_mobiliario_leve_ambiente_pdf(c, dados, amb, px, py, lw_pt=0.25, cor_hex="#d1d5db")
         _desenhar_paredes_e_esquadrias_ambiente_pdf(c, dados, amb, px, py, lw_par=1.50, cor_par="#0f172a", lw_esq=1.00, cor_esq="#1e293b")
         _desenhar_quadros_ambiente_pdf(c, dados, amb, px, py)
 
+        col_el = _ColisorPtPDF(limites_pt=(pl_x0 + 3.0 * mm, pl_y0 + 3.0 * mm, pl_x0 + pl_w - 3.0 * mm, pl_y0 + pl_h - 10.5 * mm))
+
         xs_cota_el, ys_cota_el = [], []
+        pend_el_lbls = []
         for el in pts_el:
             ex, ey = float(el.get("x", 0.0)), float(el.get("y", 0.0))
             alt_m_e = float(el.get("altura_m", 0.30))
@@ -2226,37 +2557,48 @@ def desenhar_pranchas_eletrica_ambientes_no_canvas(
             c.setLineWidth(1.25)
             if eh_int and not eh_tom:
                 c.setFillColor(colors.HexColor("#fee2e2"))
-                c.circle(px(ex), py(ey), 4.2, fill=1, stroke=1)
-                c.line(px(ex) - 1.5, py(ey) + 1.5, px(ex) + 5.5, py(ey) + 5.5)
+                c.circle(px(ex), py(ey), 4.0, fill=1, stroke=1)
+                c.line(px(ex) - 1.5, py(ey) + 1.5, px(ex) + 5.0, py(ey) + 5.0)
             else:
                 p_tm = c.beginPath()
-                p_tm.moveTo(px(ex), py(ey) + 4.8); p_tm.lineTo(px(ex) - 4.4, py(ey) - 3.6); p_tm.lineTo(px(ex) + 4.4, py(ey) - 3.6); p_tm.close()
+                p_tm.moveTo(px(ex), py(ey) + 4.5); p_tm.lineTo(px(ex) - 4.0, py(ey) - 3.4); p_tm.lineTo(px(ex) + 4.0, py(ey) - 3.4); p_tm.close()
                 c.setFillColor(colors.HexColor("#dc2626") if alt_m_e > 1.50 else (colors.HexColor("#fca5a5") if alt_m_e > 0.50 else colors.white))
                 c.drawPath(p_tm, fill=1, stroke=1)
                 if eh_int:
                     c.setFillColor(colors.HexColor("#fee2e2"))
-                    c.circle(px(ex) + 5.0, py(ey), 2.8, fill=1, stroke=1)
+                    c.circle(px(ex) + 4.6, py(ey), 2.6, fill=1, stroke=1)
+            col_el.registrar_centro(px(ex), py(ey), 9.0, 9.0)
+            pend_el_lbls.append((ex, ey, f"{el.get('id')} [{circ_e or '-'}] h={alt_m_e:.2f}m", f"{el.get('caixa','4x2')} • {func[:20]}" + (f" ({qdr_e})" if qdr_e and "Sem" not in qdr_e else "")))
 
-            c.setFillColor(colors.HexColor("#991b1b"))
-            c.setFont("Helvetica-Bold", 6.0)
-            c.drawString(px(ex) + 6.5, py(ey) + 2.2, f"{el.get('id')} [{circ_e or '-'}] h={alt_m_e:.2f}m")
-            c.setFillColor(colors.HexColor("#334155"))
-            c.setFont("Helvetica", 5.0)
-            c.drawString(px(ex) + 6.5, py(ey) - 3.2, f"{el.get('caixa','4x2')} • {func[:22]}" + (f" ({qdr_e})" if qdr_e and "Sem" not in qdr_e else ""))
+        # Cadeias de cotas limpas (registradas no colisor para os rótulos nunca cobrirem as cotas!)
+        y_cota_el_1 = py(ay1) + 7.0 * mm
+        y_cota_el_2 = py(ay1) + 13.5 * mm
+        x_cota_el_1 = px(ax0) - 6.5 * mm
+        x_cota_el_2 = px(ax0) - 14.5 * mm
+        _desenhar_cadeia_cotas_h_pt(c, xs_cota_el, ax0, ax1, px, y_cota_el_1, colors.HexColor("#dc2626"), txt_off_y=2.2)
+        _cota_h_pdf(c, px(ax0), px(ax1), y_cota_el_2, f"TOTAL X = {larg_m:.2f} m", colors.HexColor("#0f172a"), 2.6)
+        _desenhar_cadeia_cotas_v_pt(c, ys_cota_el, ay0, ay1, py, x_cota_el_1, colors.HexColor("#dc2626"), lado="esq")
+        _cota_v_pdf(c, x_cota_el_2, py(ay0), py(ay1), f"{alt_m:.2f} m", colors.HexColor("#0f172a"), lado="esq")
+        col_el.registrar(px(ax0) - 2 * mm, y_cota_el_1 - 3 * mm, px(ax1) + 2 * mm, y_cota_el_2 + 6 * mm)
+        col_el.registrar(x_cota_el_2 - 14 * mm, py(ay0) - 2 * mm, x_cota_el_1 + 2 * mm, py(ay1) + 2 * mm)
 
-        xs_un = sorted({round(x, 2) for x in xs_cota_el if ax0 + 0.04 < x < ax1 - 0.04})
-        ys_un = sorted({round(y, 2) for y in ys_cota_el if ay0 + 0.04 < y < ay1 - 0.04})
-        pts_x_cad = [ax0] + xs_un + [ax1]
-        for k in range(len(pts_x_cad) - 1):
-            if pts_x_cad[k + 1] - pts_x_cad[k] >= 0.05:
-                _cota_h_pdf(c, px(pts_x_cad[k]), px(pts_x_cad[k + 1]), py(ay1) + 5.5 * mm, f"{pts_x_cad[k+1]-pts_x_cad[k]:.2f}", colors.HexColor("#dc2626"), 2.4)
-        _cota_h_pdf(c, px(ax0), px(ax1), py(ay1) + 12.0 * mm, f"TOTAL X = {larg_m:.2f} m", colors.HexColor("#0f172a"), 2.6)
-
-        pts_y_cad = [ay0] + ys_un + [ay1]
-        for k in range(len(pts_y_cad) - 1):
-            if pts_y_cad[k + 1] - pts_y_cad[k] >= 0.05:
-                _cota_v_pdf(c, px(ax0) - 5.5 * mm, py(pts_y_cad[k]), py(pts_y_cad[k + 1]), f"{pts_y_cad[k+1]-pts_y_cad[k]:.2f}", colors.HexColor("#dc2626"), lado="esq")
-        _cota_v_pdf(c, px(ax0) - 13.5 * mm, py(ay0), py(ay1), f"{alt_m:.2f} m", colors.HexColor("#0f172a"), lado="esq")
+        # Posiciona TODOS os rótulos elétricos com anti-colisão (puxando para dentro do ambiente!)
+        for ex, ey, l1_e, l2_e in pend_el_lbls:
+            # Vetor em direção ao interior do ambiente para preferir espaço interno limpo
+            vx_in, vy_in = (mid_x - ex), (mid_y - ey)
+            vl_in = max(0.05, math.hypot(vx_in, vy_in))
+            ux_in, uy_in = vx_in / vl_in, vy_in / vl_in
+            prefs_e = [
+                (ux_in * 24.0, uy_in * 14.0),
+                (ux_in * 34.0, uy_in * 8.0),
+                (26.0, 8.0), (-26.0, 8.0), (26.0, -8.0), (-26.0, -8.0),
+                (0.0, -14.0), (0.0, 14.0),
+            ]
+            _desenhar_label_pt_livre(
+                c, col_el, px(ex), py(ey),
+                [(l1_e, "Helvetica-Bold", 5.4, "#991b1b"), (l2_e, "Helvetica", 4.6, "#334155")],
+                prefer_offsets=prefs_e, cor_leader="#dc2626", pad_box=1.4,
+            )
         c.restoreState()
 
         lx0, lw_box, ly_top, ly_bot = cx0, x1 - cx0, y1 - pad, cy_top + 3.0 * mm
@@ -2321,7 +2663,7 @@ def desenhar_pranchas_iluminacao_ambientes_no_canvas(
         ilums_amb = [
             il for il in (dados.get("iluminacao") or [])
             if isinstance(il, dict) and il.get("ativo", True)
-            and ((str(il.get("ambiente") or "").strip() == amb_nome) or _ponto_no_ambiente(float(il.get("cx", 0)), float(il.get("cy", 0)), amb, tol=0.25))
+            and _pertence_ao_ambiente_estrito(il, amb, "cx", "cy", tol_sem_amb=0.10)
         ]
         gessos_amb = [
             gs for gs in (dados.get("gesso_complexo") or [])
@@ -2334,7 +2676,7 @@ def desenhar_pranchas_iluminacao_ambientes_no_canvas(
 
         ax0, ay0, ax1, ay1, _ = _bounds_amb_seguro(amb)
         larg_m, alt_m = max(0.8, ax1 - ax0), max(0.8, ay1 - ay0)
-        den = _escolher_escala_abnt(larg_m + 0.6, alt_m + 0.6, 250.0, 235.0, escala_pref or "1:25")
+        den = _escolher_escala_abnt(larg_m + 0.8, alt_m + 0.8, 240.0, 225.0, escala_pref or "1:25")
         escala_txt = f"1:{den}"
         cod_prancha = f"{codigo_prefixo}-{folhas + 1:02d}"
 
@@ -2362,8 +2704,13 @@ def desenhar_pranchas_iluminacao_ambientes_no_canvas(
         c.drawString(pl_x0 + 3 * mm, pl_y0 + pl_h - 5.1 * mm, f"PLANTA REFLETIDA DE TETO (ILUMINAÇÃO & GESSO) — {amb_nome.upper()}")
         c.drawRightString(pl_x0 + pl_w - 3 * mm, pl_y0 + pl_h - 5.1 * mm, f"ESC. {escala_txt}")
 
-        pt_m = min((1000.0 / float(den)) * mm, (pl_w - 34 * mm) / max(0.6, larg_m), (pl_h - 40 * mm) / max(0.6, alt_m))
-        cx_box, cy_box = pl_x0 + pl_w * 0.50, pl_y0 + (pl_h - 10 * mm) * 0.50
+        # Recorte ESTRITO dentro do quadro (impede paredes, perfis LED e comandos de vazar para fora!)
+        clip_il = c.beginPath()
+        clip_il.rect(pl_x0 + 1.0 * mm, pl_y0 + 1.0 * mm, pl_w - 2.0 * mm, pl_h - 9.0 * mm)
+        c.clipPath(clip_il, stroke=0, fill=0)
+
+        pt_m = min((1000.0 / float(den)) * mm, (pl_w - 42 * mm) / max(0.6, larg_m), (pl_h - 46 * mm) / max(0.6, alt_m))
+        cx_box, cy_box = pl_x0 + pl_w * 0.50, pl_y0 + (pl_h - 12 * mm) * 0.50
         mid_x, mid_y = 0.5 * (ax0 + ax1), 0.5 * (ay0 + ay1)
 
         def px(xm: float) -> float:
@@ -2372,7 +2719,6 @@ def desenhar_pranchas_iluminacao_ambientes_no_canvas(
         def py(ym: float) -> float:
             return cy_box + (float(ym) - mid_y) * pt_m
 
-        # Resto em pena bem mais leve + Destaque forte em paredes, esquadrias, quadros, gesso, luminárias e interruptores
         _desenhar_mobiliario_leve_ambiente_pdf(c, dados, amb, px, py, lw_pt=0.22, cor_hex="#e2e8f0")
         c.saveState()
         c.setStrokeColor(colors.HexColor("#cbd5e1"))
@@ -2380,9 +2726,8 @@ def desenhar_pranchas_iluminacao_ambientes_no_canvas(
         for el in dados.get("eletrica") or []:
             if not isinstance(el, dict) or not el.get("ativa", True) or "INTERR" in str(el.get("funcao", "")).upper():
                 continue
-            ex, ey = float(el.get("x", 0.0)), float(el.get("y", 0.0))
-            if _ponto_no_ambiente(ex, ey, amb, tol=0.25):
-                c.circle(px(ex), py(ey), 2.0, fill=0, stroke=1)
+            if _pertence_ao_ambiente_estrito(el, amb, "x", "y", tol_sem_amb=0.10):
+                c.circle(px(float(el.get("x", 0.0))), py(float(el.get("y", 0.0))), 2.0, fill=0, stroke=1)
         c.restoreState()
 
         _desenhar_paredes_e_esquadrias_ambiente_pdf(c, dados, amb, px, py, lw_par=1.50, cor_par="#0f172a", lw_esq=1.00, cor_esq="#1e293b")
@@ -2393,53 +2738,55 @@ def desenhar_pranchas_iluminacao_ambientes_no_canvas(
                 lt_i = _mgl_il.obter_linhas_tecnicas_planta_gesso(gs, dados)
                 _desenhar_linhas_gesso_hierarquia_pdf(c, lt_i, px, py)
 
-        c.setFillColor(colors.HexColor("#1e3a8a"))
-        c.setFont("Helvetica-Bold", 7.2)
-        c.drawCentredString(px(mid_x), py(mid_y) + 2.0, amb_nome.upper())
-        c.setFont("Helvetica", 6.0)
-        pd_t = f"PD Forro: {float(amb.get('altura_gesso', 2.65)):.2f}m" if amb.get("tem_gesso", True) else "Sem Forro"
-        c.drawCentredString(px(mid_x), py(mid_y) - 5.0, f"{float(amb.get('area', larg_m * alt_m)):.2f} m² • {pd_t}")
+        col_il = _ColisorPtPDF(limites_pt=(pl_x0 + 3.0 * mm, pl_y0 + 3.0 * mm, pl_x0 + pl_w - 3.0 * mm, pl_y0 + pl_h - 10.5 * mm))
 
         il_map_a = {il["id"]: il for il in ilums_amb}
-        ints_usados_ids = set()
+        ints_locais_ids = set()
         for il in ilums_amb:
             cor_c = _hex_to_rl_color(_cor_tecla_pdf(il.get("tecla_comando", "")))
             tecla_s = str(il.get("tecla_comando") or "").strip()
             ant_id = str(il.get("serie_anterior_id") or "").strip()
 
-            def _curva_cmd(xa, ya, xb, yb):
+            def _curva_cmd(xa, ya, xb, yb, tag_txt=""):
                 x1p, y1p, x2p, y2p = px(xa), py(ya), px(xb), py(yb)
                 dx_c, dy_c = x2p - x1p, y2p - y1p
                 L_c = math.hypot(dx_c, dy_c)
                 if L_c < 3.0:
                     return
-                off_c = min(22.0, max(6.0, L_c * 0.20))
+                off_c = min(20.0, max(5.0, L_c * 0.18))
                 mx_c, my_c = 0.5 * (x1p + x2p) - (dy_c / L_c) * off_c, 0.5 * (y1p + y2p) + (dx_c / L_c) * off_c
                 c.saveState()
                 c.setStrokeColor(cor_c)
-                c.setLineWidth(0.95)
+                c.setLineWidth(0.85)
                 c.setDash(3.0, 1.8)
                 bp = c.beginPath()
                 bp.moveTo(x1p, y1p); bp.curveTo(mx_c, my_c, mx_c, my_c, x2p, y2p)
                 c.drawPath(bp, stroke=1, fill=0)
                 c.setDash()
-                if tecla_s:
+                if tag_txt:
+                    c.setFillColor(colors.white)
+                    c.rect(mx_c - 6.0, my_c - 2.0, 12.0, 6.5, fill=1, stroke=0)
                     c.setFillColor(cor_c)
-                    c.setFont("Helvetica-Bold", 6.2)
-                    c.drawCentredString(mx_c, my_c + 2.0, tecla_s)
+                    c.setFont("Helvetica-Bold", 5.5)
+                    c.drawCentredString(mx_c, my_c - 0.6, tag_txt)
                 c.restoreState()
 
             if ant_id and ant_id in il_map_a:
                 ant = il_map_a[ant_id]
-                _curva_cmd(ant["cx"], ant["cy"], il["cx"], il["cy"])
+                _curva_cmd(ant["cx"], ant["cy"], il["cx"], il["cy"], tecla_s)
             else:
                 for iid in il.get("interruptores_ids") or []:
                     it = int_map.get(iid)
-                    if it:
-                        ints_usados_ids.add(iid)
-                        _curva_cmd(it["x"], it["y"], il["cx"], il["cy"])
+                    if not it:
+                        continue
+                    # Só traça linha longa se o interruptor estiver dentro/junto do ambiente!
+                    # Interruptores em outro cômodo viram indicação limpa (evita linhas cortando a folha inteira!)
+                    if _ponto_no_ambiente(float(it["x"]), float(it["y"]), amb, tol=0.45):
+                        ints_locais_ids.add(iid)
+                        _curva_cmd(it["x"], it["y"], il["cx"], il["cy"], tecla_s)
 
         xs_lum, ys_lum = [], []
+        pend_ilu_lbls = []
         for il in ilums_amb:
             sub = il.get("subtipo") or mrcp.classificar_subtipo_luminaria(il.get("modelo", ""), bool(il.get("linear", False)))
             lx_i, ly_i = float(il.get("cx", 0.0)), float(il.get("cy", 0.0))
@@ -2458,39 +2805,70 @@ def desenhar_pranchas_iluminacao_ambientes_no_canvas(
                 c.restoreState()
             else:
                 _desenhar_simbolo_luminaria_pdf(c, sub, px(lx_i), py(ly_i), float(il.get("rotacao_graus", 0.0)), comp_pt=max(10.0, float(il.get("comprimento_m", 1.2)) * pt_m))
+                col_il.registrar_centro(px(lx_i), py(ly_i), 10.0, 10.0)
                 xs_lum.append(lx_i)
                 ys_lum.append(ly_i)
             t_tag = f" [{il.get('tecla_comando')}]" if il.get("tecla_comando") else ""
-            c.setFillColor(colors.HexColor("#0f172a"))
-            c.setFont("Helvetica-Bold", 5.8)
-            c.drawString(px(lx_i) + 6.5, py(ly_i) + 2.0, f"{il['id']}{t_tag} ({il.get('circuito','IL01')})")
+            # Indica interruptor remoto de forma compacta se não estiver dentro do cômodo
+            rem_ints = [iid for iid in (il.get("interruptores_ids") or []) if iid not in ints_locais_ids]
+            rem_suf = f" ➔{','.join(rem_ints[:2])}" if rem_ints else ""
+            pend_ilu_lbls.append((lx_i, ly_i, f"{il['id']}{t_tag} ({il.get('circuito','IL01')}){rem_suf}"))
 
+        pend_int_det = []
         for it in interruptores_all:
-            if (it["id"] in ints_usados_ids) or (str(it.get("ambiente") or "") == amb_nome) or _ponto_no_ambiente(it["x"], it["y"], amb, tol=0.28):
+            if (it["id"] in ints_locais_ids) or _pertence_ao_ambiente_estrito(it, amb, "x", "y", tol_sem_amb=0.14):
                 c.saveState()
                 c.setFillColor(colors.HexColor("#fee2e2"))
                 c.setStrokeColor(colors.HexColor("#dc2626"))
                 c.setLineWidth(1.2)
-                c.circle(px(it["x"]), py(it["y"]), 4.2, fill=1, stroke=1)
-                c.line(px(it["x"]) - 1.5, py(it["y"]) + 1.5, px(it["x"]) + 5.5, py(it["y"]) + 5.5)
-                c.setFillColor(colors.HexColor("#b91c1c"))
-                c.setFont("Helvetica-Bold", 6.0)
-                c.drawString(px(it["x"]) + 6.5, py(it["y"]) - 2.0, f"{it['id']} ({it.get('n_teclas',1)}T • h={float(it.get('altura_m',1.1)):.2f}m)")
+                c.circle(px(it["x"]), py(it["y"]), 4.0, fill=1, stroke=1)
+                c.line(px(it["x"]) - 1.5, py(it["y"]) + 1.5, px(it["x"]) + 5.0, py(it["y"]) + 5.0)
                 c.restoreState()
+                col_il.registrar_centro(px(it["x"]), py(it["y"]), 9.5, 9.5)
+                pend_int_det.append((float(it["x"]), float(it["y"]), f"{it['id']} ({it.get('n_teclas',1)}T • h={float(it.get('altura_m',1.1)):.2f}m)"))
 
-        xs_lu = sorted({round(x, 2) for x in xs_lum if ax0 + 0.05 < x < ax1 - 0.05})
-        ys_lu = sorted({round(y, 2) for y in ys_lum if ay0 + 0.05 < y < ay1 - 0.05})
-        px_cad = [ax0] + xs_lu + [ax1]
-        for k in range(len(px_cad) - 1):
-            if px_cad[k + 1] - px_cad[k] >= 0.05:
-                _cota_h_pdf(c, px(px_cad[k]), px(px_cad[k + 1]), py(ay1) + 5.5 * mm, f"{px_cad[k+1]-px_cad[k]:.2f}", colors.HexColor("#1d4ed8"), 2.4)
-        _cota_h_pdf(c, px(ax0), px(ax1), py(ay1) + 12.0 * mm, f"TOTAL X = {larg_m:.2f} m", colors.HexColor("#0f172a"), 2.6)
+        # Cadeias de cotas azuis limpas + reserva no colisor (etiquetas nunca batem nas cotas!)
+        y_cota_il_1 = py(ay1) + 7.0 * mm
+        y_cota_il_2 = py(ay1) + 13.5 * mm
+        x_cota_il_1 = px(ax0) - 6.5 * mm
+        x_cota_il_2 = px(ax0) - 14.5 * mm
+        _desenhar_cadeia_cotas_h_pt(c, xs_lum, ax0, ax1, px, y_cota_il_1, colors.HexColor("#1d4ed8"), txt_off_y=2.2)
+        _cota_h_pdf(c, px(ax0), px(ax1), y_cota_il_2, f"TOTAL X = {larg_m:.2f} m", colors.HexColor("#0f172a"), 2.6)
+        _desenhar_cadeia_cotas_v_pt(c, ys_lum, ay0, ay1, py, x_cota_il_1, colors.HexColor("#1d4ed8"), lado="esq")
+        _cota_v_pdf(c, x_cota_il_2, py(ay0), py(ay1), f"{alt_m:.2f} m", colors.HexColor("#0f172a"), lado="esq")
+        col_il.registrar(px(ax0) - 2 * mm, y_cota_il_1 - 3 * mm, px(ax1) + 2 * mm, y_cota_il_2 + 6 * mm)
+        col_il.registrar(x_cota_il_2 - 14 * mm, py(ay0) - 2 * mm, x_cota_il_1 + 2 * mm, py(ay1) + 2 * mm)
 
-        py_cad = [ay0] + ys_lu + [ay1]
-        for k in range(len(py_cad) - 1):
-            if py_cad[k + 1] - py_cad[k] >= 0.05:
-                _cota_v_pdf(c, px(ax0) - 5.5 * mm, py(py_cad[k]), py(py_cad[k + 1]), f"{py_cad[k+1]-py_cad[k]:.2f}", colors.HexColor("#1d4ed8"), lado="esq")
-        _cota_v_pdf(c, px(ax0) - 13.5 * mm, py(ay0), py(ay1), f"{alt_m:.2f} m", colors.HexColor("#0f172a"), lado="esq")
+        # Título do ambiente no centro (deslocado automaticamente se houver luminária central!)
+        pd_t = f"PD Forro: {float(amb.get('altura_gesso', 2.65)):.2f}m" if amb.get("tem_gesso", True) else "Sem Forro"
+        _desenhar_label_pt_livre(
+            c, col_il, px(mid_x), py(mid_y),
+            [(amb_nome.upper(), "Helvetica-Bold", 6.8, "#1e3a8a"), (f"{float(amb.get('area', larg_m * alt_m)):.2f} m² • {pd_t}", "Helvetica", 5.5, "#1e3a8a")],
+            prefer_offsets=[(0.0, 0.0), (0.0, 14.0), (0.0, -14.0), (20.0, 0.0), (-20.0, 0.0), (0.0, 24.0), (0.0, -24.0)],
+            cor_leader="#93c5fd", pad_box=1.8,
+        )
+
+        for ix_d, iy_d, lbl_id_d in pend_int_det:
+            _desenhar_label_pt_livre(
+                c, col_il, px(ix_d), py(iy_d),
+                [(lbl_id_d, "Helvetica-Bold", 5.4, "#b91c1c")],
+                cor_leader="#dc2626", pad_box=1.4,
+            )
+
+        for lx_i, ly_i, lbl_il_d in pend_ilu_lbls:
+            vx_in, vy_in = (mid_x - lx_i), (mid_y - ly_i)
+            vl_in = max(0.05, math.hypot(vx_in, vy_in))
+            ux_in, uy_in = vx_in / vl_in, vy_in / vl_in
+            prefs_il = [
+                (ux_in * 20.0, uy_in * 10.0),
+                (20.0, 6.0), (-20.0, 6.0), (20.0, -6.0), (-20.0, -6.0),
+                (0.0, 11.0), (0.0, -11.0),
+            ]
+            _desenhar_label_pt_livre(
+                c, col_il, px(lx_i), py(ly_i),
+                [(lbl_il_d, "Helvetica-Bold", 5.3, "#0f172a")],
+                prefer_offsets=prefs_il, cor_leader="#64748b", pad_box=1.3,
+            )
         c.restoreState()
 
         lx0, lw_box, ly_top, ly_bot = cx0, x1 - cx0, y1 - pad, cy_top + 3.0 * mm
@@ -3390,38 +3768,28 @@ def diagnosticar_disciplinas_por_ambiente(dados: dict, cfg_global: dict | None =
         def _in_box(px_v: float, py_v: float, tol: float) -> bool:
             return (ax0 - tol) <= px_v <= (ax1 + tol) and (ay0 - tol) <= py_v <= (ay1 + tol)
 
-        # Hidráulica rápida (O(N) sobre pontos e nós ativos — sem reconstruir 3D a cada clique!)
-        n_hidro = sum(
-            1 for hp in hidro_pts_at
-            if (str(hp.get("ambiente") or "").strip() == nome) or _in_box(float(hp.get("cx", 0)), float(hp.get("cy", 0)), 0.28)
-        ) + sum(
-            1 for hn in hidro_nos_at
-            if (str(hn.get("ambiente") or "").strip() == nome) or _in_box(float(hn.get("cx", 0)), float(hn.get("cy", 0)), 0.35)
+        # Contagem estrita por ambiente (evita vazamento através de paredes compartilhadas de 15cm!)
+        n_hidro = sum(1 for hp in hidro_pts_at if _pertence_ao_ambiente_estrito(hp, amb, "cx", "cy", tol_sem_amb=0.10)) + sum(
+            1 for hn in hidro_nos_at if _pertence_ao_ambiente_estrito(hn, amb, "cx", "cy", tol_sem_amb=0.14)
         )
         tem_hidro = n_hidro > 0
 
-        # Elétrica: caixas 4x2/4x4 + quadros de luz no ambiente
         n_ele = sum(
             1 for el in (dados.get("eletrica") or [])
-            if isinstance(el, dict) and el.get("ativa", True)
-            and ((str(el.get("ambiente") or "").strip() == nome) or _in_box(float(el.get("x", 0)), float(el.get("y", 0)), 0.28))
+            if isinstance(el, dict) and el.get("ativa", True) and _pertence_ao_ambiente_estrito(el, amb, "x", "y", tol_sem_amb=0.10)
         ) + sum(
             1 for q in (dados.get("quadros_eletricos") or [])
-            if isinstance(q, dict) and q.get("ativo", True)
-            and ((str(q.get("ambiente") or "").strip() == nome) or _in_box(float(q.get("cx", 0)), float(q.get("cy", 0)), 0.35))
+            if isinstance(q, dict) and q.get("ativo", True) and _pertence_ao_ambiente_estrito(q, amb, "cx", "cy", tol_sem_amb=0.14)
         )
 
-        # Gesso Complexo
         n_gesso = sum(
             1 for gs in (dados.get("gesso_complexo") or [])
             if isinstance(gs, dict) and gs.get("ativo", True) and str(gs.get("ambiente") or "").strip() == nome
         )
 
-        # Iluminação (luminárias no ambiente ou gesso complexo com LED)
         n_ilu = sum(
             1 for il in (dados.get("iluminacao") or [])
-            if isinstance(il, dict) and il.get("ativo", True)
-            and ((str(il.get("ambiente") or "").strip() == nome) or _in_box(float(il.get("cx", 0)), float(il.get("cy", 0)), 0.28))
+            if isinstance(il, dict) and il.get("ativo", True) and _pertence_ao_ambiente_estrito(il, amb, "cx", "cy", tol_sem_amb=0.10)
         )
 
         # Marcenaria / Marmoraria (informativo)
