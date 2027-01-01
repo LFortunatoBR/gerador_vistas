@@ -422,9 +422,15 @@ def _coletar_interruptores_interativos(dados: dict, cfg: dict, luzes_out: list[d
             z_piso = float(amb.get("nivel_piso", z_ref_p))
             alt_m = float(el.get("altura_m", 1.10))
             ex, ey = float(el.get("x", 0.0)), float(el.get("y", 0.0))
-            # Afasta o símbolo ~0.07m em direção ao centro do ambiente para nunca ficar enterrado na parede
+            # Afasta o símbolo ~0.08m pela normal exata da parede voltada para dentro do ambiente!
             off_x, off_y = 0.0, 0.0
-            if amb and "cx" in amb and "cy" in amb:
+            nf_el = el.get("normal_frente")
+            if isinstance(nf_el, (list, tuple)) and len(nf_el) == 2 and math.hypot(float(nf_el[0]), float(nf_el[1])) > 0.5:
+                off_x, off_y = float(nf_el[0]) * 0.08, float(nf_el[1]) * 0.08
+            elif el.get("rotacao_auto") or el.get("rotacao_manual"):
+                rad_el = math.radians(float(el.get("rotacao_graus", 0.0)) % 360.0)
+                off_x, off_y = -math.sin(rad_el) * 0.08, math.cos(rad_el) * 0.08
+            elif amb and "cx" in amb and "cy" in amb:
                 vx, vy = float(amb["cx"]) - ex, float(amb["cy"]) - ey
                 vd = math.hypot(vx, vy)
                 if vd > 0.05:
