@@ -600,6 +600,217 @@ def _desenhar_cadeia_cotas_v_pt(
 
 
 
+
+
+def _calcular_cota_teto_ambiente_rcp(amb: dict, cfg_global: dict) -> tuple[float, str]:
+    """
+    Retorna `(z_teto_m, tipo_teto)` para qualquer ambiente:
+      - `tem_gesso=True`  -> cota real do forro de gesso (`nivel_piso + altura_gesso`)
+      - `tem_gesso=False` -> cota da laje superior (`nivel_laje_sup`) ou teto/cobertura aparente.
+    """
+    z_piso = float(amb.get("nivel_piso", cfg_global.get("nivel_piso_base", 0.0)) or 0.0)
+    if amb.get("tem_gesso", True):
+        return round(z_piso + float(amb.get("altura_gesso", 2.70) or 2.70), 3), "forro"
+    z_laje = float(cfg_global.get("nivel_laje_sup", 2.90) or 2.90)
+    tipo_t = "laje" if cfg_global.get("tem_laje_sup", True) else "teto"
+    return round(max(z_piso + 2.20, z_laje), 3), tipo_t
+
+
+def _classificar_tier_altura_rcp(z_val: float, z_min: float, z_max: float) -> str:
+    """
+    Classifica uma cota de teto/forro/gesso na convenção RCP (olhando de baixo para cima):
+      - `baixo` (mais próximo do observador) -> linha cheia GROSSA/FORTE
+      - `medio` (nível intermediário)        -> linha cheia MÉDIA
+      - `alto`  (mais distante/laje)         -> linha cheia FINA
+    """
+    span = float(z_max) - float(z_min)
+    if span < 0.04:
+        return "medio"
+    frac = (float(z_val) - float(z_min)) / span
+    if frac <= 0.34:
+        return "baixo"
+    if frac <= 0.72:
+        return "medio"
+    return "alto"
+
+
+def _estilo_tier_rcp_pdf(tier: str) -> tuple[str, float, tuple[float, float, float, float]]:
+    """Retorna `(cor_stroke_hex, line_width_pt, fill_rgba_suave)` — SEMPRE LINHA CHEIA p/ tetos visíveis."""
+    if tier == "baixo":
+        return "#1e3a8a", 1.55, (0.84, 0.92, 0.99, 0.24)
+    if tier == "medio":
+        return "#0369a1", 1.05, (0.90, 0.97, 1.00, 0.18)
+    return "#475569", 0.65, (0.95, 0.97, 0.99, 0.12)
+
+
+def _desenhar_tetos_e_gessos_rcp_pdf(
+    c,
+    dados: dict,
+    cfg_global: dict,
+    tx_fn,
+    ty_fn,
+    pt_por_m: float,
+    amb_unico: dict | None = None,
+) -> None:
+    """
+    Renderiza TODOS os tetos, lajes, forros de gesso, variações de altura e peças de gesso
+    seguindo rigorosamente os critérios gráficos unificados de Planta Refletida de Teto (RCP):
+      1. Todo teto/forro/laje visível usa LINHA CONTÍNUA (CHEIA) — nunca tracejada;
+      2. Espessura proporcional à altura (mais baixo = cheia grossa, intermediário = cheia média, mais alto = cheia fina);
+      3. Toda variação de altura entre tetos vizinhos ou rebaixos aparece em LINHA CHEIA destacando o degrau;
+      4. Detalhes de gesso (`gesso_complexo`) usam a mesma hierarquia contínua + LINHA TRACEJADA FINA
+         exclusivamente para gessos ocultos, berços, vigas ou lajes escondidos ACIMA do forro.
+    """
+    from reportlab.lib import colors
+
+    ambs_todos = [a for a in (dados.get("ambientes") or []) if isinstance(a, dict)]
+    gessos_at = [g for g in (dados.get("gesso_complexo") or []) if isinstance(g, dict) and g.get("ativo", True)]
+
+    # Coleta todas as cotas de teto do projeto para calibrar a hierarquia global de espessuras
+    cotas_z: list[float] = []
+    for a in ambs_todos:
+        zt, _ = _calcular_cota_teto_ambiente_rcp(a, cfg_global)
+        cotas_z.append(zt)
+    for gs in gessos_at:
+        if gs.get("altura_z") is not None:
+            cotas_z.append(float(gs["altura_z"]))
+        if gs.get("altura_forro_principal") is not None:
+            cotas_z.append(float(gs["altura_forro_principal"]))
+    if cfg_global.get("tem_laje_sup", True):
+        cotas_z.append(float(cfg_global.get("nivel_laje_sup", 2.90) or 2.90))
+
+    z_min_g = min(cotas_z) if cotas_z else 2.40
+    z_max_g = max(cotas_z) if cotas_z else 3.00
+
+    ambs_desenhar = [amb_unico] if amb_unico is not None else ambs_todos
+
+    # 1. Laje superior / Vigas ocultas ACIMA do forro -> LINHA TRACEJADA FINA (projeção oculta)
+    z_laje_sup = float(cfg_global.get("nivel_laje_sup", 2.90) or 2.90)
+    if cfg_global.get("tem_laje_sup", True):
+        for lj in dados.get("lajes_sup") or []:
+            if not isinstance(lj, dict) or not lj.get("ativo", True):
+                continue
+            pts_l = lj.get("poligono") or []
+            if len(pts_l) < 3:
+                continue
+            c.saveState()
+            c.setStrokeColor(colors.HexColor("#475569"))
+            c.setLineWidth(0.65)
+            c.setDash()  # Contorno visível da laje superior em linha cheia fina
+            pl = c.beginPath()
+            pl.moveTo(tx_fn(pts_l[0][0]), ty_fn(pts_l[0][1]))
+            for pt in pts_l[1:]:
+                pl.lineTo(tx_fn(pt[0]), ty_fn(pt[1]))
+            pl.close()
+            c.drawPath(pl, stroke=1, fill=0)
+            c.restoreState()
+
+    # Vigas estruturais acima de forros de gesso aparecem como projeção tracejada fina (detalhe acima do forro)
+    if dados.get("vigas"):
+        c.saveState()
+        for vig in dados.get("vigas") or []:
+            if not isinstance(vig, dict):
+                continue
+            x1, y1, x2, y2 = float(vig.get("x1", 0)), float(vig.get("y1", 0)), float(vig.get("x2", 0)), float(vig.get("y2", 0))
+            if amb_unico is not None and not (_ponto_no_ambiente(x1, y1, amb_unico, tol=0.30) or _ponto_no_ambiente(x2, y2, amb_unico, tol=0.30)):
+                continue
+            z_fundo_v = float(vig.get("altura_fundo_piso", z_laje_sup - float(vig.get("altura", 0.40))) or (z_laje_sup - 0.40))
+            # Verifica se está escondida acima de algum forro de gesso mais baixo
+            mvx, mvy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+            ocult_forro = any(
+                a.get("tem_gesso", True) and _ponto_no_ambiente(mvx, mvy, a, tol=0.10)
+                and _calcular_cota_teto_ambiente_rcp(a, cfg_global)[0] < z_fundo_v - 0.01
+                for a in ambs_desenhar
+            )
+            if ocult_forro:
+                c.setStrokeColor(colors.HexColor("#dc2626"))
+                c.setLineWidth(0.45)
+                c.setDash(2.6, 1.8)
+            else:
+                tier_v = _classificar_tier_altura_rcp(z_fundo_v, z_min_g, z_max_g)
+                cor_v, lw_v, _ = _estilo_tier_rcp_pdf(tier_v)
+                c.setStrokeColor(colors.HexColor(cor_v))
+                c.setLineWidth(lw_v)
+                c.setDash()
+            c.line(tx_fn(x1), ty_fn(y1), tx_fn(x2), ty_fn(y2))
+        c.setDash()
+        c.restoreState()
+
+    # 2. TODOS os tetos / forros / lajes de ambiente desenhados do MAIS ALTO para o MAIS BAIXO
+    #    (assim a linha cheia mais grossa do teto mais baixo sempre prevalece nas divisas de variação de altura!)
+    ambs_ord_z = sorted(
+        ambs_desenhar,
+        key=lambda a: -_calcular_cota_teto_ambiente_rcp(a, cfg_global)[0],
+    )
+    for a in ambs_ord_z:
+        pts_a = a.get("poligono") or []
+        if len(pts_a) < 3:
+            bx0, by0, bx1, by1, pts_a = _bounds_amb_seguro(a)
+        if len(pts_a) < 3:
+            continue
+        z_teto, tipo_t = _calcular_cota_teto_ambiente_rcp(a, cfg_global)
+        tier = _classificar_tier_altura_rcp(z_teto, z_min_g, z_max_g)
+        cor_hex, lw_pt, fill_rgba = _estilo_tier_rcp_pdf(tier)
+        c.saveState()
+        c.setDash()  # SEMPRE LINHA CHEIA CONTÍNUA!
+        c.setStrokeColor(colors.HexColor(cor_hex))
+        c.setLineWidth(lw_pt)
+        c.setLineJoin(1)
+        if tipo_t == "forro":
+            c.setFillColor(colors.Color(*fill_rgba))
+        else:
+            c.setFillColor(colors.Color(0.96, 0.97, 0.99, alpha=0.10))
+        pa_p = c.beginPath()
+        pa_p.moveTo(tx_fn(pts_a[0][0]), ty_fn(pts_a[0][1]))
+        for pt in pts_a[1:]:
+            pa_p.lineTo(tx_fn(pt[0]), ty_fn(pt[1]))
+        pa_p.close()
+        c.drawPath(pa_p, stroke=1, fill=1)
+        c.restoreState()
+
+    # 3. Peças de Gesso Complexo (sancas, nichos, rasgos, molduras):
+    #    - Superfícies visíveis = LINHA CHEIA por altura (`linhas_gesso_alto/medio/baixo`)
+    #    - Gessos escondidos / berços / detalhes acima do forro = LINHA TRACEJADA FINA (`linhas_projecao`)
+    try:
+        from motores import motor_gesso_iluminacao as _mgl_pdf
+    except Exception:
+        _mgl_pdf = None
+
+    amb_alvo_nm = str(amb_unico.get("nome") or "").strip() if amb_unico is not None else ""
+    for gs in gessos_at:
+        if amb_alvo_nm and str(gs.get("ambiente") or "").strip() != amb_alvo_nm:
+            continue
+        des_pdf = False
+        if _mgl_pdf is not None and hasattr(_mgl_pdf, "obter_linhas_tecnicas_planta_gesso"):
+            try:
+                lt_p = _mgl_pdf.obter_linhas_tecnicas_planta_gesso(gs, dados)
+                des_pdf = _desenhar_linhas_gesso_hierarquia_pdf(c, lt_p, tx_fn, ty_fn)
+            except Exception:
+                des_pdf = False
+        if not des_pdf:
+            z_gs = float(gs.get("altura_z", 2.50) or 2.50)
+            tier_gs = _classificar_tier_altura_rcp(z_gs, z_min_g, z_max_g)
+            cor_gs, lw_gs, _ = _estilo_tier_rcp_pdf(tier_gs)
+            gx = tx_fn(float(gs.get("cx", 0)) - float(gs.get("largura", 2.0)) * 0.5)
+            gy = ty_fn(float(gs.get("cy", 0)) - float(gs.get("comprimento", gs.get("profundidade", 2.0))) * 0.5)
+            gw = float(gs.get("largura", 2.0)) * pt_por_m
+            gh = float(gs.get("comprimento", gs.get("profundidade", 2.0))) * pt_por_m
+            c.saveState()
+            c.setDash()
+            c.setStrokeColor(colors.HexColor(cor_gs))
+            c.setLineWidth(lw_gs)
+            c.rect(gx, gy, gw, gh, fill=0, stroke=1)
+            if gs.get("tem_led_indireto", False):
+                # Projeção oculta do berço/fita LED acima do gesso -> tracejada fina!
+                c.setStrokeColor(colors.HexColor("#dc2626"))
+                c.setLineWidth(0.45)
+                c.setDash(2.4, 1.6)
+                c.rect(gx + 1.8, gy + 1.8, max(2.0, gw - 3.6), max(2.0, gh - 3.6), fill=0, stroke=1)
+                c.setDash()
+            c.restoreState()
+
+
+
 def desenhar_prancha_rcp_no_canvas(
     c,
     dados: dict,
@@ -734,53 +945,8 @@ def desenhar_prancha_rcp_no_canvas(
             c.line(tx(p1[0]), ty(p1[1]), tx(p2[0]), ty(p2[1]))
     c.setDash()
 
-    # 2. Destaque do Forro de Gesso & Sancas / LEDs Indiretos
-    _ambs_gc_pdf = {str(g.get("ambiente") or "").strip() for g in (dados.get("gesso_complexo") or []) if isinstance(g, dict) and g.get("ativo", True) and g.get("ambiente")}
-    for a in dados.get("ambientes", []):
-        pts_a = a.get("poligono") or []
-        if a.get("tem_gesso", True) and len(pts_a) >= 4 and str(a.get("nome") or "").strip() not in _ambs_gc_pdf:
-            c.setStrokeColor(colors.HexColor("#0284c7"))
-            c.setFillColor(colors.Color(0.88, 0.96, 1.0, alpha=0.28))
-            c.setLineWidth(0.55)
-            c.setDash(4.0, 2.2)
-            pa_p = c.beginPath()
-            pa_p.moveTo(tx(pts_a[0][0]), ty(pts_a[0][1]))
-            for pt in pts_a[1:]:
-                pa_p.lineTo(tx(pt[0]), ty(pt[1]))
-            pa_p.close()
-            c.drawPath(pa_p, stroke=1, fill=1)
-            c.setDash()
-
-        # Rótulos de ambiente serão alocados após os símbolos com anti-colisão (_ColisorPtPDF)
-
-    try:
-        from motores import motor_gesso_iluminacao as _mgl_pdf
-    except Exception:
-        _mgl_pdf = None
-    for gs in dados.get("gesso_complexo", []):
-        if not gs.get("ativo", True):
-            continue
-        des_pdf = False
-        if _mgl_pdf is not None and hasattr(_mgl_pdf, "obter_linhas_tecnicas_planta_gesso"):
-            try:
-                lt_p = _mgl_pdf.obter_linhas_tecnicas_planta_gesso(gs, dados)
-                des_pdf = _desenhar_linhas_gesso_hierarquia_pdf(c, lt_p, tx, ty)
-            except Exception:
-                des_pdf = False
-        if not des_pdf:
-            gx = tx(float(gs.get("cx", 0)) - float(gs.get("largura", 2.0)) * 0.5)
-            gy = ty(float(gs.get("cy", 0)) - float(gs.get("comprimento", gs.get("profundidade", 2.0))) * 0.5)
-            gw = float(gs.get("largura", 2.0)) * pt_por_m
-            gh = float(gs.get("comprimento", gs.get("profundidade", 2.0))) * pt_por_m
-            c.setStrokeColor(colors.HexColor("#0284c7"))
-            c.setLineWidth(1.0)
-            c.rect(gx, gy, gw, gh, fill=0, stroke=1)
-            if gs.get("tem_led_indireto", False):
-                c.setStrokeColor(colors.HexColor("#d97706"))
-                c.setLineWidth(0.9)
-                c.setDash(3.0, 1.8)
-                c.rect(gx + 1.8, gy + 1.8, max(2.0, gw - 3.6), max(2.0, gh - 3.6), fill=0, stroke=1)
-                c.setDash()
+    # 2. Tetos, Lajes, Forros de Gesso, Variações de Altura (Linhas Cheias) e Gessos Ocultos (Tracejadas)
+    _desenhar_tetos_e_gessos_rcp_pdf(c, dados, cfg_global, tx, ty, pt_por_m, amb_unico=None)
 
     # 3. Traçados de Comando (Curvas Bézier Tracejadas: Simples / Série / 3-Way / 4-Way)
     int_map = {it["id"]: it for it in interruptores}
@@ -878,7 +1044,8 @@ def desenhar_prancha_rcp_no_canvas(
 
     # 5B. Rótulos de Ambientes + Interruptores + Luminárias SEM NENHUMA SOBREPOSIÇÃO!
     for a in sorted(dados.get("ambientes", []), key=lambda x: float(x.get("area", 99.0))):
-        f_txt = f"F={float(a.get('altura_gesso', 2.70)):.2f}m" if a.get("tem_gesso", True) else "Sem Forro"
+        z_t_a, tp_t_a = _calcular_cota_teto_ambiente_rcp(a, cfg_global)
+        f_txt = f"Forro +{z_t_a:.2f}m" if tp_t_a == "forro" else (f"Laje +{z_t_a:.2f}m" if tp_t_a == "laje" else f"Teto +{z_t_a:.2f}m")
         _desenhar_label_pt_livre(
             c, col_rcp, tx(a["cx"]), ty(a["cy"]),
             [(str(a["nome"])[:22], "Helvetica-Bold", 5.8, "#334155"), (f_txt, "Helvetica", 4.8, "#0284c7")],
@@ -1010,15 +1177,25 @@ def desenhar_prancha_rcp_no_canvas(
     c.drawString(lx0 + 17 * mm, y_cur - 2.0, "Interruptor (nº de teclas + ID)")
     y_cur -= 7.0 * mm
 
-    # Linha Forro de Gesso
-    c.setStrokeColor(colors.HexColor("#0284c7"))
-    c.setLineWidth(0.9)
-    c.setDash(4.0, 2.0)
-    c.line(lx0 + 4.5 * mm, y_cur, lx0 + 13.5 * mm, y_cur)
-    c.setDash()
-    c.setFillColor(colors.HexColor("#0f172a"))
-    c.drawString(lx0 + 17 * mm, y_cur - 2.0, "Limite de Forro de Gesso / Sanca (cota F)")
-    y_cur -= 7.0 * mm
+    # Hierarquia RCP de Tetos, Forros & Gessos (Linhas Cheias por Altura + Tracejada p/ Ocultos Acima do Forro)
+    for cor_lg, lw_lg, dash_lg, desc_lg in (
+        ("#1e3a8a", 1.55, None, "Teto / Forro / Gesso mais baixo (cheia forte)"),
+        ("#0369a1", 1.05, None, "Forro intermediário / variação de altura (média)"),
+        ("#475569", 0.65, None, "Teto / Laje / Forro mais alto (cheia fina)"),
+        ("#dc2626", 0.50, (2.4, 1.6), "Gesso oculto / detalhe acima do forro (tracej.)"),
+    ):
+        c.setStrokeColor(colors.HexColor(cor_lg))
+        c.setLineWidth(lw_lg)
+        if dash_lg:
+            c.setDash(*dash_lg)
+        else:
+            c.setDash()
+        c.line(lx0 + 4.5 * mm, y_cur, lx0 + 13.5 * mm, y_cur)
+        c.setDash()
+        c.setFillColor(colors.HexColor("#0f172a"))
+        c.setFont("Helvetica", 6.3)
+        c.drawString(lx0 + 17 * mm, y_cur - 2.0, desc_lg)
+        y_cur -= 5.8 * mm
 
     # Linha Traçado de Comando
     c.setStrokeColor(colors.HexColor("#be185d"))
@@ -2997,10 +3174,8 @@ def desenhar_pranchas_iluminacao_ambientes_no_canvas(
         _desenhar_paredes_e_esquadrias_ambiente_pdf(c, dados, amb, px, py, lw_par=1.50, cor_par="#0f172a", lw_esq=1.00, cor_esq="#1e293b")
         _desenhar_quadros_ambiente_pdf(c, dados, amb, px, py)
 
-        for gs in gessos_amb:
-            if _mgl_il is not None and hasattr(_mgl_il, "obter_linhas_tecnicas_planta_gesso"):
-                lt_i = _mgl_il.obter_linhas_tecnicas_planta_gesso(gs, dados)
-                _desenhar_linhas_gesso_hierarquia_pdf(c, lt_i, px, py)
+        # Desenha teto/forro/laje do ambiente + gesso complexo + projeções ocultas acima do forro com o MESMO padrão RCP!
+        _desenhar_tetos_e_gessos_rcp_pdf(c, dados, cfg_global, px, py, pt_m, amb_unico=amb)
 
         col_il = _ColisorPtPDF(limites_pt=(pl_x0 + 3.0 * mm, pl_y0 + 3.0 * mm, pl_x0 + pl_w - 3.0 * mm, pl_y0 + pl_h - 10.5 * mm))
 

@@ -1496,13 +1496,79 @@ def _desenhar_planta_vetorial(
             mx, my = to_mm(cx, cy)
             pend_mov.append((mx, my, str(mr["nome"])[:16].upper(), True))
 
-    # 7. Forro de Gesso, Iluminação & HVAC (geometria)
+    # 7. Tetos, Lajes, Forros de Gesso (Linhas Cheias por Altura), Detalhes Ocultos (Tracejadas), Iluminação & HVAC
     if mostrar_forro_luz or mostrar_eletrica:
         if mostrar_forro_luz:
-            for amb in dados.get("ambientes", []):
-                if amb.get("tem_gesso", True) and len(amb.get("poligono", [])) >= 4:
-                    ctx.set_pena("gesso_corte")
-                    pts = [to_mm(pt[0], pt[1]) for pt in amb["poligono"]]
+            z_laje_g = float(cfg_global.get("nivel_laje_sup", 2.90) or 2.90)
+            ambs_fl = [a for a in dados.get("ambientes", []) if isinstance(a, dict)]
+            gessos_fl = [g for g in (dados.get("gesso_complexo") or []) if isinstance(g, dict) and g.get("ativo", True)]
+
+            def _z_teto_a3(a_obj: dict) -> float:
+                zp = float(a_obj.get("nivel_piso", cfg_global.get("nivel_piso_base", 0.0)) or 0.0)
+                if a_obj.get("tem_gesso", True):
+                    return round(zp + float(a_obj.get("altura_gesso", 2.70) or 2.70), 3)
+                return round(max(zp + 2.20, z_laje_g), 3)
+
+            zs_fl = [_z_teto_a3(a) for a in ambs_fl]
+            for gs in gessos_fl:
+                if gs.get("altura_z") is not None:
+                    zs_fl.append(float(gs["altura_z"]))
+                if gs.get("altura_forro_principal") is not None:
+                    zs_fl.append(float(gs["altura_forro_principal"]))
+            if cfg_global.get("tem_laje_sup", True):
+                zs_fl.append(z_laje_g)
+            z_min_fl = min(zs_fl) if zs_fl else 2.40
+            z_max_fl = max(zs_fl) if zs_fl else 3.00
+
+            def _pena_teto_z(zv: float) -> str:
+                sp = z_max_fl - z_min_fl
+                if sp < 0.04:
+                    return "gesso_medio"
+                fr = (zv - z_min_fl) / sp
+                return "gesso_corte" if fr <= 0.34 else ("gesso_medio" if fr <= 0.72 else "gesso_alto")
+
+            # 7A. Contorno de Laje Superior (linha cheia fina)
+            if cfg_global.get("tem_laje_sup", True):
+                ctx.set_pena("gesso_alto")
+                for lj in dados.get("lajes_sup") or []:
+                    if isinstance(lj, dict) and lj.get("ativo", True) and len(lj.get("poligono") or []) >= 3:
+                        pts_l = [to_mm(pt[0], pt[1]) for pt in lj["poligono"]]
+                        pl = c.beginPath()
+                        pl.moveTo(pts_l[0][0] * mm, pts_l[0][1] * mm)
+                        for px, py in pts_l[1:]:
+                            pl.lineTo(px * mm, py * mm)
+                        pl.close()
+                        c.drawPath(pl, stroke=1, fill=0)
+
+            # 7B. Vigas ocultas acima do forro (linha tracejada fina) ou aparentes (linha cheia)
+            for vig in dados.get("vigas") or []:
+                if not isinstance(vig, dict):
+                    continue
+                vx1, vy1, vx2, vy2 = float(vig.get("x1", 0)), float(vig.get("y1", 0)), float(vig.get("x2", 0)), float(vig.get("y2", 0))
+                z_fv = float(vig.get("altura_fundo_piso", z_laje_g - float(vig.get("altura", 0.40))) or (z_laje_g - 0.40))
+                mxv, myv = 0.5 * (vx1 + vx2), 0.5 * (vy1 + vy2)
+                eh_oculta = any(
+                    a.get("tem_gesso", True) and a.get("bounds")
+                    and float(a["bounds"][0]) <= mxv <= float(a["bounds"][2])
+                    and float(a["bounds"][1]) <= myv <= float(a["bounds"][3])
+                    and _z_teto_a3(a) < z_fv - 0.01
+                    for a in ambs_fl
+                )
+                ctx.set_pena("gesso_oculto" if eh_oculta else _pena_teto_z(z_fv))
+                p1v, p2v = to_mm(vx1, vy1), to_mm(vx2, vy2)
+                c.line(p1v[0] * mm, p1v[1] * mm, p2v[0] * mm, p2v[1] * mm)
+            ctx.reset_dash()
+
+            # 7C. Todos os tetos/forros/lajes de ambiente (SEMPRE LINHA CHEIA, do mais alto para o mais baixo)
+            for amb in sorted(ambs_fl, key=lambda a_o: -_z_teto_a3(a_o)):
+                pts_r = amb.get("poligono") or []
+                if len(pts_r) < 3 and amb.get("bounds"):
+                    ab = amb["bounds"]
+                    pts_r = [(ab[0], ab[1]), (ab[2], ab[1]), (ab[2], ab[3]), (ab[0], ab[3]), (ab[0], ab[1])]
+                if len(pts_r) >= 3:
+                    ctx.set_pena(_pena_teto_z(_z_teto_a3(amb)))
+                    ctx.reset_dash()
+                    pts = [to_mm(pt[0], pt[1]) for pt in pts_r]
                     p = c.beginPath()
                     p.moveTo(pts[0][0] * mm, pts[0][1] * mm)
                     for px, py in pts[1:]:
@@ -1510,13 +1576,57 @@ def _desenhar_planta_vetorial(
                     p.close()
                     c.drawPath(p, stroke=1, fill=0)
 
+            # 7D. Peças de Gesso Complexo (cheias por nível + tracejadas finas para gessos ocultos acima do forro)
+            for gs in gessos_fl:
+                des_lt = False
+                if mgl is not None and hasattr(mgl, "obter_linhas_tecnicas_planta_gesso"):
+                    try:
+                        lt = mgl.obter_linhas_tecnicas_planta_gesso(gs, dados)
+                        for ch_l, pk_l in (
+                            ("linhas_gesso_alto", "gesso_alto"),
+                            ("linhas_gesso_medio", "gesso_medio"),
+                            ("linhas_projecao", "gesso_oculto"),
+                            ("linhas_gesso_baixo", "gesso_corte"),
+                        ):
+                            ctx.set_pena(pk_l)
+                            for s1, s2 in lt.get(ch_l) or []:
+                                q1, q2 = to_mm(float(s1[0]), float(s1[1])), to_mm(float(s2[0]), float(s2[1]))
+                                c.line(q1[0] * mm, q1[1] * mm, q2[0] * mm, q2[1] * mm)
+                                des_lt = True
+                        ctx.reset_dash()
+                    except Exception:
+                        des_lt = False
+                if not des_lt:
+                    z_gs = float(gs.get("altura_z", 2.50) or 2.50)
+                    ctx.set_pena(_pena_teto_z(z_gs))
+                    ctx.reset_dash()
+                    gx0, gy0 = float(gs.get("cx", 0)) - 0.5 * float(gs.get("largura", 2.0)), float(gs.get("cy", 0)) - 0.5 * float(gs.get("comprimento", gs.get("profundidade", 2.0)))
+                    gx1, gy1 = float(gs.get("cx", 0)) + 0.5 * float(gs.get("largura", 2.0)), float(gs.get("cy", 0)) + 0.5 * float(gs.get("comprimento", gs.get("profundidade", 2.0)))
+                    q0, q1 = to_mm(gx0, gy0), to_mm(gx1, gy1)
+                    c.rect(min(q0[0], q1[0]) * mm, min(q0[1], q1[1]) * mm, abs(q1[0] - q0[0]) * mm, abs(q1[1] - q0[1]) * mm, stroke=1, fill=0)
+
         ctx.set_pena("iluminacao")
         for il in dados.get("iluminacao", []):
             if not il.get("ativo", True):
                 continue
             ix, iy = to_mm(float(il["cx"]), float(il["cy"]))
             ctx.set_fill(0.98, 0.91, 0.22)
-            if il.get("linear"):
+            pts_path = il.get("pontos_path") or []
+            if il.get("linear") and len(pts_path) >= 2:
+                c.saveState()
+                c.setLineWidth(0.55 * mm)
+                c.setStrokeColorRGB(0.85, 0.47, 0.02)
+                pl_i = c.beginPath()
+                p0i = to_mm(float(pts_path[0][0]), float(pts_path[0][1]))
+                pl_i.moveTo(p0i[0] * mm, p0i[1] * mm)
+                for pti in pts_path[1:]:
+                    qti = to_mm(float(pti[0]), float(pti[1]))
+                    pl_i.lineTo(qti[0] * mm, qti[1] * mm)
+                if il.get("fechado") and len(pts_path) >= 3:
+                    pl_i.close()
+                c.drawPath(pl_i, stroke=1, fill=0)
+                c.restoreState()
+            elif il.get("linear"):
                 L_lin = max(3.5, float(il.get("comprimento_m", 1.2)) * fator_mm_m)
                 c.rect((ix - 0.5 * L_lin) * mm, (iy - 0.9) * mm, L_lin * mm, 1.8 * mm, stroke=1, fill=1)
             else:
@@ -1814,8 +1924,13 @@ def _desenhar_planta_vetorial(
             else:
                 linhas_a.append(f"A:{float(amb.get('area', 0.0)):.2f}m²")
                 linhas_a.append(f"PD:{pd_a:.2f}m")
-        elif modo == "forro_luz" and amb.get("tem_gesso", True):
-            linhas_a.append(f"FORRO H={float(amb.get('altura_gesso', 2.7)):.2f}m")
+        elif modo == "forro_luz":
+            if amb.get("tem_gesso", True):
+                linhas_a.append(f"FORRO +{float(amb.get('altura_gesso', 2.7)):.2f}m")
+            else:
+                z_la = float(cfg_global.get("nivel_laje_sup", 2.90) or 2.90)
+                lbl_s_t = "LAJE" if cfg_global.get("tem_laje_sup", True) else "TETO"
+                linhas_a.append(f"{lbl_s_t} +{z_la:.2f}m")
         elif modo == "paginacao" and res_pag:
             ps = next((s for s in res_pag.get("detalhes_superficies", []) if s["ambiente"] == nm_amb and s["tipo_sup"] == "piso"), None)
             if ps:
