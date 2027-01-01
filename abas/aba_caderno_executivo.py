@@ -274,9 +274,9 @@ def renderizar_aba_caderno_executivo(
     # ==========================================================================
     with sub_diag:
         st.caption(
-            "Posicione manualmente **rótulos de ambientes, Rosas de Vistas, bolhas de portas/janelas, Símbolo de Norte, "
-            "cortes e linhas de cota** diretamente sobre a folha real (**A3 / A2 / A1 / A0**). "
-            "O PDF sairá exatamente como você ajustar aqui e as posições ficam salvas no seu projeto!"
+            "Posicione manualmente **rótulos de ambientes, Rosas de Vistas, portas/janelas, Símbolo de Norte, cortes, cotas** "
+            "e também os **rótulos individuais de Elétrica (`ELE-01`), Luminárias/HVAC (`ILU-01`) e Hidráulica (`HID-01`)** "
+            "diretamente sobre a folha real (**A3 / A2 / A1 / A0**). O PDF sairá fiel ao seu ajuste e fica salvo no projeto!"
         )
         tipos_planta = {"ARQ_PLANTA", "ARQ_COBERTURA", "PAG_PISOS", "FORRO_LUZ", "ELE_PLANTA", "HID_PLANTA"}
         pr_editaveis = [p for p in pranchas_att if p.get("tipo") in tipos_planta]
