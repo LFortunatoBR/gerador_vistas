@@ -85,6 +85,11 @@ try:
 except Exception:
     mcftv = None
 
+try:
+    from motores import motor_orientacao_eletrica as morient
+except Exception:
+    morient = None
+
 
 # ==============================================================================
 # UTILITÁRIOS GEOMÉTRICOS 3D (VÉRTICES MÍNIMOS / PRISMAS QUADRILÁTEROS)
@@ -739,7 +744,23 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
             }
         )
 
-    # 7. Pontos elétricos (caixas 4x2 / 4x4)
+    # Auto-orienta caixas 4x2/4x4 e quadros de luz para ficarem com a frente voltada ao ambiente
+    if morient is not None:
+        try:
+            morient.orientar_eletrica_e_quadros_para_ambiente(dados, forcar=False)
+        except Exception:
+            pass
+
+    def _prisma_orientado_frente(cx_o: float, cy_o: float, rot_deg: float, hw_x: float, y_tras: float, y_frente: float, z0_o: float, z1_o: float):
+        rad_o = math.radians(float(rot_deg) % 360.0)
+        co, so = math.cos(rad_o), math.sin(rad_o)
+        pts_o = [
+            (cx_o + ux * co - uy * so, cy_o + ux * so + uy * co)
+            for ux, uy in [(-hw_x, y_tras), (hw_x, y_tras), (hw_x, y_frente), (-hw_x, y_frente)]
+        ]
+        return _prisma_quad_base(pts_o[0], pts_o[1], pts_o[2], pts_o[3], z0_o, z1_o)
+
+    # 7. Pontos elétricos (caixas 4x2 / 4x4 com frente + espelho voltados para o ambiente!)
     pontos_eletrica = []
     for el in dados.get("eletrica", []):
         if not el.get("ativa", True):
@@ -752,19 +773,15 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         funcao = el.get("funcao", "Tomada Simples")
         hw_e = 0.06 if caixa == "4x4" else 0.0375
         rot_el = float(el.get("rotacao_graus", 0.0)) % 360.0
-        if abs(rot_el) < 1e-3:
-            ve, qe = _prisma_eixo_alinhado(float(el["x"]) - hw_e, float(el["y"]) - 0.025, float(el["x"]) + hw_e, float(el["y"]) + 0.025, zc - 0.06, zc + 0.06)
-        else:
-            rad_e = math.radians(rot_el)
-            ce_r, se_r = math.cos(rad_e), math.sin(rad_e)
-            ex_c, ey_c = float(el["x"]), float(el["y"])
-            pts_e = [
-                (ex_c + ux * ce_r - uy * se_r, ey_c + ux * se_r + uy * ce_r)
-                for ux, uy in [(-hw_e, -0.025), (hw_e, -0.025), (hw_e, 0.025), (-hw_e, 0.025)]
-            ]
-            ve, qe = _prisma_quad_base(pts_e[0], pts_e[1], pts_e[2], pts_e[3], zc - 0.06, zc + 0.06)
+        ex_c, ey_c = float(el["x"]), float(el["y"])
+        # Caixa embutida + face frontal avançando para dentro do ambiente (+uy)
+        ve, qe = _prisma_orientado_frente(ex_c, ey_c, rot_el, hw_e, -0.015, 0.028, zc - 0.06, zc + 0.06)
         if ve:
             malhas["eletrica"].append((ve, qe))
+        # Espelho frontal sutil indicando claramente a frente voltada ao ambiente
+        vf, qf = _prisma_orientado_frente(ex_c, ey_c, rot_el, hw_e + 0.008, 0.028, 0.037, zc - 0.066, zc + 0.066)
+        if vf:
+            malhas["eletrica"].append((vf, qf))
         eh_sem_carga_el = bool(mcirc is not None and mcirc.eh_ponto_sem_carga(el))
         eh_sem_q_el = bool(mcirc is not None and mcirc.eh_ponto_sem_quadro(el))
         if eh_sem_carga_el:
@@ -880,6 +897,29 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
             eletrodutos_3d = el_redes.get("eletrodutos_3d", {"alimentadores": [], "circuitos": []})
         except Exception:
             pass
+    # Garante malhas 3D dos quadros de luz SEMPRE orientadas com a tampa frontal voltada ao ambiente!
+    qds_ativos = [q for q in (dados.get("quadros_eletricos") or []) if isinstance(q, dict) and q.get("ativo", True)]
+    if qds_ativos:
+        malhas_qd_rot = []
+        for qd in qds_ativos:
+            tp_q = str(qd.get("tipo") or "QDG").upper()
+            amb_q = amb_por_nome.get(str(qd.get("ambiente") or ""), {})
+            zp_q = float(amb_q.get("nivel_piso", z_piso_base))
+            zc_q = zp_q + float(qd.get("z_inst", 1.50))
+            larg_q = float(qd.get("largura", 0.40 if tp_q == "ENTRADA" else (0.36 if tp_q == "QDG" else 0.28)))
+            alt_q = float(qd.get("altura", 0.50 if tp_q == "ENTRADA" else (0.42 if tp_q == "QDG" else 0.34)))
+            prof_q = float(qd.get("profundidade", 0.16 if tp_q == "ENTRADA" else 0.10))
+            qx_c, qy_c = float(qd.get("cx", qd.get("x", 0.0))), float(qd.get("cy", qd.get("y", 0.0)))
+            rot_q = float(qd.get("rotacao_graus", 0.0)) % 360.0
+            # Caixa embutida + tampa frontal com moldura voltada para dentro do ambiente (+uy)
+            vq, qq = _prisma_orientado_frente(qx_c, qy_c, rot_q, larg_q * 0.5, -prof_q * 0.45, prof_q * 0.55, zc_q - alt_q * 0.5, zc_q + alt_q * 0.5)
+            if vq:
+                malhas_qd_rot.append((vq, qq))
+            vqf, qqf = _prisma_orientado_frente(qx_c, qy_c, rot_q, larg_q * 0.5 + 0.015, prof_q * 0.55, prof_q * 0.55 + 0.016, zc_q - alt_q * 0.5 - 0.015, zc_q + alt_q * 0.5 + 0.015)
+            if vqf:
+                malhas_qd_rot.append((vqf, qqf))
+        if malhas_qd_rot:
+            malhas["quadros_eletricos"] = malhas_qd_rot
 
     # 10c. Marmoraria / Pedras Ornamentais (motores/motor_marmoraria.py)
     pontos_marmoraria = []

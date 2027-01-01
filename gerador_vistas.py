@@ -34,6 +34,7 @@ except Exception:
         mdxf_opt = None
 from motores import motor_eletrica_nbr5410 as mel
 from motores import motor_eletrica_cargas_circuitos as mcirc
+from motores import motor_orientacao_eletrica as morient
 from motores import motor_gesso_iluminacao as mgl
 from motores import motor_planta_refletida_teto as mrcp
 from motores import motor_caderno_rcp_pdf as mrcp_pdf
@@ -743,9 +744,19 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
             el_alvo["equipamento"] = equip_n
         el_alvo["potencia_w"] = round(pot_n, 1)
         el_alvo["tensao_v"] = tens_n
+        amb_ant_el = str(el_alvo.get("ambiente") or "")
+        rot_ant_el = round(float(el_alvo.get("rotacao_graus", 0.0)) % 360.0, 1)
+        rot_nov_el = round(float(cmd.get("rotacao_graus", rot_ant_el)) % 360.0, 1)
         el_alvo["ambiente"] = amb_final
         el_alvo["altura_m"] = round(altura_n, 3)
-        el_alvo["rotacao_graus"] = round(float(cmd.get("rotacao_graus", el_alvo.get("rotacao_graus", 0.0))) % 360.0, 1)
+        if abs(rot_nov_el - rot_ant_el) > 0.2:
+            el_alvo["rotacao_graus"] = rot_nov_el
+            el_alvo["rotacao_manual"] = True
+        elif amb_final != amb_ant_el:
+            el_alvo["rotacao_manual"] = False
+            morient.orientar_eletrica_e_quadros_para_ambiente(dados_atual, forcar=False)
+        else:
+            el_alvo["rotacao_graus"] = rot_nov_el
         el_alvo["obs"] = str(cmd.get("obs", el_alvo.get("obs", ""))).strip()
         el_alvo["ativa"] = ativa_n
 
@@ -829,11 +840,21 @@ def _processar_comando_edicao_3d(dados_atual: dict) -> bool:
         q_alvo["pai_id"] = "" if tipo_n == "ENTRADA" else str(cmd.get("pai_id", q_alvo.get("pai_id", "QDG"))).strip()
         if tipo_n != "ENTRADA":
             q_alvo["rota_alimentacao"] = mel._normalizar_rota_alimentador(cmd.get("rota_alimentacao", q_alvo.get("rota_alimentacao")))
+        amb_ant_q = str(q_alvo.get("ambiente") or "")
+        rot_ant_q = round(float(q_alvo.get("rotacao_graus", 0.0)) % 360.0, 1)
+        rot_nov_q = round(float(cmd.get("rotacao_graus", rot_ant_q)) % 360.0, 1)
         q_alvo["ambiente"] = amb_final
         q_alvo["cx"] = round(float(cmd.get("cx", q_alvo.get("cx", 2.0))), 4)
         q_alvo["cy"] = round(float(cmd.get("cy", q_alvo.get("cy", 2.0))), 4)
         q_alvo["z_inst"] = round(max(0.20, min(3.50, float(cmd.get("z_inst", q_alvo.get("z_inst", 1.50))))), 3)
-        q_alvo["rotacao_graus"] = round(float(cmd.get("rotacao_graus", q_alvo.get("rotacao_graus", 0.0))) % 360.0, 1)
+        if abs(rot_nov_q - rot_ant_q) > 0.2:
+            q_alvo["rotacao_graus"] = rot_nov_q
+            q_alvo["rotacao_manual"] = True
+        elif amb_final != amb_ant_q:
+            q_alvo["rotacao_manual"] = False
+            morient.orientar_eletrica_e_quadros_para_ambiente(dados_atual, forcar=False)
+        else:
+            q_alvo["rotacao_graus"] = rot_nov_q
         q_alvo["distancia_pai_manual_m"] = round(max(0.0, min(300.0, float(cmd.get("distancia_pai_manual_m", q_alvo.get("distancia_pai_manual_m", 0.0))))), 2)
         q_alvo["tem_dps"] = bool(cmd.get("tem_dps", q_alvo.get("tem_dps", True)))
         q_alvo["tem_idr"] = bool(cmd.get("tem_idr", q_alvo.get("tem_idr", True)))
@@ -1790,6 +1811,7 @@ for i_mv, mv_chk in enumerate(dados["moveis"], start=1):
     mmov.normalizar_movel_dict(mv_chk, idx=i_mv)
 pschema.garantir_estrutura_projeto(dados, cfg)
 mcirc.normalizar_pontos_eletricos_seguro(dados, cfg, mel, cele_mod=_cele_mod)
+morient.orientar_eletrica_e_quadros_para_ambiente(dados, forcar=False)
 mrcp.normalizar_campos_rcp_iluminacao(dados)
 
 # Aplica imediatamente qualquer edição enviada pelo clique 3D ou plantas 2D interativas
@@ -2665,11 +2687,24 @@ def _render_aba_param_inline():
     st.divider()
     col_ele, col_vig = st.columns([1.35, 1.0])
     with col_ele:
-        st.subheader("4. Pontos Elétricos nas Vistas (Caixas 4x2 e 4x4)")
+        c_eh1, c_eh2 = st.columns([1.4, 1.0])
+        c_eh1.subheader("4. Pontos Elétricos (Caixas 4x2 e 4x4)")
+        if c_eh2.button("🧭 Voltar Frente p/ Ambiente (Caixas & Quadros)", use_container_width=True, key="btn_reorientar_ele_qdr"):
+            st_or = morient.orientar_eletrica_e_quadros_para_ambiente(dados, forcar=True)
+            st.session_state.versao_editor_ele += 1
+            st.session_state.versao_editor_quadros += 1
+            _limpar_cache_lotes()
+            st.toast(
+                f"🧭 Orientação recalculada: {st_or['eletrica_orientadas']} caixa(s) 4x2/4x4 e {st_or['quadros_orientados']} quadro(s) voltados para seus ambientes!",
+                icon="🧭",
+            )
+            st.rerun()
         if dados["eletrica"]:
             df_el = pd.DataFrame(dados["eletrica"])
+            if "rotacao_graus" not in df_el.columns:
+                df_el["rotacao_graus"] = 0.0
             ed_el = st.data_editor(
-                df_el[["ativa", "id", "bloco_dxf", "ambiente", "caixa", "funcao", "altura_m"]],
+                df_el[["ativa", "id", "bloco_dxf", "ambiente", "caixa", "funcao", "altura_m", "rotacao_graus"]],
                 use_container_width=True,
                 hide_index=True,
                 key=f"ed_eletrica_v{st.session_state.versao_editor_ele}_{st.session_state.versao_editor_amb}_{st.session_state.versao_editor_tel}",
@@ -2683,15 +2718,24 @@ def _render_aba_param_inline():
                         "Função / Módulos",
                         options=OPCOES_FUNCAO_ELE_4X4,
                     ),
-                    "altura_m": st.column_config.NumberColumn("Altura do Piso (m)", min_value=0.05, max_value=4.00, step=0.05, format="%.2f"),
+                    "altura_m": st.column_config.NumberColumn("Altura (m)", min_value=0.05, max_value=4.00, step=0.05, format="%.2f"),
+                    "rotacao_graus": st.column_config.NumberColumn("Frente (°)", min_value=0.0, max_value=360.0, step=90.0, format="%.1f"),
                 },
             )
             for i, row in ed_el.iterrows():
+                rot_ant_t = round(float(dados["eletrica"][i].get("rotacao_graus", 0.0)) % 360.0, 1)
+                rot_nov_t = round(float(row["rotacao_graus"]) % 360.0, 1)
+                amb_ant_t = str(dados["eletrica"][i].get("ambiente") or "")
                 dados["eletrica"][i]["ativa"] = bool(row["ativa"])
                 dados["eletrica"][i]["ambiente"] = row["ambiente"]
                 dados["eletrica"][i]["caixa"] = row["caixa"]
                 dados["eletrica"][i]["funcao"] = row["funcao"]
                 dados["eletrica"][i]["altura_m"] = float(row["altura_m"])
+                if abs(rot_nov_t - rot_ant_t) > 0.2:
+                    dados["eletrica"][i]["rotacao_graus"] = rot_nov_t
+                    dados["eletrica"][i]["rotacao_manual"] = True
+                elif str(row["ambiente"] or "") != amb_ant_t:
+                    dados["eletrica"][i]["rotacao_manual"] = False
         else:
             st.caption("Nenhum bloco elétrico detectado nas layers selecionadas.")
 
