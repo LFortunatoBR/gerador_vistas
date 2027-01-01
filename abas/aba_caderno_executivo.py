@@ -14,6 +14,16 @@ import streamlit as st
 
 from catalogos import catalogo_caderno_a3 as ca3
 from motores import motor_caderno_pdf_a3 as mpdf
+try:
+    from motores import motor_caderno_rcp_pdf as mrcp_pdf
+except Exception:
+    mrcp_pdf = None
+
+
+def _filtrar_pranchas_vistas(pranchas: list[dict], dados: dict, cfg: dict) -> tuple[list[dict], list[str] | None]:
+    if mrcp_pdf is not None and hasattr(mrcp_pdf, "filtrar_pranchas_caderno_por_ambientes"):
+        return mrcp_pdf.filtrar_pranchas_caderno_por_ambientes(pranchas, dados, cfg)
+    return list(pranchas), None
 
 
 def renderizar_aba_caderno_executivo(
@@ -31,7 +41,8 @@ def renderizar_aba_caderno_executivo(
     dados.setdefault("detalhes_executivo", [])
 
     _, _, desc_fonte = mpdf.registrar_fontes_arial(cfg)
-    pranchas_prev = mpdf.planejar_pranchas_caderno(dados, cfg, cortes_salvos=cortes_salvos)
+    pranchas_prev_raw = mpdf.planejar_pranchas_caderno(dados, cfg, cortes_salvos=cortes_salvos)
+    pranchas_prev, _ = _filtrar_pranchas_vistas(pranchas_prev_raw, dados, cfg)
 
     k1, k2, k3, k4 = st.columns(4)
     k1.metric("Pranchas Planejadas (A3)", f"{len(pranchas_prev)} folhas")
@@ -162,8 +173,24 @@ def renderizar_aba_caderno_executivo(
             sel["detalhes_ampliados"] = st.checkbox("DET-XX: Pranchas de Detalhamento", value=bool(sel.get("detalhes_ampliados", True)), key="cad_s_det")
             sel["orc_ifc4"] = st.checkbox("ORC-01: Quantitativos IFC4 & Orç.", value=bool(sel.get("orc_ifc4", True)), key="cad_s_orc")
 
-        pranchas_att = mpdf.planejar_pranchas_caderno(dados, cfg, cortes_salvos=cortes_salvos)
-        st.markdown(f"**📑 Prévia do Índice do Caderno ({len(pranchas_att)} pranchas A3):**")
+        # Filtro sincronizado dos ambientes que gerarão pranchas de Vistas Internas (VIS-XX)
+        nomes_ambs_cad = [str(a["nome"]).strip() for a in (dados.get("ambientes") or []) if isinstance(a, dict) and a.get("nome")]
+        if sel.get("arq_vistas_internas", True) and nomes_ambs_cad and mrcp_pdf is not None and hasattr(mrcp_pdf, "garantir_matriz_ambientes_caderno"):
+            mat_v, _ = mrcp_pdf.garantir_matriz_ambientes_caderno(dados, cfg, forcar_auto=False)
+            def_vis = [nm for nm in nomes_ambs_cad if bool(mat_v.get(nm, {}).get("vistas", True))]
+            sel_vis_ambs = st.multiselect(
+                "📐 Ambientes que entrarão nas pranchas de Vistas Internas (VIS-XX) — sincronizado com a Matriz acima:",
+                options=nomes_ambs_cad,
+                default=def_vis,
+                key=f"cad_ms_ambs_vis_v{int(st.session_state.get('cad_matriz_amb_ver', 0))}",
+            )
+            set_sel_v = set(sel_vis_ambs)
+            for nm in nomes_ambs_cad:
+                mat_v[nm]["vistas"] = (nm in set_sel_v)
+
+        pranchas_att_raw = mpdf.planejar_pranchas_caderno(dados, cfg, cortes_salvos=cortes_salvos)
+        pranchas_att, _ = _filtrar_pranchas_vistas(pranchas_att_raw, dados, cfg)
+        st.markdown(f"**📑 Prévia do Índice do Caderno Base ({len(pranchas_att)} pranchas A3):**")
         st.dataframe(
             pd.DataFrame([{"Folha": f"{i:02d}/{len(pranchas_att):02d}", "Código": p["codigo"], "Disciplina": p["disciplina"], "Conteúdo": p["titulo"], "Escala": p["escala"]} for i, p in enumerate(pranchas_att, start=1)]),
             use_container_width=True,
@@ -277,14 +304,16 @@ def renderizar_aba_caderno_executivo(
     # SUB-ABA 4: GERAR, PRÉ-VISUALIZAR E BAIXAR O CADERNO EXECUTIVO PDF A3
     # ==========================================================================
     with sub_ger:
-        pranchas_ger = mpdf.planejar_pranchas_caderno(dados, cfg, cortes_salvos=cortes_salvos)
+        pranchas_ger_raw = mpdf.planejar_pranchas_caderno(dados, cfg, cortes_salvos=cortes_salvos)
+        pranchas_ger, ambs_vis_ativos = _filtrar_pranchas_vistas(pranchas_ger_raw, dados, cfg)
         op_cods = [f"{p['codigo']} — {p['titulo']}" for p in pranchas_ger]
 
         cg1, cg2 = st.columns([1.3, 1.1])
-        if cg1.button(f"🚀 Gerar Caderno Executivo Completo ({len(pranchas_ger)} Pranchas A3 em PDF)", type="primary", use_container_width=True, key="btn_gerar_pdf_a3_full"):
+        if cg1.button(f"🚀 Gerar Caderno Executivo Completo ({len(pranchas_ger)} Pranchas Base + Anexos A3)", type="primary", use_container_width=True, key="btn_gerar_pdf_a3_full"):
             with st.spinner("Renderizando pranchas vetoriais em escala A3 (ABNT NBR 16752)..."):
+                cods_filt = [p["codigo"] for p in pranchas_ger] if (len(pranchas_ger) < len(pranchas_ger_raw) and len(pranchas_ger) > 0) else None
                 pdf_bytes, pr_out, f_desc = mpdf.gerar_caderno_executivo_pdf_a3(
-                    dados, cfg, telhado_info=telhado_info, cortes_salvos=cortes_salvos
+                    dados, cfg, telhado_info=telhado_info, cortes_salvos=cortes_salvos, codigos_filtro=cods_filt
                 )
             st.session_state["caderno_pdf_a3_cache"] = {
                 "bytes": pdf_bytes,
@@ -333,6 +362,7 @@ def renderizar_aba_caderno_executivo(
                     pg_idx = st.slider("Pré-visualizar folha gerada:", 1, n_pg, 1, key="sld_prev_pdf_a3") - 1
                     page = pdf_doc[pg_idx]
                     pil_img = page.render(scale=1.4).to_pil()
-                    st.image(pil_img, caption=f"Prévia A3 — Folha {pg_idx + 1}/{n_pg}: {cache_pdf['pranchas'][pg_idx]['codigo']} ({cache_pdf['pranchas'][pg_idx]['titulo']})", use_container_width=True)
+                    lbl_p = f"{cache_pdf['pranchas'][pg_idx]['codigo']} ({cache_pdf['pranchas'][pg_idx]['titulo']})" if pg_idx < len(cache_pdf['pranchas']) else "Prancha Anexa"
+                    st.image(pil_img, caption=f"Prévia A3 — Folha {pg_idx + 1}/{n_pg}: {lbl_p}", use_container_width=True)
             except Exception:
                 st.caption("Abra o PDF baixado para visualizar as pranchas vetoriais em zoom infinito na escala real do A3.")
