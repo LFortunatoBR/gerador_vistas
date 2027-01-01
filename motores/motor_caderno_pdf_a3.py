@@ -1387,12 +1387,12 @@ def _desenhar_planta_vetorial(
     pend_pag: list[tuple[float, float, str]] = []
     pend_esq: list[tuple[float, float, float, float, str]] = []
     pend_mov: list[tuple[float, float, str, bool]] = []
-    pend_ilu: list[tuple[float, float, str]] = []
-    pend_hvac: list[tuple[float, float, str]] = []
-    pend_qdr: list[tuple[float, float, str]] = []
-    pend_ele: list[tuple[float, float, str]] = []
-    pend_hid_n: list[tuple[float, float, str]] = []
-    pend_hid_p: list[tuple[float, float, str]] = []
+    pend_ilu: list[tuple[str, float, float, str]] = []
+    pend_hvac: list[tuple[str, float, float, str]] = []
+    pend_qdr: list[tuple[str, float, float, str]] = []
+    pend_ele: list[tuple[str, float, float, str]] = []
+    pend_hid_n: list[tuple[str, float, float, str]] = []
+    pend_hid_p: list[tuple[str, float, float, str]] = []
     pend_cob: list[tuple[float, float, str, str]] = []
 
     # ==========================================================================
@@ -1521,7 +1521,7 @@ def _desenhar_planta_vetorial(
                 c.rect((ix - 0.5 * L_lin) * mm, (iy - 0.9) * mm, L_lin * mm, 1.8 * mm, stroke=1, fill=1)
             else:
                 c.rect((ix - 1.6) * mm, (iy - 1.6) * mm, 3.2 * mm, 3.2 * mm, stroke=1, fill=1)
-            pend_ilu.append((ix, iy, f"{il.get('modelo', il['id'])[:18]}"))
+            pend_ilu.append((str(il["id"]), ix, iy, f"{il.get('modelo', il['id'])[:18]}"))
 
         if mostrar_forro_luz:
             ctx.set_pena("hvac")
@@ -1530,7 +1530,7 @@ def _desenhar_planta_vetorial(
                     continue
                 hx, hy = to_mm(float(hv["cx"]), float(hv["cy"]))
                 c.rect((hx - 2.8) * mm, (hy - 1.1) * mm, 5.6 * mm, 2.2 * mm, stroke=1, fill=0)
-                pend_hvac.append((hx, hy, f"AC {hv.get('btu', 12000)//1000}k BTU"))
+                pend_hvac.append((str(hv["id"]), hx, hy, f"AC {hv.get('btu', 12000)//1000}k BTU"))
 
     # 8. Instalações Elétricas (curvas Bézier + símbolos NBR 5444)
     if mostrar_eletrica:
@@ -1568,7 +1568,7 @@ def _desenhar_planta_vetorial(
             ctx.set_fill(0.10, 0.10, 0.10)
             c.drawPath(p, stroke=1, fill=1)
             c.restoreState()
-            pend_qdr.append((qx, qy, str(qd["id"])))
+            pend_qdr.append((str(qd["id"]), qx, qy, str(qd["id"])))
 
         for el in dados.get("eletrica", []):
             if not el.get("ativa", True):
@@ -1596,7 +1596,7 @@ def _desenhar_planta_vetorial(
                 else:
                     ctx.set_fill(1.0, 1.0, 1.0)
                     c.drawPath(p, stroke=1, fill=1)
-            pend_ele.append((ex, ey, f"{el.get('circuito', '')} H={alt_e:.2f}m".strip()))
+            pend_ele.append((str(el["id"]), ex, ey, f"{el.get('circuito', '')} H={alt_e:.2f}m".strip() or str(el["id"])))
 
     # 9. Instalações Hidrossanitárias (geometria)
     if mostrar_hidraulica:
@@ -1619,7 +1619,7 @@ def _desenhar_planta_vetorial(
             ctx.reset_dash()
             ctx.set_fill(1.0, 1.0, 1.0)
             c.rect((nx - 2.1) * mm, (ny - 2.1) * mm, 4.2 * mm, 4.2 * mm, stroke=1, fill=1)
-            pend_hid_n.append((nx, ny, str(n["id"])))
+            pend_hid_n.append((str(n["id"]), nx, ny, str(n["id"])))
 
         for p_h in dados.get("hidro_pontos", []):
             if not p_h.get("ativo", True):
@@ -1627,7 +1627,7 @@ def _desenhar_planta_vetorial(
             px, py = to_mm(float(p_h["cx"]), float(p_h["cy"]))
             ctx.set_pena("hidro_af")
             c.circle(px * mm, py * mm, 1.1 * mm, stroke=1, fill=0)
-            pend_hid_p.append((px, py, f"{p_h['id']} H={float(p_h.get('altura_m', 0)):.2f}"))
+            pend_hid_p.append((str(p_h["id"]), px, py, f"{p_h['id']} H={float(p_h.get('altura_m', 0)):.2f}"))
 
     # 10. Cobertura / Telhados (Perímetro, Cumeeiras, Espigões e Setas Reais de Caimento por Água!)
     pend_cob_setas: list[tuple[float, float, float, float, float, float]] = []
@@ -1917,53 +1917,48 @@ def _desenhar_planta_vetorial(
         _desenhar_halo_branco(ctx, tx, ty, wp, 2.2, pad_mm=0.3)
         ctx.txt(tx, ty - 0.7, rot_p.upper(), size_pt=4.2, bold=True, align="center")
 
-    for ix, iy, lbl_i in pend_ilu:
-        wi = _largura_texto_mm(ctx, lbl_i, 3.8) + 0.8
-        tx, ty, desl = colisor.alocar(ix, iy - 3.0, wi, 2.1, pad=0.35, passo=1.4, max_aneis=14)
-        if desl:
-            _desenhar_leader_fino(ctx, ix, iy, tx, ty)
-        _desenhar_halo_branco(ctx, tx, ty, wi, 1.9, pad_mm=0.25)
-        ctx.txt(tx, ty - 0.65, lbl_i, size_pt=3.8, align="center")
+    def _plotar_lista_mep_com_diagramacao(
+        itens_mep: list[tuple[str, float, float, str]],
+        prefixo: str,
+        dx_def: float,
+        dy_def: float,
+        pt_base: float,
+        bold: bool = True,
+        cor_txt=(0.05, 0.05, 0.06),
+        cor_ldr=(0.35, 0.38, 0.42),
+    ):
+        # Processa itens com posição manual primeiro para reservar seu espaço no colisor!
+        ord_mep = sorted(
+            itens_mep,
+            key=lambda it: 0 if isinstance(lm.get(f"{prefixo}:{it[0]}"), dict) and "x" in lm.get(f"{prefixo}:{it[0]}", {}) else 1,
+        )
+        for elem_id, ax_m, ay_m, texto_m in ord_mep:
+            man = lm.get(f"{prefixo}:{elem_id}") if isinstance(lm.get(f"{prefixo}:{elem_id}"), dict) else {}
+            if not bool(man.get("visivel", True)):
+                continue
+            scl = max(0.65, min(1.80, float(man.get("escala_txt", 1.0) or 1.0)))
+            fsz = max(3.6, pt_base * scl)
+            wm_t = _largura_texto_mm(ctx, texto_m, fsz, bold=bold) + 1.0
+            hm_t = max(2.0, fsz * 0.46 + 0.4)
+            if "x" in man and "y" in man:
+                tx, ty = to_mm(float(man["x"]), float(man["y"]))
+                colisor.registrar_centro(tx, ty, wm_t, hm_t)
+                desl = math.hypot(tx - ax_m, ty - ay_m) > 2.0
+            else:
+                tx, ty, desl = colisor.alocar(ax_m + dx_def, ay_m + dy_def, wm_t, hm_t, pad=0.35, passo=1.4, max_aneis=16)
+                desl = desl or (math.hypot(tx - ax_m, ty - ay_m) > max(3.2, 0.45 * wm_t))
+            if desl:
+                _desenhar_leader_fino(ctx, ax_m, ay_m, tx, ty, cor=cor_ldr)
+            _desenhar_halo_branco(ctx, tx, ty, wm_t, hm_t, pad_mm=0.25)
+            ctx.txt(tx, ty - 0.30 * hm_t, texto_m, size_pt=fsz, bold=bold, align="center", cor=cor_txt)
 
-    for hx, hy, lbl_h in pend_hvac:
-        wh = _largura_texto_mm(ctx, lbl_h, 4.2, bold=True) + 1.0
-        tx, ty, desl = colisor.alocar(hx, hy + 2.6, wh, 2.3, pad=0.4, passo=1.4, max_aneis=12)
-        if desl:
-            _desenhar_leader_fino(ctx, hx, hy, tx, ty)
-        _desenhar_halo_branco(ctx, tx, ty, wh, 2.1, pad_mm=0.25)
-        ctx.txt(tx, ty - 0.7, lbl_h, size_pt=4.2, bold=True, align="center", cor=(0.04, 0.44, 0.54))
-
-    for qx, qy, qid in pend_qdr:
-        wq = _largura_texto_mm(ctx, qid, 5.0, bold=True) + 1.2
-        tx, ty, desl = colisor.alocar(qx, qy + 3.0, wq, 2.6, pad=0.45, passo=1.5, max_aneis=14)
-        if desl:
-            _desenhar_leader_fino(ctx, qx, qy, tx, ty, cor=(0.75, 0.08, 0.08))
-        _desenhar_halo_branco(ctx, tx, ty, wq, 2.4, pad_mm=0.3)
-        ctx.txt(tx, ty - 0.8, qid, size_pt=5.0, bold=True, align="center", cor=(0.75, 0.08, 0.08))
-
-    for ex, ey, lbl_e in pend_ele:
-        we = _largura_texto_mm(ctx, lbl_e, 3.9, bold=True) + 0.8
-        tx, ty, desl = colisor.alocar(ex + 2.5, ey, we, 2.1, pad=0.35, passo=1.4, max_aneis=16)
-        if desl:
-            _desenhar_leader_fino(ctx, ex, ey, tx, ty)
-        _desenhar_halo_branco(ctx, tx, ty, we, 1.9, pad_mm=0.25)
-        ctx.txt(tx, ty - 0.65, lbl_e, size_pt=3.9, bold=True, align="center")
-
-    for nx, ny, nid in pend_hid_n:
-        wn = _largura_texto_mm(ctx, nid, 4.6, bold=True) + 1.0
-        tx, ty, desl = colisor.alocar(nx, ny + 3.4, wn, 2.5, pad=0.4, passo=1.5, max_aneis=14)
-        if desl:
-            _desenhar_leader_fino(ctx, nx, ny, tx, ty)
-        _desenhar_halo_branco(ctx, tx, ty, wn, 2.3, pad_mm=0.25)
-        ctx.txt(tx, ty - 0.75, nid, size_pt=4.6, bold=True, align="center")
-
-    for px, py, lbl_hp in pend_hid_p:
-        wp = _largura_texto_mm(ctx, lbl_hp, 3.9) + 0.8
-        tx, ty, desl = colisor.alocar(px + 2.4, py, wp, 2.1, pad=0.35, passo=1.4, max_aneis=16)
-        if desl:
-            _desenhar_leader_fino(ctx, px, py, tx, ty)
-        _desenhar_halo_branco(ctx, tx, ty, wp, 1.9, pad_mm=0.25)
-        ctx.txt(tx, ty - 0.65, lbl_hp, size_pt=3.9, align="center")
+    pt_mep_std = max(3.8, pt_simb * 0.80)
+    _plotar_lista_mep_com_diagramacao(pend_qdr, "QDR", 0.0, 3.4, max(4.8, pt_simb * 0.96), bold=True, cor_txt=(0.75, 0.08, 0.08), cor_ldr=(0.75, 0.08, 0.08))
+    _plotar_lista_mep_com_diagramacao(pend_hid_n, "HDN", 0.0, 3.6, max(4.4, pt_simb * 0.90), bold=True, cor_txt=(0.02, 0.38, 0.62), cor_ldr=(0.02, 0.38, 0.62))
+    _plotar_lista_mep_com_diagramacao(pend_hvac, "HVAC", 0.0, 3.0, max(4.2, pt_simb * 0.85), bold=True, cor_txt=(0.04, 0.44, 0.54), cor_ldr=(0.04, 0.44, 0.54))
+    _plotar_lista_mep_com_diagramacao(pend_ilu, "ILU", 0.0, -3.2, pt_mep_std, bold=False, cor_txt=(0.45, 0.30, 0.02), cor_ldr=(0.65, 0.48, 0.05))
+    _plotar_lista_mep_com_diagramacao(pend_ele, "ELE", 3.8, 0.0, pt_mep_std, bold=True, cor_txt=(0.08, 0.08, 0.10), cor_ldr=(0.75, 0.25, 0.05))
+    _plotar_lista_mep_com_diagramacao(pend_hid_p, "HDP", 3.6, 0.0, pt_mep_std, bold=False, cor_txt=(0.04, 0.28, 0.52), cor_ldr=(0.04, 0.38, 0.68))
 
     for scx, scy, sdx, sdy, comp_s, sinc in pend_cob_setas:
         _desenhar_seta_caimento_telhado(ctx, scx, scy, sdx, sdy, comp_s, sinc, colisor=colisor)
