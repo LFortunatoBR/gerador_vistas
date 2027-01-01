@@ -91,6 +91,38 @@ def _otimizar_escala_e_rotacao_abnt(
     return den_0, False
 
 
+def _resolver_folha_rcp_dinamica(
+    w_m: float,
+    h_m: float,
+    escala_pref: str,
+    cfg_global: dict,
+    permitir_rot90: bool = True,
+    margem_dir_mm: float = 113.0,
+    margem_vert_mm: float = 34.0,
+) -> tuple[str, int, bool]:
+    """Resolve `(formato_folha, escala_den, rot90)` respeitando `modo_ajuste_folha` (A3 ➔ A2 ➔ A1 ➔ A0)."""
+    try:
+        from catalogos import catalogo_caderno_a3 as _ca3
+        bloco = _ca3.garantir_cfg_caderno_a3(cfg_global or {})
+        sel = bloco["selecao"]
+        fmt_base = str(sel.get("formato_folha_base", "A3")).upper()
+        modo = str(sel.get("modo_ajuste_folha", _ca3.MODOS_AJUSTE_FOLHA[0]))
+        fit = _ca3.resolver_folha_e_escala_abnt(
+            w_m, h_m,
+            escala_pref=escala_pref,
+            modo_ajuste=modo,
+            formato_base=fmt_base,
+            com_legenda=True,
+            reserva_rodape_mm=max(12.0, margem_vert_mm - 20.0),
+            permitir_rot90=permitir_rot90,
+            folga_m=1.2,
+        )
+        return str(fit["formato"]), int(fit["escala_den"]), bool(fit["rot90"])
+    except Exception:
+        den, r90 = _otimizar_escala_e_rotacao_abnt(w_m, h_m, 420.0 - 35.0 - margem_dir_mm, 297.0 - 20.0 - margem_vert_mm, escala_pref, permitir_rot90=permitir_rot90)
+        return "A3", den, r90
+
+
 def _desenhar_moldura_e_carimbo_a3(
     c,
     cfg_global: dict,
@@ -98,9 +130,10 @@ def _desenhar_moldura_e_carimbo_a3(
     codigo_prancha: str,
     escala_txt: str,
     subtitulo: str = "",
+    formato_folha: str = "A3",
 ) -> tuple[float, float, float, float, float, float]:
     """
-    Desenha moldura ABNT A3 Paisagem (420x297mm) e carimbo técnico White-Label no canto inferior direito.
+    Desenha moldura ABNT (A3, A2, A1 ou A0 Paisagem) e carimbo técnico White-Label no canto inferior direito.
     Retorna `(x_util_0, y_util_0, x_util_1, y_util_1, x_carimbo_0, y_carimbo_top)` em pontos ReportLab.
     """
     from reportlab.lib import colors
@@ -108,7 +141,14 @@ def _desenhar_moldura_e_carimbo_a3(
     from reportlab.lib.units import mm
     from reportlab.lib.utils import ImageReader
 
-    W, H = landscape(A3)  # 420mm x 297mm
+    _dims_abnt = {"A3": (420.0, 297.0), "A2": (594.0, 420.0), "A1": (841.0, 594.0), "A0": (1189.0, 841.0)}
+    cod_fmt = str(formato_folha or "A3").strip().upper()
+    if cod_fmt in _dims_abnt:
+        W, H = _dims_abnt[cod_fmt][0] * mm, _dims_abnt[cod_fmt][1] * mm
+    else:
+        cod_fmt = "A3"
+        W, H = landscape(A3)
+    c.setPageSize((W, H))
     esc = ecfg.normalizar_cfg_escritorio(cfg_global)
     cor_pri = _hex_to_rl_color(esc.get("cor_primaria", "#1e3a5f"))
     cor_dest = _hex_to_rl_color(esc.get("cor_destaque", "#0284c7"))
@@ -603,11 +643,8 @@ def desenhar_prancha_rcp_no_canvas(
 
     # Espaço disponível para o desenho à esquerda da faixa lateral (105 mm do carimbo/legenda)
     # 420 - 25 - 10 - 105 - 8 = 272 mm largura; 297 - 20 - 14 = 263 mm altura
-    # Folga perimetral de 16mm para que rótulos de arandelas de borda nunca sejam cortados
-    area_w_mm = 248.0
-    area_h_mm = 238.0
     rot_auto = bool(opt.get("auto_rotacionar_planta_geral", True))
-    den, rot90 = _otimizar_escala_e_rotacao_abnt(larg_m, alt_m, area_w_mm, area_h_mm, escala_pref, permitir_rot90=rot_auto)
+    fmt_rcp, den, rot90 = _resolver_folha_rcp_dinamica(larg_m, alt_m, escala_pref, cfg_global, permitir_rot90=rot_auto)
     escala_txt = f"1:{den}"
 
     x0, y0, x1, y1, cx0, cy_top = _desenhar_moldura_e_carimbo_a3(
@@ -615,7 +652,8 @@ def desenhar_prancha_rcp_no_canvas(
         titulo_prancha="PLANTA BAIXA REFLETIDA DE TETO (RCP)",
         codigo_prancha=codigo_prancha,
         escala_txt=escala_txt,
-        subtitulo="Forro, Luminárias & Comandos" + (" (Rot. 90°)" if rot90 else ""),
+        subtitulo=f"{fmt_rcp} • Forro, Luminárias & Comandos" + (" (Rot. 90°)" if rot90 else ""),
+        formato_folha=fmt_rcp,
     )
 
     draw_x0 = x0 + 4 * mm
@@ -1045,6 +1083,8 @@ def desenhar_prancha_quadro_comandos_no_canvas(
 ) -> int:
     """
     Desenha a(s) Prancha(s) A3 do Quadro de Comandos & Ligações de Iluminação + Especificação de Luminárias.
+    Paginação dinâmica pela altura real das linhas (zero invasão do carimbo/notas) e Notas NBR 5410
+    com quebra automática de texto (`Paragraph`) para que nenhuma palavra seja cortada.
     Retorna a quantidade de folhas A3 adicionadas.
     """
     from reportlab.lib import colors
@@ -1059,19 +1099,146 @@ def desenhar_prancha_quadro_comandos_no_canvas(
     tab_lig = mrcp.resumir_ligacoes_rcp(dados)
     ilums = [il for il in dados.get("iluminacao", []) if il.get("ativo", True)]
 
-    st_hdr = ParagraphStyle("rcp_th", fontName="Helvetica-Bold", fontSize=6.8, leading=8.2, textColor=colors.white)
-    st_cell = ParagraphStyle("rcp_td", fontName="Helvetica", fontSize=6.4, leading=7.8, textColor=colors.HexColor("#0f172a"))
-    st_bold = ParagraphStyle("rcp_tdb", fontName="Helvetica-Bold", fontSize=6.5, leading=7.8, textColor=colors.HexColor("#0f172a"))
+    st_hdr = ParagraphStyle("rcp_th", fontName="Helvetica-Bold", fontSize=6.5, leading=7.8, textColor=colors.white)
+    st_cell = ParagraphStyle("rcp_td", fontName="Helvetica", fontSize=6.1, leading=7.4, textColor=colors.HexColor("#0f172a"))
+    st_bold = ParagraphStyle("rcp_tdb", fontName="Helvetica-Bold", fontSize=6.2, leading=7.4, textColor=colors.HexColor("#0f172a"))
+    st_ok = ParagraphStyle("rcp_ok", fontName="Helvetica-Bold", fontSize=6.0, leading=7.2, textColor=colors.HexColor("#15803d"))
+    st_pend = ParagraphStyle("rcp_pend", fontName="Helvetica-Bold", fontSize=5.9, leading=7.1, textColor=colors.HexColor("#b45309"))
+    st_att = ParagraphStyle("rcp_att", fontName="Helvetica-Bold", fontSize=5.9, leading=7.1, textColor=colors.HexColor("#b91c1c"))
+
+    def _limpar_txt_cel(val) -> str:
+        s = str(val if val is not None else "").strip()
+        if not s or s.upper() in ("_NONE_", "NONE", "N/A", "NULL"):
+            return "—"
+        while "//" in s:
+            s = s.replace("//", "/")
+        return s
 
     def _p(txt, style=st_cell):
-        s = str(txt or "-").replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+        s = _limpar_txt_cel(txt).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
         return Paragraph(s, style)
 
-    # Quebra em blocos de até 24 linhas por página A3 para manter leitura limpa acima do carimbo
-    linhas_por_pag = 22
-    blocos_cmd = [tab_lig[i:i + linhas_por_pag] for i in range(0, max(1, len(tab_lig)), linhas_por_pag)] if tab_lig else [[]]
-    folhas_desenhadas = 0
+    def _fmt_status(raw_st: str) -> Paragraph:
+        s = str(raw_st or "").replace("🟢", "").replace("⚠️", "").replace("🟠", "").strip()
+        su = s.upper()
+        if "SEM INTERRUPTOR" in su or "PEND" in su:
+            return _p("PEND.: Sem interruptor", st_pend)
+        if "ATEN" in su or "ERRO" in su or "FALT" in su:
+            return _p(f"ATENÇÃO: {s[:28]}", st_att)
+        if not s or su == "OK" or su.startswith("OK"):
+            det = s.replace("OK:", "").replace("OK", "").strip(" ()-")
+            return _p(f"OK ({det})" if det else "OK", st_ok)
+        return _p(s[:32], st_cell)
 
+    # Dimensões úteis padrão A3 Paisagem (420x297mm -> margens 25/10/10/10 -> x0..x1 = 385mm, y0..y1 = 277mm)
+    # Pré-calcula largura útil idêntica à usada no desenho para paginar com precisão real!
+    larg_util_ref = (420.0 - 25.0 - 10.0 - 12.0) * mm
+    col_w = [
+        larg_util_ref * 0.08,  # Tecla
+        larg_util_ref * 0.16,  # Tipo de Ligação
+        larg_util_ref * 0.09,  # Quadro/Circ
+        larg_util_ref * 0.11,  # Interruptores
+        larg_util_ref * 0.18,  # Luminárias
+        larg_util_ref * 0.07,  # Potência
+        larg_util_ref * 0.21,  # Fiação NBR 5410
+        larg_util_ref * 0.10,  # Status
+    ]
+
+    hdr_row = [
+        _p("Tecla", st_hdr),
+        _p("Tipo de Ligação", st_hdr),
+        _p("Quadro / Circ.", st_hdr),
+        _p("Interruptores", st_hdr),
+        _p("Luminárias Comandadas", st_hdr),
+        _p("Pot. (W)", st_hdr),
+        _p("Fiação NBR 5410", st_hdr),
+        _p("Status", st_hdr),
+    ]
+
+    def _montar_row_cmd(r: dict) -> list:
+        return [
+            _p(r.get("Tecla / Grupo", "—"), st_bold),
+            _p(r.get("Tipo de Ligação", "—")),
+            _p(r.get("Quadro / Circ.", "—"), st_bold),
+            _p(r.get("Interruptores", "—"), st_bold),
+            _p(r.get("Luminárias", "—")),
+            _p(f"{float(r.get('Pot. Grupo (W)', 0.0)):.1f} W"),
+            _p(r.get("Fiação NBR 5410", "—")),
+            _fmt_status(str(r.get("Conferência", ""))),
+        ]
+
+    style_cmd = TableStyle([
+        ("BACKGROUND", (0, 0), (-1, 0), cor_pri),
+        ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
+        ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#cbd5e1")),
+        ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
+        ("LEFTPADDING", (0, 0), (-1, -1), 3.5),
+        ("RIGHTPADDING", (0, 0), (-1, -1), 3.5),
+        ("TOPPADDING", (0, 0), (-1, -1), 2.5),
+        ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
+    ])
+
+    # Paginação dinâmica medindo a altura real acumulada contra o espaço livre acima das Notas/Carimbo (~200 mm)
+    max_h_cmd = 196.0 * mm
+    blocos_cmd: list[list[dict]] = []
+    if not tab_lig:
+        blocos_cmd = [[]]
+    else:
+        bloco_cur: list[dict] = []
+        rows_cur: list[list] = [hdr_row]
+        for r in tab_lig:
+            row_r = _montar_row_cmd(r)
+            t_test = Table(rows_cur + [row_r], colWidths=col_w, repeatRows=1)
+            t_test.setStyle(style_cmd)
+            _, th_t = t_test.wrap(larg_util_ref, 300 * mm)
+            if bloco_cur and th_t > max_h_cmd:
+                blocos_cmd.append(bloco_cur)
+                bloco_cur = [r]
+                rows_cur = [hdr_row, row_r]
+            else:
+                bloco_cur.append(r)
+                rows_cur.append(row_r)
+        if bloco_cur:
+            blocos_cmd.append(bloco_cur)
+
+    notas_nbr = [
+        "1. Condutores mínimos para circuitos de iluminação: 1,5 mm² em cobre com isolação PVC 750V (70°C), proteção por disjuntor curva B/C (10A ou 16A).",
+        "2. Padronização de cores: Neutro = Azul Claro | Proteção (PE) = Verde ou Verde/Amarelo | Fase = Preto/Vermelho/Cinza | Retorno = Amarelo/Branco.",
+        "3. Ligação Simples: fase chega ao interruptor e 1 retorno segue à luminária. Série/Grupo: o mesmo retorno deriva em paralelo entre todas as luminárias do grupo.",
+        "4. Three-Way (2 interruptores): 2 interruptores paralelos interligados por 2 retornos paralelos; fase no comum do 1º e retorno à luminária no comum do 2º.",
+        "5. Four-Way (3+ interruptores): intercalar interruptor(es) intermediário(s) entre os 2 paralelos das extremidades com pares de retornos de 1,5 mm².",
+        "6. Ventiladores de teto c/ luminária: caixa octogonal reforçada fixada na laje (não apenas no gesso), com retorno dedicado para motor e retorno separado para LED.",
+        "7. Refletores externos/quintal: grau de proteção mínimo IP66, emendas estanques com fita autofusão e alimentação protegida por IDR 30mA.",
+    ]
+
+    def _desenhar_notas_nbr_quebradas(x_box: float, y_box: float, w_box: float, h_box: float):
+        c.saveState()
+        c.setFillColor(colors.HexColor("#f8fafc"))
+        c.setStrokeColor(colors.HexColor("#94a3b8"))
+        c.setLineWidth(0.6)
+        c.rect(x_box, y_box, w_box, h_box, fill=1, stroke=1)
+        c.setFillColor(cor_pri)
+        c.setFont("Helvetica-Bold", 6.8)
+        c.drawString(x_box + 2.8 * mm, y_box + h_box - 4.8 * mm, "NOTAS TÉCNICAS EXECUTIVAS — ILUMINAÇÃO & COMANDOS (ABNT NBR 5410)")
+
+        w_txt = max(40.0, w_box - 5.6 * mm)
+        h_disp = max(12.0, h_box - 7.5 * mm)
+        # Escolhe automaticamente a maior fonte que faz TODAS as 7 notas caberem inteiras sem cortar!
+        for fsz in (5.9, 5.5, 5.1, 4.7):
+            st_n = ParagraphStyle(f"rcp_n_{fsz}", fontName="Helvetica", fontSize=fsz, leading=fsz + 1.25, textColor=colors.HexColor("#1e293b"))
+            ps = [Paragraph(nt.replace("&", "&amp;"), st_n) for nt in notas_nbr]
+            hs = [p.wrap(w_txt, h_disp)[1] for p in ps]
+            if sum(hs) + len(ps) * 1.1 <= h_disp or fsz == 4.7:
+                yn = y_box + h_box - 7.0 * mm
+                for p, hp in zip(ps, hs):
+                    if yn - hp < y_box + 1.5 * mm:
+                        break
+                    p.drawOn(c, x_box + 2.8 * mm, yn - hp)
+                    yn -= (hp + 1.1)
+                break
+        c.restoreState()
+
+    folhas_desenhadas = 0
     for idx_b, bloco in enumerate(blocos_cmd):
         if folhas_desenhadas > 0:
             c.showPage()
@@ -1081,7 +1248,7 @@ def desenhar_prancha_quadro_comandos_no_canvas(
             titulo_prancha="QUADRO DE COMANDOS & LIGAÇÕES DE ILUMINAÇÃO",
             codigo_prancha=cod_folha,
             escala_txt="S/ ESC.",
-            subtitulo="Simples / Série / Three-Way / Four-Way",
+            subtitulo="Simples / Série / 3-Way / 4-Way",
         )
         folhas_desenhadas += 1
 
@@ -1089,143 +1256,99 @@ def desenhar_prancha_quadro_comandos_no_canvas(
         larg_util = (x1 - x0) - 12 * mm
         y_cursor = y1 - 8 * mm
 
+        # Quadro de Notas Técnicas no rodapé esquerdo (ao lado do carimbo)
+        nota_w = (cx0 - marg_x) - 5 * mm
+        nota_h = max(36 * mm, cy_top - (y0 + 2 * mm))
+        y_notas_topo = y0 + 2 * mm + nota_h
+        _desenhar_notas_nbr_quebradas(marg_x, y0 + 2 * mm, nota_w, nota_h)
+
         # Título da Seção 1
         c.setFillColor(colors.HexColor("#0f172a"))
-        c.setFont("Helvetica-Bold", 10.5)
+        c.setFont("Helvetica-Bold", 10.0)
         suf_pag = f" (Parte {idx_b + 1}/{len(blocos_cmd)})" if len(blocos_cmd) > 1 else ""
         c.drawString(marg_x, y_cursor, f"1. QUADRO DE COMANDOS E LIGAÇÕES DE ILUMINAÇÃO — NBR 5410{suf_pag}")
-        y_cursor -= 5 * mm
+        y_cursor -= 4.8 * mm
 
-        # Tabela de Comandos
-        col_w = [
-            larg_util * 0.08,  # Tecla
-            larg_util * 0.17,  # Tipo
-            larg_util * 0.10,  # Quadro/Circ
-            larg_util * 0.12,  # Interruptores
-            larg_util * 0.17,  # Luminárias
-            larg_util * 0.07,  # Potência
-            larg_util * 0.19,  # Fiação
-            larg_util * 0.10,  # Conferência
-        ]
-        rows_tbl = [[
-            _p("Tecla", st_hdr),
-            _p("Tipo de Ligação", st_hdr),
-            _p("Quadro / Circ.", st_hdr),
-            _p("Interruptores", st_hdr),
-            _p("Luminárias Comandadas", st_hdr),
-            _p("Pot. (W)", st_hdr),
-            _p("Fiação NBR 5410", st_hdr),
-            _p("Status", st_hdr),
-        ]]
+        # Tabela de Comandos (altura já garantida abaixo do teto e acima das Notas/Carimbo!)
+        col_w_real = [larg_util * p for p in (0.08, 0.16, 0.09, 0.11, 0.18, 0.07, 0.21, 0.10)]
+        rows_tbl = [hdr_row]
         if bloco:
             for r in bloco:
-                conf_limpa = str(r.get("Conferência", "")).replace("🟢 ", "OK: ").replace("⚠️ ", "ATENÇÃO: ").replace("🟠 ", "PEND.: ")
-                rows_tbl.append([
-                    _p(r.get("Tecla / Grupo", "-"), st_bold),
-                    _p(r.get("Tipo de Ligação", "-")),
-                    _p(r.get("Quadro / Circ.", "-"), st_bold),
-                    _p(r.get("Interruptores", "-"), st_bold),
-                    _p(r.get("Luminárias", "-")),
-                    _p(f"{float(r.get('Pot. Grupo (W)', 0.0)):.1f} W"),
-                    _p(r.get("Fiação NBR 5410", "-")),
-                    _p(conf_limpa),
-                ])
+                rows_tbl.append(_montar_row_cmd(r))
         else:
-            rows_tbl.append([_p("-"), _p("Nenhuma luminária/ligação cadastrada."), _p("-"), _p("-"), _p("-"), _p("0 W"), _p("-"), _p("-")])
+            rows_tbl.append([_p("—"), _p("Nenhuma luminária/ligação cadastrada."), _p("—"), _p("—"), _p("—"), _p("0 W"), _p("—"), _p("—")])
 
-        tbl = Table(rows_tbl, colWidths=col_w, repeatRows=1)
-        tbl.setStyle(TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), cor_pri),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
-            ("GRID", (0, 0), (-1, -1), 0.35, colors.HexColor("#cbd5e1")),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("LEFTPADDING", (0, 0), (-1, -1), 4),
-            ("RIGHTPADDING", (0, 0), (-1, -1), 4),
-            ("TOPPADDING", (0, 0), (-1, -1), 3),
-            ("BOTTOMPADDING", (0, 0), (-1, -1), 3),
-        ]))
-        tw, th = tbl.wrapOn(c, larg_util, y_cursor - (cy_top + 10 * mm))
+        tbl = Table(rows_tbl, colWidths=col_w_real, repeatRows=1)
+        tbl.setStyle(style_cmd)
+        y_floor = max(y_notas_topo, cy_top) + 4.5 * mm
+        tw, th = tbl.wrapOn(c, larg_util, max(20 * mm, y_cursor - y_floor))
         tbl.drawOn(c, marg_x, y_cursor - th)
-        y_cursor = y_cursor - th - 6 * mm
+        y_cursor = y_cursor - th - 5.5 * mm
 
-        # Quadro de Notas Técnicas NBR 5410 no rodapé esquerdo (ao lado do carimbo)
-        nota_w = (cx0 - marg_x) - 6 * mm
-        nota_h = min(54 * mm, max(30 * mm, (cy_top - y0)))
-        c.saveState()
-        c.setFillColor(colors.HexColor("#f8fafc"))
-        c.setStrokeColor(colors.HexColor("#94a3b8"))
-        c.setLineWidth(0.6)
-        c.rect(marg_x, y0 + 2 * mm, nota_w, nota_h - 2 * mm, fill=1, stroke=1)
-        c.setFillColor(cor_pri)
-        c.setFont("Helvetica-Bold", 7.2)
-        c.drawString(marg_x + 3 * mm, y0 + nota_h - 5.5 * mm, "NOTAS TÉCNICAS EXECUTIVAS — ILUMINAÇÃO & COMANDOS (ABNT NBR 5410)")
-        c.setFillColor(colors.HexColor("#1e293b"))
-        c.setFont("Helvetica", 6.5)
-        notas = [
-            "1. Condutores mínimos para circuitos de iluminação: 1,5 mm² em cobre com isolação PVC 750V (70°C), proteção por disjuntor curva B/C (10A ou 16A).",
-            "2. Padronização de cores dos condutores: Neutro = Azul Claro | Proteção (PE) = Verde ou Verde/Amarelo | Fase = Preto/Vermelho/Cinza | Retorno = Amarelo/Branco.",
-            "3. Ligação Simples: fase chega ao interruptor e 1 retorno segue até a luminária. Ligação em Série/Grupo: o mesmo retorno deriva em paralelo entre todas as luminárias do grupo.",
-            "4. Ligação Three-Way (2 interruptores): utilizar 2 interruptores paralelos interligados por 2 retornos paralelos; fase no comum do 1º e retorno à luminária no comum do 2º.",
-            "5. Ligação Four-Way (3 ou mais interruptores): intercalar interruptor(es) intermediário(s) entre os 2 paralelos das extremidades com pares de retornos de 1,5 mm².",
-            "6. Ventiladores de teto c/ luminária devem possuir caixa octogonal reforçada fixada na laje (não apenas no gesso) e retorno dedicado para motor + retorno separado para LED.",
-            "7. Refletores externos/quintal devem ter grau de proteção mínimo IP66, emendas estanque com fita autofusão e alimentação protegida por IDR 30mA.",
-        ]
-        yn = y0 + nota_h - 10.5 * mm
-        for nt in notas:
-            if yn > y0 + 4 * mm:
-                c.drawString(marg_x + 3 * mm, yn, nt[:158])
-                yn -= 5.4 * mm
-        c.restoreState()
-
-        # Se houver espaço livre acima das notas na última folha de comandos e poucas luminárias, exibe resumo de especificação
-        espaco_disp = y_cursor - (y0 + nota_h + 6 * mm)
-        if idx_b == len(blocos_cmd) - 1 and ilums and espaco_disp > 45 * mm:
+        # Seção 2: Relação de Pontos de Iluminação medida linha a linha para NUNCA encostar nas Notas/Carimbo!
+        espaco_disp = y_cursor - y_floor
+        if idx_b == len(blocos_cmd) - 1 and ilums and espaco_disp > 28 * mm:
             c.setFillColor(colors.HexColor("#0f172a"))
-            c.setFont("Helvetica-Bold", 8.5)
+            c.setFont("Helvetica-Bold", 8.4)
             c.drawString(marg_x, y_cursor, f"2. RELAÇÃO DE PONTOS DE ILUMINAÇÃO ({len(ilums)} pontos ativos)")
-            y_cursor -= 4.5 * mm
+            y_cursor -= 4.2 * mm
+            espaco_tbl2 = y_cursor - y_floor
 
-            max_lin_esp = max(3, int(espaco_disp / (5.2 * mm)) - 2)
-            col_w2 = [larg_util * p for p in (0.06, 0.14, 0.25, 0.09, 0.06, 0.07, 0.07, 0.11, 0.15)]
-            rows2 = [[
+            col_w2 = [larg_util * p for p in (0.06, 0.13, 0.25, 0.10, 0.06, 0.07, 0.07, 0.10, 0.16)]
+            hdr2 = [
                 _p("ID", st_hdr), _p("Ambiente", st_hdr), _p("Modelo / Luminária", st_hdr),
-                _p("Circ.", st_hdr), _p("Tecla", st_hdr), _p("Pot.", st_hdr),
+                _p("Qdr / Circ.", st_hdr), _p("Tecla", st_hdr), _p("Pot.", st_hdr),
                 _p("Fluxo", st_hdr), _p("Temp. Cor", st_hdr), _p("Obs. / Apoio", st_hdr),
-            ]]
-            for il in ilums[:max_lin_esp]:
-                eh_lin = bool(il.get("linear", False))
-                fator = float(il.get("comprimento_m", 1.5)) if eh_lin else float(il.get("qtd_no_ponto", 1))
-                rows2.append([
-                    _p(il["id"], st_bold),
-                    _p(il.get("ambiente") or "-"),
-                    _p(il.get("modelo") or "-"),
-                    _p(f"{il.get('quadro_id','QDG')}/{il.get('circuito','IL01')}"),
-                    _p(il.get("tecla_comando") or "-"),
-                    _p(f"{float(il.get('potencia_w', 7.0)) * fator:.0f}W"),
-                    _p(f"{float(il.get('fluxo_lm', 560.0)) * fator:.0f}lm"),
-                    _p(str(il.get("temp_cor") or "").split("(")[0].strip()),
-                    _p(il.get("obs") or "-"),
-                ])
-            if len(ilums) > max_lin_esp:
-                rows2.append([_p("..."), _p(f"+{len(ilums) - max_lin_esp} ponto(s) no projeto"), _p("Ver tabela completa na aba RCP"), _p(""), _p(""), _p(""), _p(""), _p(""), _p("")])
-
-            t2 = Table(rows2, colWidths=col_w2, repeatRows=1)
-            t2.setStyle(TableStyle([
+            ]
+            st_t2 = TableStyle([
                 ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#334155")),
                 ("ROWBACKGROUNDS", (0, 1), (-1, -1), [colors.white, colors.HexColor("#f8fafc")]),
                 ("GRID", (0, 0), (-1, -1), 0.3, colors.HexColor("#cbd5e1")),
                 ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
                 ("LEFTPADDING", (0, 0), (-1, -1), 3),
                 ("RIGHTPADDING", (0, 0), (-1, -1), 3),
-                ("TOPPADDING", (0, 0), (-1, -1), 2.2),
-                ("BOTTOMPADDING", (0, 0), (-1, -1), 2.2),
-            ]))
-            tw2, th2 = t2.wrapOn(c, larg_util, espaco_disp)
-            t2.drawOn(c, marg_x, y_cursor - th2)
+                ("TOPPADDING", (0, 0), (-1, -1), 2.0),
+                ("BOTTOMPADDING", (0, 0), (-1, -1), 2.0),
+            ])
+
+            rows2 = [hdr2]
+            qtd_incl = 0
+            for il in ilums:
+                eh_lin = bool(il.get("linear", False))
+                fator = float(il.get("comprimento_m", 1.5)) if eh_lin else float(il.get("qtd_no_ponto", 1))
+                row_i = [
+                    _p(il["id"], st_bold),
+                    _p(il.get("ambiente")),
+                    _p(il.get("modelo")),
+                    _p(f"{il.get('quadro_id','QDG')}/{il.get('circuito','IL01')}"),
+                    _p(il.get("tecla_comando")),
+                    _p(f"{float(il.get('potencia_w', 7.0)) * fator:.0f}W"),
+                    _p(f"{float(il.get('fluxo_lm', 560.0)) * fator:.0f}lm"),
+                    _p(str(il.get("temp_cor") or "").split("(")[0].strip()),
+                    _p(il.get("obs")),
+                ]
+                # Reserva espaço para a eventual linha "... +N ponto(s)" se ainda restarem luminárias
+                rest = len(ilums) - (qtd_incl + 1)
+                extra_row = [[_p("..."), _p(f"+{rest} ponto(s)"), _p("Ver listagem completa na aba RCP"), _p(""), _p(""), _p(""), _p(""), _p(""), _p("")]] if rest > 0 else []
+                t_chk = Table(rows2 + [row_i] + extra_row, colWidths=col_w2, repeatRows=1)
+                t_chk.setStyle(st_t2)
+                _, th_c = t_chk.wrap(larg_util, 300 * mm)
+                if th_c <= espaco_tbl2:
+                    rows2.append(row_i)
+                    qtd_incl += 1
+                else:
+                    break
+
+            if qtd_incl < len(ilums):
+                rows2.append([_p("..."), _p(f"+{len(ilums) - qtd_incl} ponto(s)"), _p("Ver listagem completa na aba RCP"), _p(""), _p(""), _p(""), _p(""), _p(""), _p("")])
+
+            if len(rows2) > 1:
+                t2 = Table(rows2, colWidths=col_w2, repeatRows=1)
+                t2.setStyle(st_t2)
+                _, th2 = t2.wrapOn(c, larg_util, espaco_tbl2)
+                t2.drawOn(c, marg_x, y_cursor - th2)
 
     return folhas_desenhadas
-
-
 
 
 # ==============================================================================
@@ -1311,6 +1434,39 @@ def _desenhar_hatch_diagonal_pdf(c, x: float, y: float, w: float, h: float, step
     c.restoreState()
 
 
+def _calcular_escala_corte_gesso_pdf(
+    gs: dict,
+    cfg_global: dict,
+    bw: float,
+    bh: float,
+) -> tuple[str, int, float, dict]:
+    """Pré-calcula a escala exata do Corte Construtivo do Gesso para sincronizar Cabeçalho e Carimbo."""
+    from reportlab.lib.units import mm
+    from motores import motor_gesso_iluminacao as mgl
+
+    sec = mgl.construir_secao_detalhe_gesso(gs, cfg_global)
+    x_min, x_max = float(sec["x_min"]), float(sec["x_max"])
+    z_min, z_max = float(sec["z_min"]), float(sec["z_max"])
+    span_x = max(0.50, (x_max - x_min) + 0.24)
+    span_z = max(0.45, z_max - z_min)
+
+    pad_l, pad_r, pad_b, pad_t = 22 * mm, 30 * mm, 16 * mm, 16 * mm
+    avail_w = max(40.0, bw - pad_l - pad_r)
+    avail_h = max(40.0, bh - pad_b - pad_t)
+
+    escala_c = 25
+    for cand in (5, 10, 15, 20, 25):
+        pt_m_cand = (1000.0 / cand) * mm
+        if span_x * pt_m_cand <= avail_w and span_z * pt_m_cand <= avail_h:
+            escala_c = cand
+            break
+
+    pt_m = min((1000.0 / escala_c) * mm, avail_w / max(0.3, span_x), avail_h / max(0.3, span_z))
+    esc_real = max(5, int(round((1000.0 * mm) / max(1e-3, pt_m))))
+    esc_txt = f"1:{escala_c}" if abs(esc_real - escala_c) <= 1 else f"1:{esc_real}"
+    return esc_txt, escala_c, pt_m, sec
+
+
 def _desenhar_corte_gesso_ampliado_pdf(
     c,
     gs: dict,
@@ -1322,15 +1478,17 @@ def _desenhar_corte_gesso_ampliado_pdf(
 ) -> str:
     """
     Desenha o Detalhe Construtivo Ampliado vetorial diretamente a partir de
-    `mgl.construir_secao_detalhe_gesso(gs, cfg_global)` — suportando todos os perfis CAD
-    (Det. 7, Det. 9, Det. 1 Moldura Dupla/Hall, Det. 1 Elevação, Det. 8 Chapas Inclinadas, etc.),
-    posições ajustáveis das luminárias e ocultação real da Laje Superior quando desabilitada.
+    `mgl.construir_secao_detalhe_gesso(gs, cfg_global)` com:
+      - Clipping estrito dentro da caixa do corte;
+      - Mesclagem automática de níveis na mesma cota (ex.: `Forro / Sanca +2.50m`);
+      - Anti-colisão (`_ColisorPtPDF`) + halo branco opaco + leader fino em TODAS as cotas
+        horizontais, verticais e rótulos de nível (zero textos sobrepostos ou cortados!).
     """
     from reportlab.lib import colors
     from reportlab.lib.units import mm
-    from motores import motor_gesso_iluminacao as mgl
+    from reportlab.pdfbase import pdfmetrics
 
-    sec = mgl.construir_secao_detalhe_gesso(gs, cfg_global)
+    esc_txt, _, pt_m, sec = _calcular_escala_corte_gesso_pdf(gs, cfg_global, bw, bh)
     gs_n = sec["gs"]
     tipo = str(gs_n.get("tipo_gesso") or "")
 
@@ -1338,27 +1496,15 @@ def _desenhar_corte_gesso_ampliado_pdf(
     x_max = float(sec["x_max"])
     z_min = float(sec["z_min"])
     z_max = float(sec["z_max"])
-    span_x = max(0.50, (x_max - x_min) + 0.32)
+    span_x = max(0.50, x_max - x_min)
     span_z = max(0.45, z_max - z_min)
 
-    pad_l, pad_r, pad_b, pad_t = 12 * mm, 18 * mm, 10 * mm, 11 * mm
+    pad_l, pad_r, pad_b, pad_t = 22 * mm, 30 * mm, 16 * mm, 16 * mm
     avail_w = max(40.0, bw - pad_l - pad_r)
     avail_h = max(40.0, bh - pad_b - pad_t)
-    escala_c = 5
-    for cand in (5, 10, 15, 20, 25):
-        pt_m = (1000.0 / cand) * mm
-        if span_x * pt_m <= avail_w and span_z * pt_m <= avail_h:
-            escala_c = cand
-            break
-    else:
-        escala_c = 25
 
-    pt_m = min((1000.0 / escala_c) * mm, avail_w / max(0.3, span_x), avail_h / max(0.3, span_z))
-    esc_real = max(5, int(round((1000.0 * mm) / max(1e-3, pt_m))))
-    esc_txt = f"1:{escala_c}" if abs(esc_real - escala_c) <= 1 else f"1:{esc_real}"
-
-    ox = bx0 + pad_l + (avail_w - span_x * pt_m) * 0.32
-    oy = by0 + pad_b + (avail_h - span_z * pt_m) * 0.50
+    ox = bx0 + pad_l + (avail_w - span_x * pt_m) * 0.42
+    oy = by0 + pad_b + (avail_h - span_z * pt_m) * 0.46
 
     def tx(xm: float) -> float:
         return ox + (float(xm) - x_min) * pt_m
@@ -1375,10 +1521,20 @@ def _desenhar_corte_gesso_ampliado_pdf(
     c.setFillColor(colors.HexColor("#1e3a5f"))
     c.rect(bx0, by0 + bh - 7.5 * mm, bw, 7.5 * mm, fill=1, stroke=0)
     c.setFillColor(colors.white)
-    c.setFont("Helvetica-Bold", 7.6)
-    c.drawString(bx0 + 3 * mm, by0 + bh - 5.1 * mm, f"CORTE CONSTRUTIVO — {gs_n['id']}: {tipo[:46]}")
+    c.setFont("Helvetica-Bold", 7.4)
+    # Ajusta título à largura disponível para nunca truncar no meio de uma palavra
+    tit_base = f"CORTE CONSTRUTIVO — {gs_n['id']}: {tipo}"
+    max_tit_w = bw - 26 * mm
+    while len(tit_base) > 18 and pdfmetrics.stringWidth(tit_base, "Helvetica-Bold", 7.4) > max_tit_w:
+        tit_base = tit_base.rsplit(" ", 1)[0].rstrip(" —-:,(") + "…"
+    c.drawString(bx0 + 3 * mm, by0 + bh - 5.1 * mm, tit_base)
     c.setFont("Helvetica-Bold", 7.0)
     c.drawRightString(bx0 + bw - 3 * mm, by0 + bh - 5.1 * mm, f"ESC. {esc_txt}")
+
+    # Clip estrito abaixo da barra de título
+    clip_g = c.beginPath()
+    clip_g.rect(bx0 + 1.0 * mm, by0 + 1.0 * mm, bw - 2.0 * mm, bh - 8.8 * mm)
+    c.clipPath(clip_g, stroke=0, fill=0)
 
     # 1. Paredes com hachura diagonal
     for px0, pz0, px1, pz1 in sec["paredes"]:
@@ -1389,7 +1545,7 @@ def _desenhar_corte_gesso_ampliado_pdf(
         c.rect(tx(px0), tz(pz0), wp, hp, fill=1, stroke=1)
         _desenhar_hatch_diagonal_pdf(c, tx(px0), tz(pz0), wp, hp, step=5.0, cor=colors.HexColor("#94a3b8"))
 
-    # 2. Laje Superior (SOMENTE se `sec["laje"]` existir — nunca desenha quando Sem Laje Superior!)
+    # 2. Laje Superior (SOMENTE se `sec["laje"]` existir)
     if sec["laje"] is not None:
         lx0, lz0, lx1, lz1 = sec["laje"]
         wl, hl = (lx1 - lx0) * pt_m, (lz1 - lz0) * pt_m
@@ -1407,7 +1563,7 @@ def _desenhar_corte_gesso_ampliado_pdf(
         c.line(tx(p1[0]), tz(p1[1]), tx(p2[0]), tz(p2[1]))
     c.setDash()
 
-    # 4. Chapas de Gesso (horizontais, verticais ou inclinadas!)
+    # 4. Chapas de Gesso (horizontais, verticais ou inclinadas)
     for ch in sec["chapas"]:
         pts = ch["pts"]
         if len(pts) < 3:
@@ -1446,8 +1602,8 @@ def _desenhar_corte_gesso_ampliado_pdf(
             c.setFillColor(colors.Color(0.98, 0.80, 0.08, alpha=0.22))
             pf = c.beginPath()
             pf.moveTo(tx(lum["facho"][0][0]), tz(lum["facho"][0][1]))
-            for px, pz in lum["facho"][1:]:
-                pf.lineTo(tx(px), tz(pz))
+            for px_f, pz_f in lum["facho"][1:]:
+                pf.lineTo(tx(px_f), tz(pz_f))
             pf.close()
             c.drawPath(pf, fill=1, stroke=0)
             c.restoreState()
@@ -1490,24 +1646,107 @@ def _desenhar_corte_gesso_ampliado_pdf(
             c.setLineWidth(0.8)
             c.rect(lx - pw * 0.5, lz - ph * 0.5, pw, ph, fill=1, stroke=1)
 
-    # 6. Cotas horizontais, verticais e linhas de nível deduplicadas
-    for u0, u1, zc, txt_c, cor_hex in sec["cotas_h"]:
-        _cota_h_pdf(c, tx(u0), tx(u1), tz(zc), txt_c, _hex_to_rl_color(cor_hex), -7.0)
-    for xc, z0c, z1c, txt_c, cor_hex, lado_c in sec["cotas_v"]:
-        _cota_v_pdf(c, tx(xc), tz(z0c), tz(z1c), txt_c, _hex_to_rl_color(cor_hex), lado=lado_c)
+    # 6. Gerenciador anti-colisão para TODAS as cotas horizontais, verticais e níveis!
+    col_c = _ColisorPtPDF(limites_pt=(bx0 + 2.5 * mm, by0 + 2.5 * mm, bx0 + bw - 2.5 * mm, by0 + bh - 9.5 * mm))
 
-    c.setFont("Helvetica-Bold", 5.6)
-    for zv, lbl_z, cor_hex in sec["niveis"]:
-        col_z = _hex_to_rl_color(cor_hex)
-        if cor_hex in ("#cbd5e1", "#facc15", "#67e8f9"):
-            col_z = colors.HexColor("#334155") if cor_hex == "#cbd5e1" else (colors.HexColor("#b45309") if cor_hex == "#facc15" else colors.HexColor("#0e7490"))
+    # 6A. Linhas tracejadas de nível + mesclagem de níveis com mesma altura Z (evita "Forro +2.50m" sobre "Sanca +2.50m"!)
+    niveis_agrup: list[dict] = []
+    for zv, lbl_z, cor_hex in sorted(sec["niveis"], key=lambda it: -float(it[0])):
+        zv_f = float(zv)
+        lbl_s = str(lbl_z or "").strip()
+        cor_limpa = "#334155" if cor_hex == "#cbd5e1" else ("#b45309" if cor_hex == "#facc15" else ("#0e7490" if cor_hex == "#67e8f9" else cor_hex))
+        agrupou = False
+        for g_n in niveis_agrup:
+            if abs(g_n["z"] - zv_f) <= 0.008:
+                if lbl_s and lbl_s not in g_n["labels"]:
+                    g_n["labels"].append(lbl_s)
+                agrupou = True
+                break
+        if not agrupou:
+            niveis_agrup.append({"z": zv_f, "labels": [lbl_s] if lbl_s else [], "cor": cor_limpa})
+
+    x_dir_ref = min(bx0 + bw - 4.0 * mm, tx(x_max) + 4.0 * mm)
+    for g_n in niveis_agrup:
+        zv_f = g_n["z"]
+        col_z = _hex_to_rl_color(g_n["cor"])
+        c.saveState()
         c.setStrokeColor(col_z)
         c.setLineWidth(0.38)
         c.setDash(2.0, 2.0)
-        c.line(tx(x_min), tz(zv), tx(x_max), tz(zv))
+        c.line(tx(x_min), tz(zv_f), tx(x_max), tz(zv_f))
         c.setDash()
-        c.setFillColor(col_z)
-        c.drawString(tx(x_min) + 2.0, tz(zv) + 1.6, lbl_z)
+        c.restoreState()
+
+        # Mescla textos na mesma cota de forma elegante (ex: "Forro / Sanca +2.50m")
+        lbls_n = g_n["labels"]
+        if len(lbls_n) >= 2:
+            nomes_curtos = [s.split("+")[0].split("(")[0].strip() for s in lbls_n]
+            lbl_final = f"{' / '.join(dict.fromkeys(nomes_curtos))} +{zv_f:.2f}m"
+        elif lbls_n:
+            lbl_final = lbls_n[0]
+        else:
+            lbl_final = f"Z=+{zv_f:.2f}m"
+
+        # Posiciona rótulo de nível na faixa direita (fora da hachura da parede!) com anti-colisão
+        w_lv = pdfmetrics.stringWidth(lbl_final, "Helvetica-Bold", 5.3) + 4.0
+        ax_lv = min(bx0 + bw - 0.5 * w_lv - 3.0 * mm, max(tx(x_max) + 0.5 * w_lv + 2.0, bx0 + 0.5 * w_lv + 3.0 * mm))
+        _desenhar_label_pt_livre(
+            c, col_c, ax_lv, tz(zv_f),
+            [(lbl_final, "Helvetica-Bold", 5.3, g_n["cor"])],
+            prefer_offsets=[(0.0, 0.0), (0.0, 7.5), (0.0, -7.5), (-24.0, 6.0), (-24.0, -6.0)],
+            cor_leader=g_n["cor"], pad_box=1.4,
+        )
+
+    # 6B. Cotas Horizontais (linhas + ticks exatos, texto posicionado via `_ColisorPtPDF` com halo!)
+    for u0, u1, zc, txt_c, cor_hex in sec["cotas_h"]:
+        xa, xb = min(tx(u0), tx(u1)), max(tx(u0), tx(u1))
+        yc = tz(zc)
+        if abs(xb - xa) < 1.5:
+            continue
+        col_h = _hex_to_rl_color(cor_hex)
+        c.saveState()
+        c.setStrokeColor(col_h)
+        c.setLineWidth(0.65)
+        c.line(xa, yc, xb, yc)
+        t_k = 2.4
+        c.line(xa - t_k, yc - t_k, xa + t_k, yc + t_k)
+        c.line(xb - t_k, yc - t_k, xb + t_k, yc + t_k)
+        c.restoreState()
+
+        mx_c = 0.5 * (xa + xb)
+        _desenhar_label_pt_livre(
+            c, col_c, mx_c, yc,
+            [(str(txt_c), "Helvetica-Bold", 5.6, cor_hex)],
+            prefer_offsets=[(0.0, -7.0), (0.0, 7.0), (0.0, -14.0), (16.0, -8.0), (-16.0, -8.0)],
+            cor_leader=cor_hex, pad_box=1.3,
+        )
+
+    # 6C. Cotas Verticais (linhas + ticks exatos, texto posicionado via `_ColisorPtPDF` com halo e leader!)
+    for xc, z0c, z1c, txt_c, cor_hex, lado_c in sec["cotas_v"]:
+        xv = tx(xc)
+        ya, yb = min(tz(z0c), tz(z1c)), max(tz(z0c), tz(z1c))
+        if abs(yb - ya) < 1.5:
+            continue
+        col_v = _hex_to_rl_color(cor_hex)
+        c.saveState()
+        c.setStrokeColor(col_v)
+        c.setLineWidth(0.65)
+        c.line(xv, ya, xv, yb)
+        t_k = 2.4
+        c.line(xv - t_k, ya - t_k, xv + t_k, ya + t_k)
+        c.line(xv - t_k, yb - t_k, xv + t_k, yb + t_k)
+        c.restoreState()
+
+        ym_v = 0.5 * (ya + yb)
+        w_tv = pdfmetrics.stringWidth(str(txt_c), "Helvetica-Bold", 5.5) + 4.0
+        sgn_l = -1.0 if lado_c == "esq" else 1.0
+        dx_p = sgn_l * (0.5 * w_tv + 4.5)
+        _desenhar_label_pt_livre(
+            c, col_c, xv, ym_v,
+            [(str(txt_c), "Helvetica-Bold", 5.5, cor_hex)],
+            prefer_offsets=[(dx_p, 0.0), (dx_p, 8.0), (dx_p, -8.0), (-dx_p, 0.0), (dx_p, 16.0), (dx_p, -16.0)],
+            cor_leader=cor_hex, pad_box=1.3,
+        )
 
     c.restoreState()
     return esc_txt
@@ -1524,9 +1763,9 @@ def desenhar_pranchas_gesso_no_canvas(
 ) -> int:
     """
     Desenha 1 prancha A3 Paisagem ABNT por ambiente com Gesso Complexo ativo:
-      - Esquerda: Planta do Forro do Ambiente em escala arquitetônica real (paredes, sancas em L/U/4+ paredes, rasgos, LED, cotas e linha Corte A-A');
-      - Superior Direita: Corte Construtivo Ampliado (1:5 / 1:10) com todas as alturas e larguras cotadas;
-      - Inferior Direita (ao lado do carimbo): Quadro Técnico de Especificação + Notas NBR 15758.
+      - Esquerda: Planta do Forro do Ambiente em escala arquitetônica real (com clip estrito e anti-colisão);
+      - Superior Direita: Corte Construtivo Ampliado (escala exata sincronizada com o carimbo);
+      - Inferior Direita: Quadro Técnico de Especificação + Notas NBR 15758 quebradas em Paragraph (zero corte!).
     Retorna a quantidade de folhas A3 geradas.
     """
     from reportlab.lib import colors
@@ -1557,15 +1796,14 @@ def desenhar_pranchas_gesso_no_canvas(
     if not gessos_ativos:
         return 0
 
-    # Agrupa por ambiente preservando a ordem da planta
     grupos_amb: dict[str, list[dict]] = {}
     for gs in gessos_ativos:
         amb_k = str(gs.get("ambiente") or "Geral").strip() or "Geral"
         grupos_amb.setdefault(amb_k, []).append(gs)
 
-    st_th = ParagraphStyle("g_th", fontName="Helvetica-Bold", fontSize=6.2, leading=7.5, textColor=colors.white)
-    st_td = ParagraphStyle("g_td", fontName="Helvetica", fontSize=6.0, leading=7.2, textColor=colors.HexColor("#0f172a"))
-    st_tdb = ParagraphStyle("g_tdb", fontName="Helvetica-Bold", fontSize=6.0, leading=7.2, textColor=colors.HexColor("#0f172a"))
+    st_th = ParagraphStyle("g_th", fontName="Helvetica-Bold", fontSize=6.1, leading=7.3, textColor=colors.white)
+    st_td = ParagraphStyle("g_td", fontName="Helvetica", fontSize=5.8, leading=7.0, textColor=colors.HexColor("#0f172a"))
+    st_tdb = ParagraphStyle("g_tdb", fontName="Helvetica-Bold", fontSize=5.9, leading=7.0, textColor=colors.HexColor("#0f172a"))
 
     folhas_geradas = 0
     for idx_amb, (amb_nome, lista_gs) in enumerate(grupos_amb.items(), start=1):
@@ -1577,23 +1815,28 @@ def desenhar_pranchas_gesso_no_canvas(
         larg_m = max(0.8, ax1 - ax0)
         alt_m = max(0.8, ay1 - ay0)
 
-        # Calcula escala arquitetônica da planta do ambiente no painel esquerdo (~185 x 225 mm úteis)
         esc_pl = _escolher_escala_abnt(larg_m + 0.4, alt_m + 0.4, 178.0, 222.0, escala_pref)
         if esc_pl < 20 and (not escala_pref or ":" not in str(escala_pref)):
             esc_pl = 20
 
-        # Moldura e Carimbo A3
+        # Pré-calcula a escala real do Corte Construtivo para casar 100% com o carimbo!
+        pad = 4.5 * mm
+        larg_folha_util = (420.0 - 25.0 - 10.0) * mm
+        pl_w_est = larg_folha_util * 0.49
+        rt_w_est = larg_folha_util - pl_w_est - 3.0 * pad
+        det_h = 130 * mm
+        esc_det_txt, _, _, _ = _calcular_escala_corte_gesso_pdf(lista_gs[0], cfg_global, rt_w_est, det_h)
+
+        # Moldura e Carimbo A3 (com a escala REAL do Corte!)
         x0, y0, x1, y1, cx0, cy_top = _desenhar_moldura_e_carimbo_a3(
             c,
             cfg_global,
             titulo_prancha=f"DETALHAMENTO DE GESSO — {amb_nome.upper()}",
             codigo_prancha=cod_prancha,
-            escala_txt=f"PL 1:{esc_pl} | DET 1:5",
+            escala_txt=f"PL 1:{esc_pl} | DET {esc_det_txt}",
             subtitulo=f"Planta do Forro + Corte Construtivo ({len(lista_gs)} peça(s))",
         )
 
-        # Zonas do layout A3 útil (x0..x1 = ~385mm, y0..y1 = ~277mm)
-        pad = 4.5 * mm
         pl_x0 = x0 + pad
         pl_y0 = y0 + pad
         pl_w = (x1 - x0) * 0.49
@@ -1601,13 +1844,10 @@ def desenhar_pranchas_gesso_no_canvas(
 
         rt_x0 = pl_x0 + pl_w + 4.5 * mm
         rt_w = (x1 - pad) - rt_x0
-
-        # Corte Ampliado no topo direito (acima do carimbo + tabela)
-        det_h = 130 * mm
         det_y0 = (y1 - pad) - det_h
 
         # ======================================================================
-        # PAINEL ESQUERDO: PLANTA DO FORRO DO AMBIENTE (VETORIAL EM ESCALA REAL)
+        # PAINEL ESQUERDO: PLANTA DO FORRO DO AMBIENTE (CLIP ESTRITO + ANTI-COLISÃO)
         # ======================================================================
         c.saveState()
         c.setFillColor(colors.white)
@@ -1623,15 +1863,20 @@ def desenhar_pranchas_gesso_no_canvas(
         c.setFont("Helvetica-Bold", 7.0)
         c.drawRightString(pl_x0 + pl_w - 3 * mm, pl_y0 + pl_h - 5.1 * mm, f"ESCALA 1:{esc_pl}")
 
+        # Clip estrito da área de desenho da planta do forro
+        c.saveState()
+        clip_pl = c.beginPath()
+        clip_pl.rect(pl_x0 + 1.0 * mm, pl_y0 + 8.5 * mm, pl_w - 2.0 * mm, pl_h - 16.5 * mm)
+        c.clipPath(clip_pl, stroke=0, fill=0)
+
         pt_por_m = (1000.0 / float(esc_pl)) * mm
-        # Ajusta caso o ambiente seja muito alongado
-        max_pt_x = (pl_w - 28 * mm) / max(0.5, larg_m)
-        max_pt_y = (pl_h - 36 * mm) / max(0.5, alt_m)
+        max_pt_x = (pl_w - 30 * mm) / max(0.5, larg_m)
+        max_pt_y = (pl_h - 38 * mm) / max(0.5, alt_m)
         if pt_por_m > min(max_pt_x, max_pt_y):
             pt_por_m = min(max_pt_x, max_pt_y)
 
         cx_box = pl_x0 + pl_w * 0.50
-        cy_box = pl_y0 + (pl_h - 14 * mm) * 0.50
+        cy_box = pl_y0 + (pl_h - 12 * mm) * 0.50
         mid_x, mid_y = 0.5 * (ax0 + ax1), 0.5 * (ay0 + ay1)
 
         def px(xm: float) -> float:
@@ -1640,7 +1885,6 @@ def desenhar_pranchas_gesso_no_canvas(
         def py(ym: float) -> float:
             return cy_box + (float(ym) - mid_y) * pt_por_m
 
-        # Paredes do ambiente
         if pts_amb and len(pts_amb) >= 3:
             p_ring = list(pts_amb)
             if p_ring[0] != p_ring[-1]:
@@ -1655,7 +1899,8 @@ def desenhar_pranchas_gesso_no_canvas(
             path_a.close()
             c.drawPath(path_a, fill=1, stroke=1)
 
-        # Peças de gesso complexo: hierarquia completa de penas (Mais Baixo = Grossa, Mais Alto = Fina, Projeções = Tracej. Fina)
+        col_gp = _ColisorPtPDF(limites_pt=(pl_x0 + 3 * mm, pl_y0 + 10 * mm, pl_x0 + pl_w - 3 * mm, pl_y0 + pl_h - 9 * mm))
+
         for gs in lista_gs:
             lt_g = mgl.obter_linhas_tecnicas_planta_gesso(gs, dados)
             _desenhar_linhas_gesso_hierarquia_pdf(c, lt_g, px, py)
@@ -1667,12 +1912,7 @@ def desenhar_pranchas_gesso_no_canvas(
                     c.line(px(s1[0]), py(s1[1]), px(s2[0]), py(s2[1]))
                 c.setDash()
 
-            # Rótulo da peça de gesso na planta
-            c.setFillColor(colors.HexColor("#0369a1"))
-            c.setFont("Helvetica-Bold", 6.5)
-            c.drawCentredString(px(gs["cx"]), py(gs["cy"]) + 2.0, f"{gs['id']} (Z=+{gs['altura_z']:.2f}m)")
-
-        # Linha do Corte A-A' horizontal no meio do ambiente
+        # Linha do Corte A-A' horizontal no meio do ambiente + reserva no colisor
         c.setStrokeColor(colors.HexColor("#e11d48"))
         c.setLineWidth(1.0)
         c.setDash([5.0, 2.5, 1.2, 2.5], 0)
@@ -1682,31 +1922,42 @@ def desenhar_pranchas_gesso_no_canvas(
         c.setFont("Helvetica-Bold", 7.5)
         c.drawRightString(px(ax0) - 10 * mm, py(mid_y) - 2.5, "A")
         c.drawString(px(ax1) + 10 * mm, py(mid_y) - 2.5, "A'")
+        col_gp.registrar(px(ax0) - 14 * mm, py(mid_y) - 4.0, px(ax1) + 14 * mm, py(mid_y) + 4.0)
 
-        # Cotas gerais do ambiente (Largura X e Comprimento Y)
+        # Rótulos das peças de gesso posicionados fora da linha de corte A-A' (com halo branco!)
+        for gs in lista_gs:
+            _desenhar_label_pt_livre(
+                c, col_gp, px(gs["cx"]), py(gs["cy"]),
+                [(f"{gs['id']} (Z=+{gs['altura_z']:.2f}m)", "Helvetica-Bold", 6.2, "#0369a1")],
+                prefer_offsets=[(0.0, 12.0), (0.0, -12.0), (14.0, 12.0), (-14.0, -12.0)],
+                cor_leader="#0369a1", pad_box=1.5,
+            )
+
+        # Cotas gerais do ambiente
         _cota_h_pdf(c, px(ax0), px(ax1), py(ay1) + 7 * mm, f"Larg. X = {larg_m:.2f} m", colors.HexColor("#0f172a"), 3.0)
         _cota_v_pdf(c, px(ax0) - 7 * mm, py(ay0), py(ay1), f"{alt_m:.2f} m", colors.HexColor("#0f172a"), lado="esq")
+        c.restoreState()  # fim do clip da planta
 
         # Legenda compacta na base do painel esquerdo
-        leg_y = pl_y0 + 3.5 * mm
-        c.setFont("Helvetica", 6.2)
+        leg_y = pl_y0 + 3.2 * mm
+        c.setFont("Helvetica", 6.0)
         c.setFillColor(colors.HexColor("#bae6fd")); c.setStrokeColor(colors.HexColor("#0284c7")); c.rect(pl_x0 + 4 * mm, leg_y, 5 * mm, 2.8 * mm, fill=1, stroke=1)
-        c.setFillColor(colors.HexColor("#0f172a")); c.drawString(pl_x0 + 10.5 * mm, leg_y + 0.5 * mm, "Sanca / Rebaixo Gesso")
-        c.setFillColor(colors.HexColor("#fecaca")); c.setStrokeColor(colors.HexColor("#dc2626")); c.rect(pl_x0 + 44 * mm, leg_y, 5 * mm, 2.8 * mm, fill=1, stroke=1)
-        c.setFillColor(colors.HexColor("#0f172a")); c.drawString(pl_x0 + 50.5 * mm, leg_y + 0.5 * mm, "Rasgo / Recuo")
-        c.setStrokeColor(colors.HexColor("#d97706")); c.setLineWidth(1.3); c.setDash(3.0, 1.5); c.line(pl_x0 + 76 * mm, leg_y + 1.4 * mm, pl_x0 + 83 * mm, leg_y + 1.4 * mm); c.setDash()
-        c.drawString(pl_x0 + 84.5 * mm, leg_y + 0.5 * mm, "Fita LED Indireta")
-        c.setStrokeColor(colors.HexColor("#e11d48")); c.setLineWidth(1.0); c.setDash(4.0, 2.0); c.line(pl_x0 + 114 * mm, leg_y + 1.4 * mm, pl_x0 + 121 * mm, leg_y + 1.4 * mm); c.setDash()
-        c.drawString(pl_x0 + 122.5 * mm, leg_y + 0.5 * mm, "Corte A-A'")
+        c.setFillColor(colors.HexColor("#0f172a")); c.drawString(pl_x0 + 10.2 * mm, leg_y + 0.5 * mm, "Sanca / Rebaixo Gesso")
+        c.setFillColor(colors.HexColor("#fecaca")); c.setStrokeColor(colors.HexColor("#dc2626")); c.rect(pl_x0 + 43 * mm, leg_y, 5 * mm, 2.8 * mm, fill=1, stroke=1)
+        c.setFillColor(colors.HexColor("#0f172a")); c.drawString(pl_x0 + 49.2 * mm, leg_y + 0.5 * mm, "Rasgo / Recuo")
+        c.setStrokeColor(colors.HexColor("#d97706")); c.setLineWidth(1.3); c.setDash(3.0, 1.5); c.line(pl_x0 + 74 * mm, leg_y + 1.4 * mm, pl_x0 + 81 * mm, leg_y + 1.4 * mm); c.setDash()
+        c.drawString(pl_x0 + 82.5 * mm, leg_y + 0.5 * mm, "Fita LED Indireta")
+        c.setStrokeColor(colors.HexColor("#e11d48")); c.setLineWidth(1.0); c.setDash(4.0, 2.0); c.line(pl_x0 + 111 * mm, leg_y + 1.4 * mm, pl_x0 + 118 * mm, leg_y + 1.4 * mm); c.setDash()
+        c.drawString(pl_x0 + 119.5 * mm, leg_y + 0.5 * mm, "Corte A-A'")
         c.restoreState()
 
         # ======================================================================
-        # PAINEL SUPERIOR DIREITO: CORTE CONSTRUTIVO AMPLIADO (1:5 / 1:10)
+        # PAINEL SUPERIOR DIREITO: CORTE CONSTRUTIVO AMPLIADO (ESCALA EXATA!)
         # ======================================================================
         _desenhar_corte_gesso_ampliado_pdf(c, lista_gs[0], cfg_global, rt_x0, det_y0, rt_w, det_h)
 
         # ======================================================================
-        # PAINEL INFERIOR DIREITO (ACIMA DO CARIMBO): QUADRO DE ESPECIFICAÇÃO + NOTAS
+        # PAINEL INFERIOR DIREITO: QUADRO DE ESPECIFICAÇÃO + NOTAS QUEBRADAS
         # ======================================================================
         tab_y_top = det_y0 - 3.5 * mm
         tab_y_min = cy_top + 3.5 * mm
@@ -1727,16 +1978,18 @@ def desenhar_pranchas_gesso_no_canvas(
                 if gs.get("tem_led_indireto")
                 else "Sem LED"
             )
+            tipo_limpo = str(gs["tipo_gesso"]).split("(")[0].strip()
+            modo_limpo = str(gs["modo_geometria"]).split("(")[0].strip()
             rows_t.append([
                 Paragraph(gs["id"], st_tdb),
-                Paragraph(f"{gs['tipo_gesso'][:30]}<br/><font color='#475569'>{gs['modo_geometria'].split('(')[0].strip()}</font>", st_td),
+                Paragraph(f"<b>{tipo_limpo}</b><br/><font color='#475569'>{modo_limpo}</font>", st_td),
                 Paragraph(f"Forro +{gs['altura_forro_principal']:.2f}m<br/>Sanca +{gs['altura_z']:.2f}m (Δ{gs['rebaixo_m']*100:.0f}cm)", st_td),
                 Paragraph(f"L:{gs['largura_sanca']*100:.0f} | R:{gs['largura_rasgo_luz']*100:.0f} | T:{gs['altura_testeira']*100:.0f}cm<br/>Chapa {gs['espessura_placa']*100:.1f}cm", st_td),
                 Paragraph(f"{g2['area_gesso_m2']:.2f} m²", st_tdb),
                 Paragraph(led_txt, st_td),
             ])
 
-        cw_t = [14 * mm, 48 * mm, 33 * mm, 36 * mm, 16 * mm, rt_w - 147 * mm]
+        cw_t = [13 * mm, 47 * mm, 34 * mm, 36 * mm, 16 * mm, rt_w - 146 * mm]
         tbl_g = Table(rows_t, colWidths=cw_t, repeatRows=1)
         tbl_g.setStyle(TableStyle([
             ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#1e3a5f")),
@@ -1748,23 +2001,23 @@ def desenhar_pranchas_gesso_no_canvas(
             ("TOPPADDING", (0, 0), (-1, -1), 2.5),
             ("BOTTOMPADDING", (0, 0), (-1, -1), 2.5),
         ]))
-        tw_g, th_g = tbl_g.wrap(rt_w, tab_avail_h)
+        _, th_g = tbl_g.wrap(rt_w, tab_avail_h)
         y_draw_tab = max(tab_y_min, tab_y_top - th_g)
         tbl_g.drawOn(c, rt_x0, y_draw_tab)
 
-        # Caixa de Notas Executivas de Gesso à esquerda do carimbo (área livre entre pl_x0+pl_w e cx0)
+        # Caixa de Notas Executivas de Gesso à esquerda do carimbo com quebra automática (Paragraph — zero corte!)
         notas_w = (cx0 - 4.0 * mm) - rt_x0
-        if notas_w >= 45 * mm:
+        notas_h = cy_top - (y0 + pad)
+        if notas_w >= 45 * mm and notas_h >= 20 * mm:
             c.saveState()
             c.setFillColor(colors.HexColor("#f8fafc"))
             c.setStrokeColor(colors.HexColor("#cbd5e1"))
             c.setLineWidth(0.6)
-            c.rect(rt_x0, y0 + pad, notas_w, cy_top - (y0 + pad), fill=1, stroke=1)
+            c.rect(rt_x0, y0 + pad, notas_w, notas_h, fill=1, stroke=1)
             c.setFillColor(colors.HexColor("#1e3a5f"))
-            c.setFont("Helvetica-Bold", 6.5)
+            c.setFont("Helvetica-Bold", 6.3)
             c.drawString(rt_x0 + 2.5 * mm, cy_top - 4.5 * mm, "NOTAS EXECUTIVAS DE GESSO (ABNT NBR 15758):")
-            c.setFillColor(colors.HexColor("#334155"))
-            c.setFont("Helvetica", 5.6)
+
             notas_lin = [
                 "1. Utilizar chapas RU (Verde) em banheiros/áreas úmidas e ST em áreas secas.",
                 "2. Estrutura em perfis metálicos F530 com tirantes rígidos a cada ≤ 1,20 m.",
@@ -1772,11 +2025,20 @@ def desenhar_pranchas_gesso_no_canvas(
                 "4. Prever fonte/driver 24V em alçapão técnico ou ponto de fácil acesso.",
                 "5. Tratar juntas com fita microperfurada e massa própria antes da pintura.",
             ]
-            yn = cy_top - 9.2 * mm
-            for nl in notas_lin:
-                if yn > y0 + pad + 2 * mm:
-                    c.drawString(rt_x0 + 2.5 * mm, yn, nl[:72])
-                    yn -= 3.8 * mm
+            w_ng = max(30.0, notas_w - 5.0 * mm)
+            h_ng = max(12.0, notas_h - 7.5 * mm)
+            for fsz_g in (5.5, 5.1, 4.7):
+                st_ng = ParagraphStyle(f"gn_{fsz_g}", fontName="Helvetica", fontSize=fsz_g, leading=fsz_g + 1.15, textColor=colors.HexColor("#334155"))
+                ps_g = [Paragraph(nl, st_ng) for nl in notas_lin]
+                hs_g = [p.wrap(w_ng, h_ng)[1] for p in ps_g]
+                if sum(hs_g) + len(ps_g) * 1.0 <= h_ng or fsz_g == 4.7:
+                    yn = cy_top - 6.8 * mm
+                    for p, hp in zip(ps_g, hs_g):
+                        if yn - hp < y0 + pad + 1.2 * mm:
+                            break
+                        p.drawOn(c, rt_x0 + 2.5 * mm, yn - hp)
+                        yn -= (hp + 1.0)
+                    break
             c.restoreState()
 
         folhas_geradas += 1
@@ -2489,7 +2751,7 @@ def desenhar_pranchas_eletrica_ambientes_no_canvas(
 
         ax0, ay0, ax1, ay1, _ = _bounds_amb_seguro(amb)
         larg_m, alt_m = max(0.8, ax1 - ax0), max(0.8, ay1 - ay0)
-        den = _escolher_escala_abnt(larg_m + 0.8, alt_m + 0.8, 240.0, 225.0, escala_pref or "1:25")
+        fmt_el, den, _ = _resolver_folha_rcp_dinamica(larg_m + 0.4, alt_m + 0.4, escala_pref or "1:25", cfg_global, permitir_rot90=False)
         escala_txt = f"1:{den}"
         cod_prancha = f"{codigo_prefixo}-{folhas + 1:02d}"
 
@@ -2498,7 +2760,8 @@ def desenhar_pranchas_eletrica_ambientes_no_canvas(
             titulo_prancha=f"DETALHAMENTO ELÉTRICO — {amb_nome.upper()}",
             codigo_prancha=cod_prancha,
             escala_txt=escala_txt,
-            subtitulo="Planta Baixa Tomadas, Interruptores & Cotas (NBR 5410)",
+            subtitulo=f"{fmt_el} • Tomadas, Interruptores & Cotas (NBR 5410)",
+            formato_folha=fmt_el,
         )
 
         pad = 4.0 * mm
@@ -2676,7 +2939,7 @@ def desenhar_pranchas_iluminacao_ambientes_no_canvas(
 
         ax0, ay0, ax1, ay1, _ = _bounds_amb_seguro(amb)
         larg_m, alt_m = max(0.8, ax1 - ax0), max(0.8, ay1 - ay0)
-        den = _escolher_escala_abnt(larg_m + 0.8, alt_m + 0.8, 240.0, 225.0, escala_pref or "1:25")
+        fmt_il, den, _ = _resolver_folha_rcp_dinamica(larg_m + 0.4, alt_m + 0.4, escala_pref or "1:25", cfg_global, permitir_rot90=False)
         escala_txt = f"1:{den}"
         cod_prancha = f"{codigo_prefixo}-{folhas + 1:02d}"
 
@@ -2685,7 +2948,8 @@ def desenhar_pranchas_iluminacao_ambientes_no_canvas(
             titulo_prancha=f"DETALHAMENTO DE ILUMINAÇÃO (RCP) — {amb_nome.upper()}",
             codigo_prancha=cod_prancha,
             escala_txt=escala_txt,
-            subtitulo="Planta Refletida de Teto, Gesso, Interruptores & Comandos",
+            subtitulo=f"{fmt_il} • Planta Refletida de Teto, Gesso & Comandos",
+            formato_folha=fmt_il,
         )
 
         pad = 4.0 * mm

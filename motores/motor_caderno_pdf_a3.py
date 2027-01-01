@@ -70,6 +70,11 @@ try:
 except Exception:
     mqifc = None
 
+try:
+    from motores import motor_diagramacao_2d as mdiag
+except Exception:
+    mdiag = None
+
 
 # ==============================================================================
 # GERENCIADOR DE FONTES ARIAL (COM FALLBACK MÉTRICO LIBERATION / UTF-8 DEJAVU)
@@ -194,6 +199,7 @@ class _ContextoPranchaA3:
         self.penas_mm = self.bloco["penas_mm"]
         self.eh_mono = "Monocromático" in str(self.car.get("modo_plotagem", ""))
         self.eh_carimbo_moderno = "Moderno" in str(self.car.get("estilo_carimbo", ""))
+        self.tip_pt = ca3.resolver_tipografia_pt(cfg_global)
         self.f_reg, self.f_bld, self.fonte_desc = registrar_fontes_arial(cfg_global)
 
         self.logo_reader = None
@@ -262,15 +268,23 @@ def _escolher_escala_abnt(w_m: float, h_m: float, vp_w_mm: float, vp_h_mm: float
     return int(math.ceil(escala_min / 25.0) * 25)
 
 
-def _criar_transformacao_vp(x0_m: float, y0_m: float, x1_m: float, y1_m: float, vp_x_mm: float, vp_y_mm: float, vp_w_mm: float, vp_h_mm: float, escala_den: int):
+def _criar_transformacao_vp(
+    x0_m: float, y0_m: float, x1_m: float, y1_m: float,
+    vp_x_mm: float, vp_y_mm: float, vp_w_mm: float, vp_h_mm: float,
+    escala_den: int, rot90: bool = False,
+):
     fator_mm_m = 1000.0 / float(max(1, escala_den))
     cx_m = 0.5 * (x0_m + x1_m)
     cy_m = 0.5 * (y0_m + y1_m)
     cx_vp = vp_x_mm + 0.5 * vp_w_mm
     cy_vp = vp_y_mm + 0.5 * vp_h_mm
 
-    def to_mm(xm: float, ym: float) -> tuple[float, float]:
-        return cx_vp + (xm - cx_m) * fator_mm_m, cy_vp + (ym - cy_m) * fator_mm_m
+    if rot90:
+        def to_mm(xm: float, ym: float) -> tuple[float, float]:
+            return cx_vp - (float(ym) - cy_m) * fator_mm_m, cy_vp + (float(xm) - cx_m) * fator_mm_m
+    else:
+        def to_mm(xm: float, ym: float) -> tuple[float, float]:
+            return cx_vp + (float(xm) - cx_m) * fator_mm_m, cy_vp + (float(ym) - cy_m) * fator_mm_m
 
     return to_mm, fator_mm_m
 
@@ -617,6 +631,7 @@ def _posicionar_e_desenhar_norte_ao_lado(
     vp_limites: tuple[float, float, float, float],
     colisor: _GerenciadorColisaoPDF,
     raio_mm: float = 6.2,
+    rot90: bool = False,
 ) -> tuple[float, float]:
     """
     Posiciona o Símbolo de Norte NO ALTO AO LADO DA CONSTRUÇÃO (fora das Notas Técnicas e
@@ -648,7 +663,7 @@ def _posicionar_e_desenhar_norte_ao_lado(
         pad=1.2, passo=2.5, max_aneis=14, prefer_offsets=prefs,
     )
     _desenhar_halo_branco(ctx, nx, ny + 0.6, w_n, h_n, pad_mm=0.6)
-    _desenhar_norte_grafico(ctx, nx, ny - 0.6, raio_mm=raio_mm)
+    _desenhar_norte_grafico(ctx, nx, ny - 0.6, raio_mm=raio_mm, rot90=rot90)
     return nx, ny
 
 
@@ -668,24 +683,35 @@ def _desenhar_moldura_e_carimbo(
     escala_grafica_den: int | None = None,
     mini_planta_dados: dict | None = None,
     amb_destaque_mini: str | None = None,
+    formato_folha: str = "A3",
 ):
     c = ctx.c
     car = ctx.car
-    xL, xR = ca3.MARGEM_ESQ_MM, ca3.A3_LARG_MM - ca3.MARGEM_DIR_MM  # 25 .. 410 (W=385)
-    yB, yT = ca3.MARGEM_INF_MM, ca3.A3_ALT_MM - ca3.MARGEM_SUP_MM   # 10 .. 287 (H=277)
+    dim_f = ca3.obter_dimensoes_folha_abnt(formato_folha, com_legenda=bool(chave_legenda))
+    f_larg, f_alt = dim_f["larg_mm"], dim_f["alt_mm"]
+    cod_fmt = dim_f["formato"]
+    c.setPageSize((f_larg * mm, f_alt * mm))
+
+    xL, xR = dim_f["xL"], dim_f["xR"]
+    yB, yT = dim_f["yB"], dim_f["yT"]
 
     # 1. Borda externa do papel + Moldura normativa 0,70 mm
     ctx.set_pena("linha_tabela")
-    c.rect(0, 0, ca3.A3_LARG_MM * mm, ca3.A3_ALT_MM * mm, stroke=1, fill=0)
+    c.rect(0, 0, f_larg * mm, f_alt * mm, stroke=1, fill=0)
     ctx.set_pena("borda_folha")
     c.rect(xL * mm, yB * mm, (xR - xL) * mm, (yT - yB) * mm, stroke=1, fill=0)
 
-    # Marcas de dobramento ABNT NBR 16752 (A3 -> A4)
+    # Marcas de dobramento ABNT NBR 16752 (A3 / A2 / A1 / A0 -> A4)
     if car.get("marcas_dobramento", True):
         ctx.set_pena("linha_tabela")
-        for x_dob in (135.0, 232.0):
-            c.line(x_dob * mm, 0, x_dob * mm, 6.0 * mm)
-            c.line(x_dob * mm, (ca3.A3_ALT_MM - 6.0) * mm, x_dob * mm, ca3.A3_ALT_MM * mm)
+        for x_dob in dim_f["dobras_x"]:
+            if 10.0 < x_dob < f_larg - 10.0:
+                c.line(x_dob * mm, 0, x_dob * mm, 6.0 * mm)
+                c.line(x_dob * mm, (f_alt - 6.0) * mm, x_dob * mm, f_alt * mm)
+        for y_dob in dim_f["dobras_y"]:
+            if 10.0 < y_dob < f_alt - 10.0:
+                c.line(0, y_dob * mm, 6.0 * mm, y_dob * mm)
+                c.line((f_larg - 6.0) * mm, y_dob * mm, f_larg * mm, y_dob * mm)
 
     # 2. CARIMBO PROFISSIONAL ABNT (178 x 48 mm no canto inferior direito: x=232..410, y=10..58)
     cx0, cy0 = xR - ca3.CARIMBO_LARG_MM, yB
@@ -782,7 +808,7 @@ def _desenhar_moldura_e_carimbo(
     ctx.txt(x_pr + 17.0, y_h1 - 10.2, cod_prancha, size_pt=10.5, bold=True, align="center")
     ctx.txt(x_pr + 17.0, y_r2 - 3.6, "Nº PRANCHA", size_pt=5.0, bold=True, align="center", cor=(0.35, 0.38, 0.44))
     ctx.txt(x_pr + 17.0, y_r2 - 10.2, f"{num_folha:02d}/{total_folhas:02d}", size_pt=11.0, bold=True, align="center")
-    ctx.txt(x_pr + 17.0, y_r3 - 4.8, "A3 • ABNT NBR 16752", size_pt=5.0, bold=True, align="center", cor=(0.35, 0.38, 0.44))
+    ctx.txt(x_pr + 17.0, y_r3 - 4.8, f"{cod_fmt} • ABNT NBR 16752", size_pt=5.0, bold=True, align="center", cor=(0.35, 0.38, 0.44))
     ctx.txt(x_pr + 17.0, y_r3 - 9.2, "UNID.: METROS (m)", size_pt=5.0, align="center", cor=(0.35, 0.38, 0.44))
 
     # 3. ESCALA GRÁFICA discreta à esquerda do carimbo
@@ -896,19 +922,24 @@ def _desenhar_amostra_hachura(ctx: _ContextoPranchaA3, x_mm: float, y_mm: float,
     c.rect(x_mm * mm, y_mm * mm, w_mm * mm, h_mm * mm, stroke=1, fill=0)
 
 
-def _desenhar_norte_grafico(ctx: _ContextoPranchaA3, cx_mm: float, cy_mm: float, raio_mm: float = 7.2):
+def _desenhar_norte_grafico(ctx: _ContextoPranchaA3, cx_mm: float, cy_mm: float, raio_mm: float = 7.2, rot90: bool = False):
     c = ctx.c
+    c.saveState()
+    c.translate(cx_mm * mm, cy_mm * mm)
+    if rot90:
+        c.rotate(90)
     ctx.set_pena("borda_carimbo")
-    c.circle(cx_mm * mm, cy_mm * mm, raio_mm * mm, stroke=1, fill=0)
+    c.circle(0, 0, raio_mm * mm, stroke=1, fill=0)
     p = c.beginPath()
-    p.moveTo(cx_mm * mm, (cy_mm + raio_mm * 0.92) * mm)
-    p.lineTo((cx_mm - raio_mm * 0.42) * mm, (cy_mm - raio_mm * 0.55) * mm)
-    p.lineTo(cx_mm * mm, (cy_mm - raio_mm * 0.22) * mm)
-    p.lineTo((cx_mm + raio_mm * 0.42) * mm, (cy_mm - raio_mm * 0.55) * mm)
+    p.moveTo(0, (raio_mm * 0.92) * mm)
+    p.lineTo((-raio_mm * 0.42) * mm, (-raio_mm * 0.55) * mm)
+    p.lineTo(0, (-raio_mm * 0.22) * mm)
+    p.lineTo((raio_mm * 0.42) * mm, (-raio_mm * 0.55) * mm)
     p.close()
     ctx.set_fill(0.08, 0.08, 0.08)
     c.drawPath(p, stroke=1, fill=1)
-    ctx.txt(cx_mm, cy_mm + raio_mm + 1.4, "N", size_pt=7.2, bold=True, align="center")
+    ctx.txt(0.0, raio_mm + 1.4, "N", size_pt=7.2, bold=True, align="center")
+    c.restoreState()
 
 
 def _desenhar_escala_grafica(ctx: _ContextoPranchaA3, x_mm: float, y_mm: float, escala_den: int):
@@ -1091,6 +1122,7 @@ def _desenhar_chamadas_detalhe_em_planta(
     to_mm,
     mapa_prancha_det: dict[str, str],
     colisor: _GerenciadorColisaoPDF | None = None,
+    layout_manual: dict | None = None,
 ):
     c = ctx.c
     for det in detalhes:
@@ -1115,7 +1147,14 @@ def _desenhar_chamadas_detalhe_em_planta(
 
         ctx.reset_dash()
         r_bol = 4.5
-        if colisor is not None:
+        dm_man = (layout_manual or {}).get(f"DET:{det['id']}") if isinstance((layout_manual or {}).get(f"DET:{det['id']}"), dict) else {}
+        if not bool(dm_man.get("visivel", True)):
+            continue
+        if "x" in dm_man and "y" in dm_man:
+            bcx, bcy = to_mm(float(dm_man["x"]), float(dm_man["y"]))
+            if colisor is not None:
+                colisor.registrar_centro(bcx, bcy, r_bol * 2.1, r_bol * 2.1)
+        elif colisor is not None:
             bcx, bcy, _ = colisor.alocar(
                 ax + 11.0, ay + 5.0, r_bol * 2.1, r_bol * 2.1,
                 pad=0.8, passo=2.2, max_aneis=22,
@@ -1316,6 +1355,8 @@ def _desenhar_planta_vetorial(
     detalhes_chamada: list[dict] | None = None,
     mapa_prancha_det: dict[str, str] | None = None,
     cortes_linhas: list[dict] | None = None,
+    layout_manual: dict | None = None,
+    rot90_planta: bool = False,
 ):
     """
     Desenha a planta vetorial em escala com:
@@ -1625,69 +1666,88 @@ def _desenhar_planta_vetorial(
                 pend_cob.append((rcx, rcy, f"{tel_n['id']} • {tel_n['tipo_telha']}", f"{tel_n['num_aguas']} • Cum. Z=+{an['z_cumeeira']:.2f}m"))
 
     # ==========================================================================
-    # FASE 2: COTAS EXTERNAS + CORTES (FORA DAS COTAS!) + NORTE NO ALTO AO LADO
+    # FASE 2: COTAS EXTERNAS + CORTES + NORTE (RESPEITANDO DIAGRAMAÇÃO 2D & TIPOGRAFIA ABNT)
     # ==========================================================================
+    lm = layout_manual if isinstance(layout_manual, dict) else {}
+    tip_pt = getattr(ctx, "tip_pt", None) or ca3.resolver_tipografia_pt(cfg_global)
+    pt_cota = float(tip_pt["cotas_pt"])
+    pt_amb_base = float(tip_pt["ambientes_pt"])
+    pt_sub_base = float(tip_pt["subtitulo_amb_pt"])
+    pt_simb = float(tip_pt["simbolos_pt"])
 
-    yc_h_cota = max(lim_vp[1] + 5.5, b_y0_mm - 6.0)
-    xc_v_cota = max(lim_vp[0] + 6.0, b_x0_mm - 6.0)
+    ch_man = lm.get("COTA_H") if isinstance(lm.get("COTA_H"), dict) else {}
+    cv_man = lm.get("COTA_V") if isinstance(lm.get("COTA_V"), dict) else {}
+    off_h_mm = float(ch_man.get("off_mm", 6.5))
+    off_v_mm = float(cv_man.get("off_mm", 6.5))
+    yc_h_cota = max(lim_vp[1] + 4.0, b_y0_mm - off_h_mm)
+    xc_v_cota = max(lim_vp[0] + 4.5, b_x0_mm - off_v_mm)
 
-    # 2A. Cotas Externas Gerais em Vermelho com Tick 45° e Halo Branco (sempre visíveis!)
     if mostrar_cotas_gerais and (b_x1_mm - b_x0_mm) >= 2.0 and (b_y1_mm - b_y0_mm) >= 2.0:
-        ctx.set_pena("cotas")
-        # Cota Horizontal Inferior
-        c.line(b_x0_mm * mm, yc_h_cota * mm, b_x1_mm * mm, yc_h_cota * mm)
-        for px in (b_x0_mm, b_x1_mm):
-            c.line(px * mm, (b_y0_mm - 1.0) * mm, px * mm, (yc_h_cota - 1.5) * mm)
-            c.line((px - 0.9) * mm, (yc_h_cota - 0.9) * mm, (px + 0.9) * mm, (yc_h_cota + 0.9) * mm)
-        txt_h = f"{bx1 - bx0:.2f}"
-        wh_t = _largura_texto_mm(ctx, txt_h, 5.6, bold=True)
-        mid_xh = 0.5 * (b_x0_mm + b_x1_mm)
-        _desenhar_halo_branco(ctx, mid_xh, yc_h_cota + 1.6, wh_t + 1.2, 2.8, pad_mm=0.4)
-        ctx.txt(mid_xh, yc_h_cota + 0.9, txt_h, size_pt=5.6, bold=True, align="center", cor=(0.78, 0.08, 0.08))
-        colisor.registrar(b_x0_mm - 1.2, yc_h_cota - 1.8, b_x1_mm + 1.2, yc_h_cota + 3.4)
+        span_h_real = (by1 - by0) if rot90_planta else (bx1 - bx0)
+        span_v_real = (bx1 - bx0) if rot90_planta else (by1 - by0)
+        if bool(ch_man.get("visivel", True)):
+            ctx.set_pena("cotas")
+            c.line(b_x0_mm * mm, yc_h_cota * mm, b_x1_mm * mm, yc_h_cota * mm)
+            for px in (b_x0_mm, b_x1_mm):
+                c.line(px * mm, (b_y0_mm - 1.0) * mm, px * mm, (yc_h_cota - 1.5) * mm)
+                c.line((px - 0.9) * mm, (yc_h_cota - 0.9) * mm, (px + 0.9) * mm, (yc_h_cota + 0.9) * mm)
+            txt_h = f"{span_h_real:.2f}"
+            wh_t = _largura_texto_mm(ctx, txt_h, pt_cota, bold=True)
+            hh_t = max(2.6, pt_cota * 0.44)
+            mid_xh = 0.5 * (b_x0_mm + b_x1_mm)
+            _desenhar_halo_branco(ctx, mid_xh, yc_h_cota + 0.5 * hh_t + 0.6, wh_t + 1.4, hh_t + 0.6, pad_mm=0.4)
+            ctx.txt(mid_xh, yc_h_cota + 0.9, txt_h, size_pt=pt_cota, bold=True, align="center", cor=(0.78, 0.08, 0.08))
+            colisor.registrar(b_x0_mm - 1.2, yc_h_cota - 1.8, b_x1_mm + 1.2, yc_h_cota + hh_t + 1.8)
 
-        # Cota Vertical Esquerda
-        ctx.set_pena("cotas")
-        c.line(xc_v_cota * mm, b_y0_mm * mm, xc_v_cota * mm, b_y1_mm * mm)
-        for py in (b_y0_mm, b_y1_mm):
-            c.line((b_x0_mm - 1.0) * mm, py * mm, (xc_v_cota - 1.5) * mm, py * mm)
-            c.line((xc_v_cota - 0.9) * mm, (py - 0.9) * mm, (xc_v_cota + 0.9) * mm, (py + 0.9) * mm)
-        txt_v = f"{by1 - by0:.2f}"
-        wv_t = _largura_texto_mm(ctx, txt_v, 5.6, bold=True)
-        mid_yv = 0.5 * (b_y0_mm + b_y1_mm)
-        _desenhar_halo_branco(ctx, xc_v_cota - 1.6, mid_yv, 3.0, wv_t + 1.2, pad_mm=0.4)
-        c.saveState()
-        c.translate((xc_v_cota - 1.2) * mm, mid_yv * mm)
-        c.rotate(90)
-        ctx.txt(0.0, 0.0, txt_v, size_pt=5.6, bold=True, align="center", cor=(0.78, 0.08, 0.08))
-        c.restoreState()
-        colisor.registrar(xc_v_cota - 3.6, b_y0_mm - 1.2, xc_v_cota + 1.6, b_y1_mm + 1.2)
+        if bool(cv_man.get("visivel", True)):
+            ctx.set_pena("cotas")
+            c.line(xc_v_cota * mm, b_y0_mm * mm, xc_v_cota * mm, b_y1_mm * mm)
+            for py in (b_y0_mm, b_y1_mm):
+                c.line((b_x0_mm - 1.0) * mm, py * mm, (xc_v_cota - 1.5) * mm, py * mm)
+                c.line((xc_v_cota - 0.9) * mm, (py - 0.9) * mm, (xc_v_cota + 0.9) * mm, (py + 0.9) * mm)
+            txt_v = f"{span_v_real:.2f}"
+            wv_t = _largura_texto_mm(ctx, txt_v, pt_cota, bold=True)
+            hv_t = max(2.6, pt_cota * 0.44)
+            mid_yv = 0.5 * (b_y0_mm + b_y1_mm)
+            _desenhar_halo_branco(ctx, xc_v_cota - 0.5 * hv_t - 0.6, mid_yv, hv_t + 0.8, wv_t + 1.4, pad_mm=0.4)
+            c.saveState()
+            c.translate((xc_v_cota - 1.2) * mm, mid_yv * mm)
+            c.rotate(90)
+            ctx.txt(0.0, 0.0, txt_v, size_pt=pt_cota, bold=True, align="center", cor=(0.78, 0.08, 0.08))
+            c.restoreState()
+            colisor.registrar(xc_v_cota - hv_t - 2.0, b_y0_mm - 1.2, xc_v_cota + 1.6, b_y1_mm + 1.2)
 
-    # 2B. Linhas de Corte AA / BB — bolhas posicionadas FORA das cotas para nunca tampar nenhum número!
     if cortes_linhas:
-        r_ct = 2.3
-        for ct in cortes_linhas:
-            p1 = to_mm(float(ct["x1"]), float(ct["y1"]))
-            p2 = to_mm(float(ct["x2"]), float(ct["y2"]))
-            dx_c, dy_c = p2[0] - p1[0], p2[1] - p1[1]
-            eh_horiz = abs(dx_c) >= abs(dy_c)
-            if eh_horiz:
-                y_l = 0.5 * (p1[1] + p2[1])
-                x_esq = max(lim_vp[0] + r_ct + 1.0, min(p1[0], p2[0], xc_v_cota - 6.8))
-                x_dir = min(lim_vp[2] - r_ct - 1.0, max(p1[0], p2[0], b_x1_mm + 7.5))
-                p1_f, p2_f = (x_esq, y_l), (x_dir, y_l)
+        r_ct = max(2.3, pt_simb * 0.42)
+        for ic, ct in enumerate(cortes_linhas):
+            cm1 = lm.get(f"CORTE:{ic}:P1") if isinstance(lm.get(f"CORTE:{ic}:P1"), dict) else {}
+            cm2 = lm.get(f"CORTE:{ic}:P2") if isinstance(lm.get(f"CORTE:{ic}:P2"), dict) else {}
+            if not bool(cm1.get("visivel", True)) and not bool(cm2.get("visivel", True)):
+                continue
+            p1 = to_mm(float(cm1["x"]), float(cm1["y"])) if ("x" in cm1 and "y" in cm1) else to_mm(float(ct["x1"]), float(ct["y1"]))
+            p2 = to_mm(float(cm2["x"]), float(cm2["y"])) if ("x" in cm2 and "y" in cm2) else to_mm(float(ct["x2"]), float(ct["y2"]))
+            tem_man_ct = ("x" in cm1 and "y" in cm1) or ("x" in cm2 and "y" in cm2)
+
+            if tem_man_ct:
+                p1_f, p2_f = p1, p2
             else:
-                x_l = 0.5 * (p1[0] + p2[0])
-                y_inf = max(lim_vp[1] + r_ct + 1.0, min(p1[1], p2[1], yc_h_cota - 5.2))
-                y_sup = min(lim_vp[3] - r_ct - 1.0, max(p1[1], p2[1], b_y1_mm + 6.5))
-                p1_f, p2_f = (x_l, y_inf), (x_l, y_sup)
+                dx_c, dy_c = p2[0] - p1[0], p2[1] - p1[1]
+                if abs(dx_c) >= abs(dy_c):
+                    y_l = 0.5 * (p1[1] + p2[1])
+                    x_esq = max(lim_vp[0] + r_ct + 1.0, min(p1[0], p2[0], xc_v_cota - 7.5))
+                    x_dir = min(lim_vp[2] - r_ct - 1.0, max(p1[0], p2[0], b_x1_mm + 7.5))
+                    p1_f, p2_f = (x_esq, y_l), (x_dir, y_l)
+                else:
+                    x_l = 0.5 * (p1[0] + p2[0])
+                    y_inf = max(lim_vp[1] + r_ct + 1.0, min(p1[1], p2[1], yc_h_cota - 6.0))
+                    y_sup = min(lim_vp[3] - r_ct - 1.0, max(p1[1], p2[1], b_y1_mm + 6.5))
+                    p1_f, p2_f = (x_l, y_inf), (x_l, y_sup)
 
             ctx.set_pena("linha_corte")
             c.line(p1_f[0] * mm, p1_f[1] * mm, p2_f[0] * mm, p2_f[1] * mm)
             ctx.reset_dash()
 
             nome_ct = str(ct.get("nome", "AA")).strip()
-            # Extrai letras das duas pontas (ex.: "CORTE LONGITUDINAL A - B" -> ("A", "B"); "CORTE AA" -> ("A", "A"))
             partes_ct = [t.strip() for t in nome_ct.replace("—", "-").split("-") if t.strip()]
             if len(partes_ct) >= 2 and len(partes_ct[-1]) <= 2 and len(partes_ct[-2].split()[-1]) <= 2:
                 lbl1, lbl2 = partes_ct[-2].split()[-1][:2], partes_ct[-1][:2]
@@ -1695,43 +1755,57 @@ def _desenhar_planta_vetorial(
                 suf = nome_ct.split()[-1][:2] if nome_ct.split() else "A"
                 lbl1, lbl2 = suf, suf
 
-            for (px, py), lb_c in ((p1_f, lbl1), (p2_f, lbl2)):
-                bx_c, by_c, _ = colisor.alocar(px, py, r_ct * 2.2, r_ct * 2.2, pad=0.6, passo=1.5, max_aneis=8)
+            for (px, py), lb_c, eh_m in ((p1_f, lbl1, "x" in cm1), (p2_f, lbl2, "x" in cm2)):
+                if eh_m:
+                    bx_c, by_c = px, py
+                    colisor.registrar_centro(bx_c, by_c, r_ct * 2.2, r_ct * 2.2)
+                else:
+                    bx_c, by_c, _ = colisor.alocar(px, py, r_ct * 2.2, r_ct * 2.2, pad=0.6, passo=1.5, max_aneis=8)
                 ctx.set_pena("linha_corte")
                 ctx.reset_dash()
                 ctx.set_fill(0.08, 0.08, 0.08)
                 c.circle(bx_c * mm, by_c * mm, r_ct * mm, stroke=1, fill=1)
-                ctx.txt(bx_c, by_c - 0.9, lb_c, size_pt=5.0, bold=True, align="center", cor=(1.0, 1.0, 1.0))
+                ctx.txt(bx_c, by_c - 0.9, lb_c, size_pt=max(4.8, pt_simb * 0.85), bold=True, align="center", cor=(1.0, 1.0, 1.0))
 
-    # 2C. Símbolo de Norte NO ALTO AO LADO DA CONSTRUÇÃO
     if mostrar_norte_ao_lado:
-        _posicionar_e_desenhar_norte_ao_lado(ctx, b_x0_mm, b_y0_mm, b_x1_mm, b_y1_mm, lim_vp, colisor, raio_mm=6.2)
+        n_man = lm.get("NORTE") if isinstance(lm.get("NORTE"), dict) else {}
+        if bool(n_man.get("visivel", True)):
+            if "x" in n_man and "y" in n_man:
+                nx_m, ny_m = to_mm(float(n_man["x"]), float(n_man["y"]))
+                _desenhar_halo_branco(ctx, nx_m, ny_m + 0.6, 14.5, 16.5, pad_mm=0.6)
+                _desenhar_norte_grafico(ctx, nx_m, ny_m - 0.6, raio_mm=6.2, rot90=rot90_planta)
+                colisor.registrar_centro(nx_m, ny_m, 15.0, 17.0)
+            else:
+                _posicionar_e_desenhar_norte_ao_lado(ctx, b_x0_mm, b_y0_mm, b_x1_mm, b_y1_mm, lim_vp, colisor, raio_mm=6.2, rot90=rot90_planta)
 
     # ==========================================================================
-    # FASE 3: SÍMBOLOS & RÓTULOS COM ANTI-COLISÃO TOTAL (NENHUM EM CIMA DE OUTRO)
+    # FASE 3: SÍMBOLOS & RÓTULOS (DIAGRAMAÇÃO 2D MANUAL + ANTI-COLISÃO AUTOMÁTICA)
     # ==========================================================================
-
-    # 3A. Rótulos de Ambientes (ordenados dos menores para os maiores para evitar esmagamento!)
     sv = cfg_global.get("simbolo_vista", {"prefixo": "VISTA", "numero_inicial": 1, "sequencial_global": False})
     ambs_ord = sorted(
         list(enumerate(dados.get("ambientes", []))),
-        key=lambda kv: float(kv[1].get("area", 999.0)),
+        key=lambda kv: (0 if isinstance(lm.get(f"AMB:{kv[1].get('nome','')}"), dict) and "x" in lm.get(f"AMB:{kv[1].get('nome','')}", {}) else 1, float(kv[1].get("area", 999.0))),
     )
     pos_amb_aloc: dict[str, tuple[float, float, float, float]] = {}
 
     for idx_orig, amb in ambs_ord:
         if modo == "cobertura":
             continue
+        nm_amb = str(amb["nome"])
+        am_man = lm.get(f"AMB:{nm_amb}") if isinstance(lm.get(f"AMB:{nm_amb}"), dict) else {}
+        if not bool(am_man.get("visivel", True)):
+            continue
+        scl_m = max(0.65, min(1.80, float(am_man.get("escala_txt", 1.0) or 1.0)))
         ax, ay = to_mm(float(amb["cx"]), float(amb["cy"]))
         ab = amb.get("bounds") or [float(amb["cx"]) - 1.0, float(amb["cy"]) - 1.0, float(amb["cx"]) + 1.0, float(amb["cy"]) + 1.0]
         ap0, ap1 = to_mm(float(ab[0]), float(ab[1])), to_mm(float(ab[2]), float(ab[3]))
         rw_mm = abs(ap1[0] - ap0[0])
         rh_mm = abs(ap1[1] - ap0[1])
-        eh_pequeno = (rw_mm < 19.0) or (rh_mm < 13.0)
+        eh_pequeno = (rw_mm < 22.0) or (rh_mm < 15.0)
 
-        f_nm = 4.2 if eh_pequeno else 5.2
-        f_sub = 3.7 if eh_pequeno else 4.4
-        nome_u = str(amb["nome"]).upper()
+        f_nm = (pt_amb_base * 0.84 if eh_pequeno else pt_amb_base) * scl_m
+        f_sub = (pt_sub_base * 0.84 if eh_pequeno else pt_sub_base) * scl_m
+        nome_u = nm_amb.upper()
         linhas_a = [nome_u]
         if modo in ("arquitetura", "detalhe"):
             pd_a = float(amb.get("altura_gesso", 2.70)) if amb.get("tem_gesso", True) else float(cfg_global.get("nivel_laje_sup", 2.90))
@@ -1743,27 +1817,29 @@ def _desenhar_planta_vetorial(
         elif modo == "forro_luz" and amb.get("tem_gesso", True):
             linhas_a.append(f"FORRO H={float(amb.get('altura_gesso', 2.7)):.2f}m")
         elif modo == "paginacao" and res_pag:
-            ps = next((s for s in res_pag.get("detalhes_superficies", []) if s["ambiente"] == amb["nome"] and s["tipo_sup"] == "piso"), None)
+            ps = next((s for s in res_pag.get("detalhes_superficies", []) if s["ambiente"] == nm_amb and s["tipo_sup"] == "piso"), None)
             if ps:
                 linhas_a.append(f"{ps['revestimento'][:16]} ({ps['caixas_sup']}cx)")
 
-        w_lbl = max(_largura_texto_mm(ctx, ln, f_nm if i_l == 0 else f_sub, bold=(i_l == 0)) for i_l, ln in enumerate(linhas_a)) + 1.4
-        sp_lin = 2.0 if eh_pequeno else 2.4
+        w_lbl = max(_largura_texto_mm(ctx, ln, f_nm if i_l == 0 else f_sub, bold=(i_l == 0)) for i_l, ln in enumerate(linhas_a)) + 1.6
+        sp_lin = max(2.0, f_nm * 0.44)
         h_lbl = len(linhas_a) * sp_lin + 1.0
 
-        # Tenta primeiro dentro do próprio ambiente (em cima do centro, centro, abaixo); se não couber, desloca com leader!
-        prefs_a = [(0.0, 1.5), (0.0, 0.0), (0.0, -1.8)]
-        if eh_pequeno:
-            # Em cômodos muito pequenos na borda da casa, prefere puxar para o lado externo mais próximo
-            dx_l = abs(ax - b_x0_mm)
-            dx_r = abs(b_x1_mm - ax)
-            if dx_l <= dx_r:
-                prefs_a.extend([(-(ax - b_x0_mm) - 0.5 * w_lbl - 4.0, 0.0), (0.0, 5.0), (0.0, -5.0)])
-            else:
-                prefs_a.extend([((b_x1_mm - ax) + 0.5 * w_lbl + 4.0, 0.0), (0.0, 5.0), (0.0, -5.0)])
+        if "x" in am_man and "y" in am_man:
+            lx, ly = to_mm(float(am_man["x"]), float(am_man["y"]))
+            colisor.registrar_centro(lx, ly, w_lbl, h_lbl)
+            desl = math.hypot(lx - ax, ly - ay) > max(rw_mm, rh_mm) * 0.55
+        else:
+            prefs_a = [(0.0, 1.5), (0.0, 0.0), (0.0, -1.8)]
+            if eh_pequeno:
+                dx_l, dx_r = abs(ax - b_x0_mm), abs(b_x1_mm - ax)
+                if dx_l <= dx_r:
+                    prefs_a.extend([(-(ax - b_x0_mm) - 0.5 * w_lbl - 4.0, 0.0), (0.0, 5.0), (0.0, -5.0)])
+                else:
+                    prefs_a.extend([((b_x1_mm - ax) + 0.5 * w_lbl + 4.0, 0.0), (0.0, 5.0), (0.0, -5.0)])
+            lx, ly, desl = colisor.alocar(ax, ay, w_lbl, h_lbl, pad=0.55, passo=1.8, max_aneis=22, prefer_offsets=prefs_a)
 
-        lx, ly, desl = colisor.alocar(ax, ay, w_lbl, h_lbl, pad=0.55, passo=1.8, max_aneis=22, prefer_offsets=prefs_a)
-        pos_amb_aloc[amb["nome"]] = (lx, ly, rw_mm, rh_mm)
+        pos_amb_aloc[nm_amb] = (lx, ly, rw_mm, rh_mm)
         if desl:
             _desenhar_leader_fino(ctx, ax, ay, lx, ly)
         _desenhar_halo_branco(ctx, lx, ly, w_lbl, h_lbl, pad_mm=0.45)
@@ -1773,51 +1849,55 @@ def _desenhar_planta_vetorial(
             cor_l = (0.35, 0.16, 0.50) if (modo == "forro_luz" and i_l > 0) else (0.05, 0.05, 0.06)
             ctx.txt(lx, y_top_l - i_l * sp_lin, ln, size_pt=(f_nm if i_l == 0 else f_sub), bold=(i_l == 0), align="center", cor=cor_l)
 
-    # 3B. Rosas de Vistas Internas (V1..V4) — alocadas em espaço livre, nunca por cima de texto ou portas!
     if mostrar_simbolos_vistas:
         cnt_base = int(sv.get("numero_inicial", 1))
         seq_glob = bool(sv.get("sequencial_global", False))
         for idx_a, amb in enumerate(dados.get("ambientes", [])):
+            nm_amb = str(amb["nome"])
+            rs_man = lm.get(f"ROSA:{nm_amb}") if isinstance(lm.get(f"ROSA:{nm_amb}"), dict) else {}
+            if not bool(rs_man.get("visivel", True)):
+                continue
+            scl_r = max(0.65, min(1.80, float(rs_man.get("escala_txt", 1.0) or 1.0)))
             cnt_a = cnt_base + (idx_a * 4 if seq_glob else 0)
             ax, ay = to_mm(float(amb["cx"]), float(amb["cy"]))
-            lx_a, ly_a, rw_mm, rh_mm = pos_amb_aloc.get(amb["nome"], (ax, ay, 20.0, 20.0))
-            raio_r = 1.8 if (rw_mm < 18.0 or rh_mm < 15.0) else 2.3
+            lx_a, ly_a, rw_mm, rh_mm = pos_amb_aloc.get(nm_amb, (ax, ay, 20.0, 20.0))
+            raio_r = (1.8 if (rw_mm < 18.0 or rh_mm < 15.0) else 2.4) * scl_r
             diam_r = (raio_r + 1.5) * 2.0
-            prefs_r = [
-                (lx_a - ax, ly_a - ay - 6.2),
-                (lx_a - ax, ly_a - ay + 6.2),
-                (0.0, -5.0),
-                (0.0, 5.0),
-                (5.5, 0.0),
-                (-5.5, 0.0),
-            ]
-            rx_r, ry_r, desl_r = colisor.alocar(ax, ay, diam_r, diam_r, pad=0.5, passo=1.8, max_aneis=22, prefer_offsets=prefs_r)
+            if "x" in rs_man and "y" in rs_man:
+                rx_r, ry_r = to_mm(float(rs_man["x"]), float(rs_man["y"]))
+                colisor.registrar_centro(rx_r, ry_r, diam_r, diam_r)
+                desl_r = math.hypot(rx_r - ax, ry_r - ay) > max(rw_mm, rh_mm) * 0.65
+            else:
+                prefs_r = [(lx_a - ax, ly_a - ay - 6.8), (lx_a - ax, ly_a - ay + 6.8), (0.0, -5.5), (0.0, 5.5), (6.0, 0.0), (-6.0, 0.0)]
+                rx_r, ry_r, desl_r = colisor.alocar(ax, ay, diam_r, diam_r, pad=0.5, passo=1.8, max_aneis=22, prefer_offsets=prefs_r)
             if desl_r and math.hypot(rx_r - ax, ry_r - ay) > max(rw_mm, rh_mm) * 0.55:
                 _desenhar_leader_fino(ctx, ax, ay, rx_r, ry_r)
             _desenhar_halo_branco(ctx, rx_r, ry_r, diam_r * 0.85, diam_r * 0.85, pad_mm=0.25)
             _desenhar_rosa_vistas_internas(ctx, rx_r, ry_r, num_ini=cnt_a, raio_mm=raio_r)
 
-    # 3C. Bolhas de Portas e Janelas (P01..Pn, J01..Jn) — livres de sobreposição!
     if pend_esq:
-        r_eq = 1.75 if fator_mm_m < 8.0 else 2.0
+        r_eq_base = max(1.8, pt_simb * 0.36)
         for pmx, pmy, nx_e, ny_e, eid in pend_esq:
-            off_d = r_eq + 1.2
-            prefs_e = [
-                (nx_e * off_d, ny_e * off_d),
-                (-nx_e * off_d, -ny_e * off_d),
-                (0.0, off_d),
-                (0.0, -off_d),
-                (off_d, 0.0),
-                (-off_d, 0.0),
-            ]
-            ex_b, ey_b, desl_e = colisor.alocar(pmx, pmy, r_eq * 2.1, r_eq * 2.1, pad=0.4, passo=1.5, max_aneis=20, prefer_offsets=prefs_e)
+            eq_man = lm.get(f"ESQ:{eid}") if isinstance(lm.get(f"ESQ:{eid}"), dict) else {}
+            if not bool(eq_man.get("visivel", True)):
+                continue
+            scl_e = max(0.65, min(1.80, float(eq_man.get("escala_txt", 1.0) or 1.0)))
+            r_eq = r_eq_base * scl_e
+            if "x" in eq_man and "y" in eq_man:
+                ex_b, ey_b = to_mm(float(eq_man["x"]), float(eq_man["y"]))
+                colisor.registrar_centro(ex_b, ey_b, r_eq * 2.1, r_eq * 2.1)
+                desl_e = math.hypot(ex_b - pmx, ey_b - pmy) > r_eq * 2.2
+            else:
+                off_d = r_eq + 1.2
+                prefs_e = [(nx_e * off_d, ny_e * off_d), (-nx_e * off_d, -ny_e * off_d), (0.0, off_d), (0.0, -off_d), (off_d, 0.0), (-off_d, 0.0)]
+                ex_b, ey_b, desl_e = colisor.alocar(pmx, pmy, r_eq * 2.1, r_eq * 2.1, pad=0.4, passo=1.5, max_aneis=20, prefer_offsets=prefs_e)
             if desl_e:
                 _desenhar_leader_fino(ctx, pmx, pmy, ex_b, ey_b)
             ctx.set_pena("simbolos")
             c.setLineWidth(0.14 * mm)
             ctx.set_fill(1.0, 1.0, 1.0)
             c.circle(ex_b * mm, ey_b * mm, r_eq * mm, stroke=1, fill=1)
-            ctx.txt(ex_b, ey_b - 0.75, eid, size_pt=(4.0 if r_eq < 1.9 else 4.4), bold=True, align="center")
+            ctx.txt(ex_b, ey_b - 0.75, eid, size_pt=max(3.8, pt_simb * 0.76 * scl_e), bold=True, align="center")
 
     # 3D. Rótulos de Móveis / Marmoraria, Paginação, Iluminação, HVAC, Elétrica, Hidráulica e Cobertura
     for mx, my, nome_m, eh_bold in pend_mov:
@@ -1889,21 +1969,31 @@ def _desenhar_planta_vetorial(
         _desenhar_seta_caimento_telhado(ctx, scx, scy, sdx, sdy, comp_s, sinc, colisor=colisor)
 
     for rcx, rcy, l1_c, l2_c in pend_cob:
-        wc = max(_largura_texto_mm(ctx, l1_c, 4.8, bold=True), _largura_texto_mm(ctx, l2_c, 4.4)) + 1.8
-        hc = 5.4
-        # Prefere deslocar a etiqueta do telhado para o lado livre (evita cobrir setas ou outros telhados)
-        dx_l, dx_r = abs(rcx - b_x0_mm), abs(b_x1_mm - rcx)
-        prefs_c = [(0.0, 5.5), (0.0, -5.5), (-(rcx - b_x0_mm) - 0.5 * wc - 4.0, 0.0) if dx_l <= dx_r else ((b_x1_mm - rcx) + 0.5 * wc + 4.0, 0.0)]
-        tx, ty, desl_c = colisor.alocar(rcx, rcy, wc, hc, pad=0.7, passo=2.0, max_aneis=22, prefer_offsets=prefs_c)
+        tid_c = l1_c.split("•")[0].strip()
+        cb_man = lm.get(f"COB:{tid_c}") if isinstance(lm.get(f"COB:{tid_c}"), dict) else {}
+        if not bool(cb_man.get("visivel", True)):
+            continue
+        scl_c = max(0.65, min(1.80, float(cb_man.get("escala_txt", 1.0) or 1.0)))
+        f_c1, f_c2 = pt_amb_base * 0.85 * scl_c, pt_sub_base * 0.85 * scl_c
+        wc = max(_largura_texto_mm(ctx, l1_c, f_c1, bold=True), _largura_texto_mm(ctx, l2_c, f_c2)) + 2.0
+        hc = max(5.4, (f_c1 + f_c2) * 0.48 + 1.6)
+        if "x" in cb_man and "y" in cb_man:
+            tx, ty = to_mm(float(cb_man["x"]), float(cb_man["y"]))
+            colisor.registrar_centro(tx, ty, wc, hc)
+            desl_c = math.hypot(tx - rcx, ty - rcy) > 5.0
+        else:
+            dx_l, dx_r = abs(rcx - b_x0_mm), abs(b_x1_mm - rcx)
+            prefs_c = [(0.0, 5.5), (0.0, -5.5), (-(rcx - b_x0_mm) - 0.5 * wc - 4.0, 0.0) if dx_l <= dx_r else ((b_x1_mm - rcx) + 0.5 * wc + 4.0, 0.0)]
+            tx, ty, desl_c = colisor.alocar(rcx, rcy, wc, hc, pad=0.7, passo=2.0, max_aneis=22, prefer_offsets=prefs_c)
         if desl_c:
             _desenhar_leader_fino(ctx, rcx, rcy, tx, ty)
         _desenhar_halo_branco(ctx, tx, ty, wc, hc, pad_mm=0.45)
-        ctx.txt(tx, ty + 0.6, l1_c, size_pt=4.8, bold=True, align="center")
-        ctx.txt(tx, ty - 1.9, l2_c, size_pt=4.4, align="center", cor=(0.22, 0.24, 0.28))
+        ctx.txt(tx, ty + 0.6, l1_c, size_pt=f_c1, bold=True, align="center")
+        ctx.txt(tx, ty - 0.35 * hc, l2_c, size_pt=f_c2, align="center", cor=(0.22, 0.24, 0.28))
 
     # 3E. Chamadas de Detalhe (DET. 01, DET. 02...)
     if detalhes_chamada:
-        _desenhar_chamadas_detalhe_em_planta(ctx, detalhes_chamada, to_mm, mapa_prancha_det or {}, colisor=colisor)
+        _desenhar_chamadas_detalhe_em_planta(ctx, detalhes_chamada, to_mm, mapa_prancha_det or {}, colisor=colisor, layout_manual=lm)
 
     ctx.reset_dash()
 
@@ -2073,54 +2163,79 @@ def _desenhar_vista_vetorial_em_box(
 # PLANEJADOR DE ÍNDICE DE PRANCHAS + GERADOR COMPLETO DO CADERNO EXECUTIVO A3
 # ==============================================================================
 
+def _resolver_fit_prancha_planta(dados: dict, cfg_global: dict, escala_pref: str, reserva_rodape_mm: float = 14.0, folga_m: float = 2.6) -> dict:
+    bloco = ca3.garantir_cfg_caderno_a3(cfg_global)
+    sel = bloco["selecao"]
+    b = dados.get("bounds_gerais") or [0.0, 0.0, 10.0, 8.0]
+    w_m = max(1.0, float(b[2]) - float(b[0]))
+    h_m = max(1.0, float(b[3]) - float(b[1]))
+    return ca3.resolver_folha_e_escala_abnt(
+        w_m, h_m,
+        escala_pref=escala_pref,
+        modo_ajuste=str(sel.get("modo_ajuste_folha", ca3.MODOS_AJUSTE_FOLHA[0])),
+        formato_base=str(sel.get("formato_folha_base", "A3")),
+        com_legenda=True,
+        reserva_rodape_mm=reserva_rodape_mm,
+        permitir_rot90=bool(sel.get("permitir_rotacao_90", True)),
+        folga_m=folga_m,
+    )
+
+
 def planejar_pranchas_caderno(dados: dict, cfg_global: dict, cortes_salvos: list[dict] | None = None) -> list[dict]:
     bloco = ca3.garantir_cfg_caderno_a3(cfg_global)
     sel = bloco["selecao"]
+    fmt_base = str(sel.get("formato_folha_base", "A3")).upper()
+    esc_pl_pref = str(sel.get("escala_planta", "Auto (Melhor Escala ABNT)"))
+    esc_vs_pref = str(sel.get("escala_vistas", "Auto (Melhor Escala ABNT)"))
+
+    fit_pl = _resolver_fit_prancha_planta(dados, cfg_global, esc_pl_pref, reserva_rodape_mm=14.0, folga_m=2.6)
+    fit_pag = _resolver_fit_prancha_planta(dados, cfg_global, esc_pl_pref, reserva_rodape_mm=46.0, folga_m=2.2)
+
     pranchas = []
 
     if sel.get("capa_indice", True):
-        pranchas.append({"codigo": "CAPA", "disciplina": "ARQUITETURA", "titulo": "Capa Técnica, Quadro de Áreas e Índice de Pranchas", "tipo": "CAPA", "escala": "S/ ESCALA"})
+        pranchas.append({"codigo": "CAPA", "disciplina": "ARQUITETURA", "titulo": "Capa Técnica, Quadro de Áreas e Índice de Pranchas", "tipo": "CAPA", "escala": "S/ ESCALA", "formato": fmt_base, "rot90": False, "alerta": ""})
     if sel.get("arq_planta", True):
-        pranchas.append({"codigo": "ARQ-01", "disciplina": "ARQUITETURA", "titulo": "Planta Baixa Executiva — Layout, Cotas e Chamadas", "tipo": "ARQ_PLANTA", "escala": sel.get("escala_planta", "Auto (Melhor Escala ABNT)")})
+        pranchas.append({"codigo": "ARQ-01", "disciplina": "ARQUITETURA", "titulo": "Planta Baixa Executiva — Layout, Cotas e Chamadas", "tipo": "ARQ_PLANTA", "escala": fit_pl["escala_str"], "escala_pref": esc_pl_pref, "formato": fit_pl["formato"], "rot90": fit_pl["rot90"], "alerta": fit_pl["alerta"], "fit": fit_pl})
     if sel.get("arq_cobertura", True) and dados.get("telhados"):
-        pranchas.append({"codigo": "ARQ-02", "disciplina": "ARQUITETURA", "titulo": "Planta de Cobertura — Águas, Caimentos e Cumeeiras", "tipo": "ARQ_COBERTURA", "escala": sel.get("escala_planta", "Auto (Melhor Escala ABNT)")})
+        pranchas.append({"codigo": "ARQ-02", "disciplina": "ARQUITETURA", "titulo": "Planta de Cobertura — Águas, Caimentos e Cumeeiras", "tipo": "ARQ_COBERTURA", "escala": fit_pl["escala_str"], "escala_pref": esc_pl_pref, "formato": fit_pl["formato"], "rot90": fit_pl["rot90"], "alerta": fit_pl["alerta"], "fit": fit_pl})
     if sel.get("arq_cortes", True):
-        pranchas.append({"codigo": "ARQ-03", "disciplina": "ARQUITETURA", "titulo": "Cortes Executivos (Longitudinal e Transversal)", "tipo": "ARQ_CORTES", "escala": sel.get("escala_vistas", "Auto (Melhor Escala ABNT)")})
+        pranchas.append({"codigo": "ARQ-03", "disciplina": "ARQUITETURA", "titulo": "Cortes Executivos (Longitudinal e Transversal)", "tipo": "ARQ_CORTES", "escala": esc_vs_pref, "formato": fmt_base, "rot90": False, "alerta": ""})
     if sel.get("arq_fachadas", True):
-        pranchas.append({"codigo": "ARQ-04", "disciplina": "ARQUITETURA", "titulo": "Fachadas Externas — Frontal (Sul) e Posterior (Norte)", "tipo": "ARQ_FACHADAS_1", "escala": sel.get("escala_vistas", "Auto (Melhor Escala ABNT)")})
-        pranchas.append({"codigo": "ARQ-05", "disciplina": "ARQUITETURA", "titulo": "Fachadas Externas — Laterais (Leste e Oeste)", "tipo": "ARQ_FACHADAS_2", "escala": sel.get("escala_vistas", "Auto (Melhor Escala ABNT)")})
+        pranchas.append({"codigo": "ARQ-04", "disciplina": "ARQUITETURA", "titulo": "Fachadas Externas — Frontal (Sul) e Posterior (Norte)", "tipo": "ARQ_FACHADAS_1", "escala": esc_vs_pref, "formato": fmt_base, "rot90": False, "alerta": ""})
+        pranchas.append({"codigo": "ARQ-05", "disciplina": "ARQUITETURA", "titulo": "Fachadas Externas — Laterais (Leste e Oeste)", "tipo": "ARQ_FACHADAS_2", "escala": esc_vs_pref, "formato": fmt_base, "rot90": False, "alerta": ""})
 
     if sel.get("arq_vistas_internas", True) and dados.get("ambientes"):
         max_a = int(sel.get("max_ambientes_vistas", 0) or 0)
         ambs_v = dados["ambientes"][:max_a] if max_a > 0 else dados["ambientes"]
         suf = " — Planta Baixa e Vistas 1 a 4" if sel.get("incluir_planta_na_prancha_vistas", True) else " — Vistas Internas 1 a 4"
         for i_a, amb in enumerate(ambs_v, start=1):
-            pranchas.append({"codigo": f"VIS-{i_a:02d}", "disciplina": "DETALHAMENTO", "titulo": f"Detalhamento {amb['nome']}{suf}", "tipo": "ARQ_VISTA_AMB", "ambiente": amb["nome"], "escala": sel.get("escala_vistas", "Auto (Melhor Escala ABNT)")})
+            pranchas.append({"codigo": f"VIS-{i_a:02d}", "disciplina": "DETALHAMENTO", "titulo": f"Detalhamento {amb['nome']}{suf}", "tipo": "ARQ_VISTA_AMB", "ambiente": amb["nome"], "escala": esc_vs_pref, "formato": fmt_base, "rot90": False, "alerta": ""})
 
     if sel.get("arq_esquadrias", True) and dados.get("esquadrias"):
-        pranchas.append({"codigo": "ESQ-01", "disciplina": "ESQUADRIAS", "titulo": "Quadro de Esquadrias — Portas e Janelas", "tipo": "ARQ_ESQUADRIAS", "escala": "INDICADA"})
+        pranchas.append({"codigo": "ESQ-01", "disciplina": "ESQUADRIAS", "titulo": "Quadro de Esquadrias — Portas e Janelas", "tipo": "ARQ_ESQUADRIAS", "escala": "INDICADA", "formato": fmt_base, "rot90": False, "alerta": ""})
 
     if sel.get("pag_pisos", True) and dados.get("ambientes") and mpag is not None:
-        pranchas.append({"codigo": "PAG-01", "disciplina": "REVESTIMENTOS", "titulo": "Paginação de Pisos — Planta Baixa Geral e Quantitativos", "tipo": "PAG_PISOS", "escala": sel.get("escala_planta", "Auto (Melhor Escala ABNT)")})
+        pranchas.append({"codigo": "PAG-01", "disciplina": "REVESTIMENTOS", "titulo": "Paginação de Pisos — Planta Baixa Geral e Quantitativos", "tipo": "PAG_PISOS", "escala": fit_pag["escala_str"], "escala_pref": esc_pl_pref, "formato": fit_pag["formato"], "rot90": fit_pag["rot90"], "alerta": fit_pag["alerta"], "fit": fit_pag})
 
     if sel.get("pag_paredes", True) and dados.get("ambientes") and mpag is not None:
-        pranchas.append({"codigo": "PAG-02", "disciplina": "REVESTIMENTOS", "titulo": "Paginação de Paredes (Zonas Revestidas) e Pintura", "tipo": "PAG_PAREDES", "escala": "INDICADA"})
+        pranchas.append({"codigo": "PAG-02", "disciplina": "REVESTIMENTOS", "titulo": "Paginação de Paredes (Zonas Revestidas) e Pintura", "tipo": "PAG_PAREDES", "escala": "INDICADA", "formato": fmt_base, "rot90": False, "alerta": ""})
 
     if sel.get("forro_luz", True) and dados.get("ambientes"):
-        pranchas.append({"codigo": "ILU-01", "disciplina": "FORRO / LUZ", "titulo": "Planta de Forro de Gesso, Iluminação e Climatização", "tipo": "FORRO_LUZ", "escala": sel.get("escala_planta", "Auto (Melhor Escala ABNT)")})
+        pranchas.append({"codigo": "ILU-01", "disciplina": "FORRO / LUZ", "titulo": "Planta de Forro de Gesso, Iluminação e Climatização", "tipo": "FORRO_LUZ", "escala": fit_pl["escala_str"], "escala_pref": esc_pl_pref, "formato": fit_pl["formato"], "rot90": fit_pl["rot90"], "alerta": fit_pl["alerta"], "fit": fit_pl})
 
     if sel.get("ele_planta", True) and (dados.get("eletrica") or dados.get("quadros_eletricos")) and mel is not None:
-        pranchas.append({"codigo": "ELE-01", "disciplina": "ELÉTRICA", "titulo": "Instalações Elétricas / Iluminação e Tomadas (NBR 5410)", "tipo": "ELE_PLANTA", "escala": sel.get("escala_planta", "Auto (Melhor Escala ABNT)")})
+        pranchas.append({"codigo": "ELE-01", "disciplina": "ELÉTRICA", "titulo": "Instalações Elétricas / Iluminação e Tomadas (NBR 5410)", "tipo": "ELE_PLANTA", "escala": fit_pl["escala_str"], "escala_pref": esc_pl_pref, "formato": fit_pl["formato"], "rot90": fit_pl["rot90"], "alerta": fit_pl["alerta"], "fit": fit_pl})
     if sel.get("ele_quadros", True) and (dados.get("eletrica") or dados.get("quadros_eletricos")) and mel is not None:
-        pranchas.append({"codigo": "ELE-02", "disciplina": "ELÉTRICA", "titulo": "Quadro de Cargas, Circuitos e Auditoria (NBR 5410)", "tipo": "ELE_QUADROS", "escala": "S/ ESCALA"})
+        pranchas.append({"codigo": "ELE-02", "disciplina": "ELÉTRICA", "titulo": "Quadro de Cargas, Circuitos e Auditoria (NBR 5410)", "tipo": "ELE_QUADROS", "escala": "S/ ESCALA", "formato": fmt_base, "rot90": False, "alerta": ""})
 
     if sel.get("hid_planta", True) and (dados.get("hidro_pontos") or dados.get("hidro_nos")) and mhidro is not None:
-        pranchas.append({"codigo": "HID-01", "disciplina": "HIDRÁULICA", "titulo": "Instalações Hidrossanitárias — AF / AQ / ESG / AP", "tipo": "HID_PLANTA", "escala": sel.get("escala_planta", "Auto (Melhor Escala ABNT)")})
+        pranchas.append({"codigo": "HID-01", "disciplina": "HIDRÁULICA", "titulo": "Instalações Hidrossanitárias — AF / AQ / ESG / AP", "tipo": "HID_PLANTA", "escala": fit_pl["escala_str"], "escala_pref": esc_pl_pref, "formato": fit_pl["formato"], "rot90": fit_pl["rot90"], "alerta": fit_pl["alerta"], "fit": fit_pl})
     if sel.get("hid_memorial", True) and (dados.get("hidro_pontos") or dados.get("hidro_nos")) and mhidro is not None:
-        pranchas.append({"codigo": "HID-02", "disciplina": "HIDRÁULICA", "titulo": "Dimensionamento AF/AQ/ESG/AP e Auditoria Normativa", "tipo": "HID_MEMORIAL", "escala": "S/ ESCALA"})
+        pranchas.append({"codigo": "HID-02", "disciplina": "HIDRÁULICA", "titulo": "Dimensionamento AF/AQ/ESG/AP e Auditoria Normativa", "tipo": "HID_MEMORIAL", "escala": "S/ ESCALA", "formato": fmt_base, "rot90": False, "alerta": ""})
 
     if sel.get("marc_marm", True) and (dados.get("moveis") or dados.get("marmoraria")):
-        pranchas.append({"codigo": "INT-01", "disciplina": "INTERIORES", "titulo": "Quadros Executivos de Marcenaria e Marmoraria", "tipo": "MARC_MARM", "escala": "S/ ESCALA"})
+        pranchas.append({"codigo": "INT-01", "disciplina": "INTERIORES", "titulo": "Quadros Executivos de Marcenaria e Marmoraria", "tipo": "MARC_MARM", "escala": "S/ ESCALA", "formato": fmt_base, "rot90": False, "alerta": ""})
 
     det_ativos = [d for d in dados.get("detalhes_executivo", []) if d.get("ativo", True)]
     if sel.get("detalhes_ampliados", True) and det_ativos:
@@ -2136,11 +2251,12 @@ def planejar_pranchas_caderno(dados: dict, cfg_global: dict, cortes_salvos: list
                     "tipo": "DETALHE_PAR",
                     "detalhes": par,
                     "escala": par[0].get("escala", "1:25") if len(par) == 1 else "INDICADA",
+                    "formato": fmt_base, "rot90": False, "alerta": "",
                 }
             )
 
     if sel.get("orc_ifc4", True) and mqifc is not None:
-        pranchas.append({"codigo": "ORC-01", "disciplina": "ORÇAMENTO BIM", "titulo": "Quantitativos IFC4 e Orçamento Consolidado de Materiais", "tipo": "ORC_IFC4", "escala": "S/ ESCALA"})
+        pranchas.append({"codigo": "ORC-01", "disciplina": "ORÇAMENTO BIM", "titulo": "Quantitativos IFC4 e Orçamento Consolidado de Materiais", "tipo": "ORC_IFC4", "escala": "S/ ESCALA", "formato": fmt_base, "rot90": False, "alerta": ""})
 
     return pranchas
 
@@ -2204,8 +2320,16 @@ def gerar_caderno_executivo_pdf_a3(
             {"nome": "CORTE TRANSVERSAL C - D", "tipo": "corte", "x1": 0.5 * (bx0 + bx1), "y1": by0 - 0.6, "x2": 0.5 * (bx0 + bx1), "y2": by1 + 0.6, "nx": 1.0, "ny": 0.0, "profundidade": max(4.0, bx1 - bx0)},
         ]
 
+    def _obter_lm(cod_p: str) -> dict:
+        if mdiag is not None:
+            return mdiag.obter_layout_prancha(dados, cod_p)
+        lay_raw = dados.get("layout_anotacoes_pdf")
+        return lay_raw.get(cod_p, {}) if isinstance(lay_raw, dict) and isinstance(lay_raw.get(cod_p), dict) else {}
+
     for idx_f, pr in enumerate(pranchas, start=1):
         tipo = pr["tipo"]
+        fmt_cur = str(pr.get("formato") or sel.get("formato_folha_base") or "A3").upper()
+        fit_cur = pr.get("fit")
 
         # 1. CAPA TÉCNICA & ÍNDICE DE PRANCHAS
         if tipo == "CAPA":
@@ -2221,12 +2345,12 @@ def gerar_caderno_executivo_pdf_a3(
                 ctx.txt(36, 271, "CADERNO DE PROJETOS EXECUTIVOS — ARQUITETURA & COMPLEMENTARES", size_pt=13.0, bold=True)
                 ctx.txt(36, 261, f"{ctx.car.get('projeto', '')}  •  Clientes: {ctx.car.get('cliente', '')}  •  {ctx.car.get('obra_endereco', '')}", size_pt=8.2, cor=(0.24, 0.26, 0.30))
 
-            linhas_idx = [[f"{i:02d}/{total_folhas:02d}", p["codigo"], p["disciplina"], p["titulo"], p["escala"]] for i, p in enumerate(pranchas, start=1)]
+            linhas_idx = [[f"{i:02d}/{total_folhas:02d}", p["codigo"], str(p.get("formato", "A3")), p["disciplina"], p["titulo"], p["escala"]] for i, p in enumerate(pranchas, start=1)]
             _desenhar_tabela_pdf(
                 ctx, 30.0, 248.0, 218.0,
                 "ÍNDICE GERAL DE PRANCHAS DO CADERNO EXECUTIVO",
-                ["FL.", "CÓDIGO", "DISCIPLINA", "CONTEÚDO DA PRANCHA", "ESCALA"],
-                linhas_idx, pesos_cols=[0.55, 0.80, 1.15, 3.1, 0.95], y_min_mm=62.0, font_pt=5.8, h_lin_mm=4.7,
+                ["FL.", "CÓDIGO", "FOLHA", "DISCIPLINA", "CONTEÚDO DA PRANCHA", "ESCALA"],
+                linhas_idx, pesos_cols=[0.52, 0.78, 0.55, 1.10, 2.85, 0.90], y_min_mm=62.0, font_pt=5.6, h_lin_mm=4.7,
             )
 
             ambs_rows = [[a["nome"], f"{float(a.get('area', 0.0)):.2f} m²", f"{float(a.get('nivel_piso', 0.0)):+.2f} m", f"{float(a.get('altura_gesso', 2.7)):.2f} m" if a.get("tem_gesso", True) else "Sem gesso"] for a in dados.get("ambientes", [])]
@@ -2251,39 +2375,45 @@ def gerar_caderno_executivo_pdf_a3(
             ctx.txt(30.0, 46.8, f"• Tipografia: {ctx.fonte_desc}  |  Formato A3 Paisagem (420 x 297 mm)", size_pt=5.8)
             ctx.txt(30.0, 42.0, "• Penas: Borda 0,70mm | Corte/Alvenaria/Estrutura 0,50mm | Corte AA/BB 0,35mm | Esquadrias/Instalações 0,25mm | Vistas 0,18mm | Cotas 0,13mm.", size_pt=5.6)
 
-        # 2. ARQ-01: PLANTA BAIXA EXECUTIVA
+        # 2. ARQ-01: PLANTA BAIXA EXECUTIVA (FOLHA DINÂMICA A3–A0 + DIAGRAMAÇÃO 2D)
         elif tipo == "ARQ_PLANTA":
-            esc_den = _escolher_escala_abnt((bx1 - bx0) + 2.6, (by1 - by0) + 2.6, VP_W - 14.0, VP_H - 22.0, escala_pref=pr["escala"])
-            pr["escala"] = f"1:{esc_den}"
-            to_mm, fat = _criar_transformacao_vp(bx0 - 1.0, by0 - 1.0, bx1 + 1.0, by1 + 1.0, VP_X + 6.0, VP_Y + 16.0, VP_W - 14.0, VP_H - 22.0, esc_den)
+            ft = fit_cur or _resolver_fit_prancha_planta(dados, cfg_global, str(pr.get("escala_pref") or pr["escala"]), reserva_rodape_mm=14.0, folga_m=2.6)
+            esc_den, rot90_p, fmt_p = ft["escala_den"], bool(ft["rot90"]), ft["formato"]
+            pr["escala"], pr["formato"], pr["rot90"] = f"1:{esc_den}", fmt_p, rot90_p
+            vx_p, vy_p, vw_p, vh_p = ft["vp_x"], ft["vp_y"], ft["vp_w"], ft["vp_h"]
+            to_mm, fat = _criar_transformacao_vp(bx0, by0, bx1, by1, vx_p + 6.0, vy_p + 14.0, vw_p - 14.0, vh_p - 22.0, esc_den, rot90=rot90_p)
             _desenhar_moldura_e_carimbo(
                 ctx, pr["codigo"], pr["disciplina"], pr["titulo"], f"1:{esc_den}", idx_f, total_folhas, pav_nome,
-                chave_legenda="ARQ_PLANTA", mostrar_norte=True, escala_grafica_den=esc_den,
+                chave_legenda="ARQ_PLANTA", mostrar_norte=True, escala_grafica_den=esc_den, formato_folha=fmt_p,
             )
             _desenhar_planta_vetorial(
                 ctx, dados, cfg_global, to_mm, fat, modo="arquitetura",
                 mostrar_moveis=True, mostrar_marmoraria=True, mostrar_simbolos_vistas=True, mostrar_cotas_gerais=True,
-                mostrar_norte_ao_lado=True, vp_limites_mm=(VP_X, VP_Y + 10.0, VP_X + VP_W, VP_Y + VP_H),
+                mostrar_norte_ao_lado=True, vp_limites_mm=(vx_p, vy_p + 10.0, vx_p + vw_p, vy_p + vh_p),
                 detalhes_chamada=dados.get("detalhes_executivo", []), mapa_prancha_det=mapa_prancha_det,
-                cortes_linhas=cortes_efetivos[:2],
+                cortes_linhas=cortes_efetivos[:2], layout_manual=_obter_lm(pr["codigo"]), rot90_planta=rot90_p,
             )
-            _desenhar_titulo_desenho_arquitetura(ctx, VP_X + 2.0, VP_Y + 2.0, 1, f"PLANTA BAIXA EXECUTIVA — {pav_nome}", f"1:{esc_den}", larg_linha_mm=85.0)
+            suf_r = " (ROT. 90°)" if rot90_p else ""
+            _desenhar_titulo_desenho_arquitetura(ctx, vx_p + 2.0, vy_p + 2.0, 1, f"PLANTA BAIXA EXECUTIVA — {pav_nome}{suf_r}", f"1:{esc_den}", larg_linha_mm=92.0)
 
-        # 3. ARQ-02: PLANTA DE COBERTURA
+        # 3. ARQ-02: PLANTA DE COBERTURA (FOLHA DINÂMICA A3–A0 + DIAGRAMAÇÃO 2D)
         elif tipo == "ARQ_COBERTURA":
-            esc_den = _escolher_escala_abnt((bx1 - bx0) + 2.0, (by1 - by0) + 2.0, VP_W, VP_H - 12.0, escala_pref=pr["escala"])
-            pr["escala"] = f"1:{esc_den}"
-            to_mm, fat = _criar_transformacao_vp(bx0 - 1.0, by0 - 1.0, bx1 + 1.0, by1 + 1.0, VP_X, VP_Y + 12.0, VP_W, VP_H - 12.0, esc_den)
+            ft = fit_cur or _resolver_fit_prancha_planta(dados, cfg_global, str(pr.get("escala_pref") or pr["escala"]), reserva_rodape_mm=14.0, folga_m=2.6)
+            esc_den, rot90_p, fmt_p = ft["escala_den"], bool(ft["rot90"]), ft["formato"]
+            pr["escala"], pr["formato"], pr["rot90"] = f"1:{esc_den}", fmt_p, rot90_p
+            vx_p, vy_p, vw_p, vh_p = ft["vp_x"], ft["vp_y"], ft["vp_w"], ft["vp_h"]
+            to_mm, fat = _criar_transformacao_vp(bx0, by0, bx1, by1, vx_p + 6.0, vy_p + 14.0, vw_p - 14.0, vh_p - 22.0, esc_den, rot90=rot90_p)
             _desenhar_moldura_e_carimbo(
                 ctx, pr["codigo"], pr["disciplina"], pr["titulo"], f"1:{esc_den}", idx_f, total_folhas, pav_nome,
-                chave_legenda="ARQ_COBERTURA", mostrar_norte=True, escala_grafica_den=esc_den,
+                chave_legenda="ARQ_COBERTURA", mostrar_norte=True, escala_grafica_den=esc_den, formato_folha=fmt_p,
             )
             _desenhar_planta_vetorial(
                 ctx, dados, cfg_global, to_mm, fat, modo="cobertura",
                 mostrar_moveis=False, mostrar_marmoraria=False, mostrar_cobertura=True, mostrar_cotas_gerais=True,
-                mostrar_norte_ao_lado=True, vp_limites_mm=(VP_X, VP_Y + 10.0, VP_X + VP_W, VP_Y + VP_H),
+                mostrar_norte_ao_lado=True, vp_limites_mm=(vx_p, vy_p + 10.0, vx_p + vw_p, vy_p + vh_p),
+                layout_manual=_obter_lm(pr["codigo"]), rot90_planta=rot90_p,
             )
-            _desenhar_titulo_desenho_arquitetura(ctx, VP_X + 2.0, VP_Y + 2.0, 1, "PLANTA DE COBERTURA — ÁGUAS E CAIMENTOS", f"1:{esc_den}", larg_linha_mm=85.0)
+            _desenhar_titulo_desenho_arquitetura(ctx, vx_p + 2.0, vy_p + 2.0, 1, "PLANTA DE COBERTURA — ÁGUAS E CAIMENTOS", f"1:{esc_den}", larg_linha_mm=88.0)
 
         # 4. ARQ-03: CORTES EXECUTIVOS (2 POR PRANCHA COM HACHURA DE SOLO)
         elif tipo == "ARQ_CORTES" and mvc is not None:
@@ -2390,19 +2520,22 @@ def gerar_caderno_executivo_pdf_a3(
             rows_j.append(["TOTAL JANELAS", f"{tot_j} un.", "", "", "", ""][: len(cols_j)])
             _desenhar_tabela_pdf(ctx, VP_X, min(y_nxt - 2.0, 170.0), VP_W, "QUADRO DE ESQUADRIAS — JANELAS", cols_j, rows_j, y_min_mm=62.0, font_pt=5.8, h_lin_mm=4.7)
 
-        # 8. PAG-01: PAGINAÇÃO DE PISOS
+        # 8. PAG-01: PAGINAÇÃO DE PISOS (FOLHA DINÂMICA A3–A0 + DIAGRAMAÇÃO 2D)
         elif tipo == "PAG_PISOS" and res_pag is not None:
-            esc_den = _escolher_escala_abnt((bx1 - bx0) + 1.6, (by1 - by0) + 1.6, VP_W, VP_H - 46.0, escala_pref=pr["escala"])
-            pr["escala"] = f"1:{esc_den}"
-            to_mm, fat = _criar_transformacao_vp(bx0 - 0.8, by0 - 0.8, bx1 + 0.8, by1 + 0.8, VP_X, VP_Y + 46.0, VP_W, VP_H - 46.0, esc_den)
+            ft = fit_cur or _resolver_fit_prancha_planta(dados, cfg_global, str(pr.get("escala_pref") or pr["escala"]), reserva_rodape_mm=46.0, folga_m=2.2)
+            esc_den, rot90_p, fmt_p = ft["escala_den"], bool(ft["rot90"]), ft["formato"]
+            pr["escala"], pr["formato"], pr["rot90"] = f"1:{esc_den}", fmt_p, rot90_p
+            vx_p, vy_p, vw_p, vh_p = ft["vp_x"], ft["vp_y"], ft["vp_w"], ft["vp_h"]
+            to_mm, fat = _criar_transformacao_vp(bx0, by0, bx1, by1, vx_p + 6.0, vy_p + 46.0, vw_p - 14.0, vh_p - 54.0, esc_den, rot90=rot90_p)
             _desenhar_moldura_e_carimbo(
                 ctx, pr["codigo"], pr["disciplina"], pr["titulo"], f"1:{esc_den}", idx_f, total_folhas, pav_nome,
-                chave_legenda="PAG_PISOS", mostrar_norte=True, escala_grafica_den=esc_den,
+                chave_legenda="PAG_PISOS", mostrar_norte=True, escala_grafica_den=esc_den, formato_folha=fmt_p,
             )
             _desenhar_planta_vetorial(
                 ctx, dados, cfg_global, to_mm, fat, modo="paginacao", res_pag=res_pag,
                 mostrar_moveis=False, mostrar_marmoraria=False, mostrar_paginacao_pisos=True, mostrar_cotas_gerais=True,
-                mostrar_norte_ao_lado=True, vp_limites_mm=(VP_X, VP_Y + 44.0, VP_X + VP_W, VP_Y + VP_H),
+                mostrar_norte_ao_lado=True, vp_limites_mm=(vx_p, vy_p + 44.0, vx_p + vw_p, vy_p + vh_p),
+                layout_manual=_obter_lm(pr["codigo"]), rot90_planta=rot90_p,
             )
             linhas_rr = [
                 [r["revestimento"], r["dimensoes"], f"{r['area_util_m2']:.2f} m²", f"{r['inteiras']}/{r['recortes_maior_50']}/{r['recortes_menor_50']}", f"{r['caixas_comprar']} cx ({r['m2_comprado']:.1f}m²)", f"R$ {r['subtotal']:.2f}"]
@@ -2410,10 +2543,10 @@ def gerar_caderno_executivo_pdf_a3(
             ]
             if linhas_rr:
                 _desenhar_tabela_pdf(
-                    ctx, VP_X, VP_Y + 42.0, VP_W,
+                    ctx, vx_p, vy_p + 42.0, vw_p,
                     "QUANTITATIVO DE REVESTIMENTOS PAGINADOS (INTEIRAS / >50% / <=50% + PERDA)",
                     ["REVESTIMENTO", "DIM.", "ÁREA ÚTIL", "INT/>50/<=50", "CAIXAS COMPRAR", "ESTIMATIVA"],
-                    linhas_rr, pesos_cols=[2.5, 1.0, 1.0, 1.3, 1.5, 1.1], y_min_mm=62.0, font_pt=5.5, h_lin_mm=4.3,
+                    linhas_rr, pesos_cols=[2.5, 1.0, 1.0, 1.3, 1.5, 1.1], y_min_mm=vy_p, font_pt=5.5, h_lin_mm=4.3,
                 )
 
         # 9. PAG-02: PAGINAÇÃO DE PAREDES & PINTURA
@@ -2439,38 +2572,44 @@ def gerar_caderno_executivo_pdf_a3(
                     linhas_pt, pesos_cols=[1.8, 1.0, 0.7, 1.0, 3.2], y_min_mm=62.0, font_pt=5.6, h_lin_mm=4.6,
                 )
 
-        # 10. ILU-01: FORRO DE GESSO, ILUMINAÇÃO & CLIMATIZAÇÃO
+        # 10. ILU-01: FORRO DE GESSO, ILUMINAÇÃO & CLIMATIZAÇÃO (FOLHA DINÂMICA A3–A0)
         elif tipo == "FORRO_LUZ":
-            esc_den = _escolher_escala_abnt((bx1 - bx0) + 1.6, (by1 - by0) + 1.6, VP_W, VP_H - 12.0, escala_pref=pr["escala"])
-            pr["escala"] = f"1:{esc_den}"
-            to_mm, fat = _criar_transformacao_vp(bx0 - 0.8, by0 - 0.8, bx1 + 0.8, by1 + 0.8, VP_X, VP_Y + 12.0, VP_W, VP_H - 12.0, esc_den)
+            ft = fit_cur or _resolver_fit_prancha_planta(dados, cfg_global, str(pr.get("escala_pref") or pr["escala"]), reserva_rodape_mm=14.0, folga_m=2.4)
+            esc_den, rot90_p, fmt_p = ft["escala_den"], bool(ft["rot90"]), ft["formato"]
+            pr["escala"], pr["formato"], pr["rot90"] = f"1:{esc_den}", fmt_p, rot90_p
+            vx_p, vy_p, vw_p, vh_p = ft["vp_x"], ft["vp_y"], ft["vp_w"], ft["vp_h"]
+            to_mm, fat = _criar_transformacao_vp(bx0, by0, bx1, by1, vx_p + 6.0, vy_p + 14.0, vw_p - 14.0, vh_p - 22.0, esc_den, rot90=rot90_p)
             _desenhar_moldura_e_carimbo(
                 ctx, pr["codigo"], pr["disciplina"], pr["titulo"], f"1:{esc_den}", idx_f, total_folhas, pav_nome,
-                chave_legenda="FORRO_LUZ", mostrar_norte=True, escala_grafica_den=esc_den,
+                chave_legenda="FORRO_LUZ", mostrar_norte=True, escala_grafica_den=esc_den, formato_folha=fmt_p,
             )
             _desenhar_planta_vetorial(
                 ctx, dados, cfg_global, to_mm, fat, modo="forro_luz",
                 mostrar_moveis=False, mostrar_marmoraria=False, mostrar_forro_luz=True, mostrar_cotas_gerais=True,
-                mostrar_norte_ao_lado=True, vp_limites_mm=(VP_X, VP_Y + 10.0, VP_X + VP_W, VP_Y + VP_H),
+                mostrar_norte_ao_lado=True, vp_limites_mm=(vx_p, vy_p + 10.0, vx_p + vw_p, vy_p + vh_p),
+                layout_manual=_obter_lm(pr["codigo"]), rot90_planta=rot90_p,
             )
-            _desenhar_titulo_desenho_arquitetura(ctx, VP_X + 2.0, VP_Y + 2.0, 1, "PLANTA DE FORRO, ILUMINAÇÃO E CLIMATIZAÇÃO", f"1:{esc_den}", larg_linha_mm=85.0)
+            _desenhar_titulo_desenho_arquitetura(ctx, vx_p + 2.0, vy_p + 2.0, 1, "PLANTA DE FORRO, ILUMINAÇÃO E CLIMATIZAÇÃO", f"1:{esc_den}", larg_linha_mm=88.0)
 
-        # 11. ELE-01 & ELE-02: ELÉTRICA NBR 5410
+        # 11. ELE-01 & ELE-02: ELÉTRICA NBR 5410 (FOLHA DINÂMICA A3–A0)
         elif tipo == "ELE_PLANTA" and analise_ele is not None:
-            esc_den = _escolher_escala_abnt((bx1 - bx0) + 1.6, (by1 - by0) + 1.6, VP_W, VP_H - 12.0, escala_pref=pr["escala"])
-            pr["escala"] = f"1:{esc_den}"
-            to_mm, fat = _criar_transformacao_vp(bx0 - 0.8, by0 - 0.8, bx1 + 0.8, by1 + 0.8, VP_X, VP_Y + 12.0, VP_W, VP_H - 12.0, esc_den)
+            ft = fit_cur or _resolver_fit_prancha_planta(dados, cfg_global, str(pr.get("escala_pref") or pr["escala"]), reserva_rodape_mm=14.0, folga_m=2.4)
+            esc_den, rot90_p, fmt_p = ft["escala_den"], bool(ft["rot90"]), ft["formato"]
+            pr["escala"], pr["formato"], pr["rot90"] = f"1:{esc_den}", fmt_p, rot90_p
+            vx_p, vy_p, vw_p, vh_p = ft["vp_x"], ft["vp_y"], ft["vp_w"], ft["vp_h"]
+            to_mm, fat = _criar_transformacao_vp(bx0, by0, bx1, by1, vx_p + 6.0, vy_p + 14.0, vw_p - 14.0, vh_p - 22.0, esc_den, rot90=rot90_p)
             _desenhar_moldura_e_carimbo(
                 ctx, pr["codigo"], pr["disciplina"], pr["titulo"], f"1:{esc_den}", idx_f, total_folhas, pav_nome,
-                chave_legenda="ELE_PLANTA", mostrar_norte=True, escala_grafica_den=esc_den,
+                chave_legenda="ELE_PLANTA", mostrar_norte=True, escala_grafica_den=esc_den, formato_folha=fmt_p,
                 notas_extra=[f"Sistema: {analise_ele['sistema']}", f"Disj. Entrada: {analise_ele['disjuntor_entrada_a']}A | Demanda: {analise_ele['potencia_demandada_w']:.0f}W"],
             )
             _desenhar_planta_vetorial(
                 ctx, dados, cfg_global, to_mm, fat, modo="eletrica", analise_ele=analise_ele,
                 mostrar_moveis=False, mostrar_marmoraria=False, mostrar_eletrica=True, mostrar_cotas_gerais=True,
-                mostrar_norte_ao_lado=True, vp_limites_mm=(VP_X, VP_Y + 10.0, VP_X + VP_W, VP_Y + VP_H),
+                mostrar_norte_ao_lado=True, vp_limites_mm=(vx_p, vy_p + 10.0, vx_p + vw_p, vy_p + vh_p),
+                layout_manual=_obter_lm(pr["codigo"]), rot90_planta=rot90_p,
             )
-            _desenhar_titulo_desenho_arquitetura(ctx, VP_X + 2.0, VP_Y + 2.0, 1, "PLANTA DE INSTALAÇÕES ELÉTRICAS E ILUMINAÇÃO", f"1:{esc_den}", larg_linha_mm=90.0)
+            _desenhar_titulo_desenho_arquitetura(ctx, vx_p + 2.0, vy_p + 2.0, 1, "PLANTA DE INSTALAÇÕES ELÉTRICAS E ILUMINAÇÃO", f"1:{esc_den}", larg_linha_mm=92.0)
 
         elif tipo == "ELE_QUADROS" and analise_ele is not None:
             _desenhar_moldura_e_carimbo(ctx, pr["codigo"], pr["disciplina"], pr["titulo"], "S/ ESCALA", idx_f, total_folhas, pav_nome, chave_legenda=None)
@@ -2493,23 +2632,26 @@ def gerar_caderno_executivo_pdf_a3(
                     linhas_chk, pesos_cols=[2.2, 1.1, 0.9, 3.8], y_min_mm=62.0, font_pt=5.5, h_lin_mm=4.5,
                 )
 
-        # 12. HID-01 & HID-02: HIDROSSANITÁRIO
+        # 12. HID-01 & HID-02: HIDROSSANITÁRIO (FOLHA DINÂMICA A3–A0)
         elif tipo == "HID_PLANTA" and analise_hid is not None:
-            esc_den = _escolher_escala_abnt((bx1 - bx0) + 2.2, (by1 - by0) + 2.2, VP_W, VP_H - 12.0, escala_pref=pr["escala"])
-            pr["escala"] = f"1:{esc_den}"
-            to_mm, fat = _criar_transformacao_vp(bx0 - 1.1, by0 - 1.1, bx1 + 1.1, by1 + 1.1, VP_X, VP_Y + 12.0, VP_W, VP_H - 12.0, esc_den)
+            ft = fit_cur or _resolver_fit_prancha_planta(dados, cfg_global, str(pr.get("escala_pref") or pr["escala"]), reserva_rodape_mm=14.0, folga_m=2.6)
+            esc_den, rot90_p, fmt_p = ft["escala_den"], bool(ft["rot90"]), ft["formato"]
+            pr["escala"], pr["formato"], pr["rot90"] = f"1:{esc_den}", fmt_p, rot90_p
+            vx_p, vy_p, vw_p, vh_p = ft["vp_x"], ft["vp_y"], ft["vp_w"], ft["vp_h"]
+            to_mm, fat = _criar_transformacao_vp(bx0, by0, bx1, by1, vx_p + 6.0, vy_p + 14.0, vw_p - 14.0, vh_p - 22.0, esc_den, rot90=rot90_p)
             rm_h = analise_hid["resumo"]
             _desenhar_moldura_e_carimbo(
                 ctx, pr["codigo"], pr["disciplina"], pr["titulo"], f"1:{esc_den}", idx_f, total_folhas, pav_nome,
-                chave_legenda="HID_PLANTA", mostrar_norte=True, escala_grafica_den=esc_den,
+                chave_legenda="HID_PLANTA", mostrar_norte=True, escala_grafica_den=esc_den, formato_folha=fmt_p,
                 notas_extra=[f"Reservatório Rec.: {rm_h['vol_reservatorio_rec_l']} L", f"Tubos Totais Est.: {rm_h['metros_tubos_total']:.1f} m"],
             )
             _desenhar_planta_vetorial(
                 ctx, dados, cfg_global, to_mm, fat, modo="hidraulica", analise_hid=analise_hid,
                 mostrar_moveis=False, mostrar_marmoraria=False, mostrar_hidraulica=True, mostrar_cotas_gerais=True,
-                mostrar_norte_ao_lado=True, vp_limites_mm=(VP_X, VP_Y + 10.0, VP_X + VP_W, VP_Y + VP_H),
+                mostrar_norte_ao_lado=True, vp_limites_mm=(vx_p, vy_p + 10.0, vx_p + vw_p, vy_p + vh_p),
+                layout_manual=_obter_lm(pr["codigo"]), rot90_planta=rot90_p,
             )
-            _desenhar_titulo_desenho_arquitetura(ctx, VP_X + 2.0, VP_Y + 2.0, 1, "PLANTA HIDROSSANITÁRIA — AF / AQ / ESG / AP", f"1:{esc_den}", larg_linha_mm=90.0)
+            _desenhar_titulo_desenho_arquitetura(ctx, vx_p + 2.0, vy_p + 2.0, 1, "PLANTA HIDROSSANITÁRIA — AF / AQ / ESG / AP", f"1:{esc_den}", larg_linha_mm=92.0)
 
         elif tipo == "HID_MEMORIAL" and analise_hid is not None:
             _desenhar_moldura_e_carimbo(ctx, pr["codigo"], pr["disciplina"], pr["titulo"], "S/ ESCALA", idx_f, total_folhas, pav_nome, chave_legenda=None)
