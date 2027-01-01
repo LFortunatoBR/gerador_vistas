@@ -1255,8 +1255,13 @@ def desenhar_pranchas_gesso_no_canvas(
     for idx_g, gs_raw in enumerate(dados.get("gesso_complexo") or [], start=1):
         if isinstance(gs_raw, dict) and mgl._safe_bool(gs_raw.get("ativo", True), True):
             gs_n = mgl.normalizar_gesso_complexo(dict(gs_raw), dados=dados, cfg_global=cfg_global, idx=idx_g)
-            if ambiente_filtro:
-                f_set = {str(x).strip() for x in ambiente_filtro} if isinstance(ambiente_filtro, (list, tuple, set)) else {str(ambiente_filtro).strip()}
+            if ambiente_filtro is not None:
+                if isinstance(ambiente_filtro, (list, tuple, set)):
+                    if len(ambiente_filtro) == 0:
+                        continue
+                    f_set = {str(x).strip() for x in ambiente_filtro}
+                else:
+                    f_set = {str(ambiente_filtro).strip()} if str(ambiente_filtro).strip() else set()
                 if f_set and str(gs_n.get("ambiente") or "").strip() not in f_set:
                     continue
             gessos_ativos.append(gs_n)
@@ -1527,11 +1532,17 @@ def gerar_pdf_a3_detalhamento_gesso(
 
 def _filtrar_ambientes_detalhamento(dados: dict, ambientes_filtro=None) -> list[dict]:
     ambs = [a for a in (dados.get("ambientes") or []) if isinstance(a, dict) and a.get("nome")]
-    if not ambientes_filtro:
+    if ambientes_filtro is None:
         return ambs
-    f_set = {str(x).strip() for x in ambientes_filtro} if isinstance(ambientes_filtro, (list, tuple, set)) else {str(ambientes_filtro).strip()}
-    if not f_set:
-        return ambs
+    if isinstance(ambientes_filtro, (list, tuple, set)):
+        if len(ambientes_filtro) == 0:
+            return []
+        f_set = {str(x).strip() for x in ambientes_filtro}
+    else:
+        s_f = str(ambientes_filtro).strip()
+        if not s_f:
+            return ambs
+        f_set = {s_f}
     return [a for a in ambs if str(a.get("nome") or "").strip() in f_set]
 
 
@@ -1797,7 +1808,7 @@ def desenhar_pranchas_hidro_ambientes_no_canvas(
     folhas = 0
     for amb in ambs:
         pts_amb, nos_amb, segs_3d = _coletar_tubos_hidro_ambiente(dados, cfg_global, amb)
-        if not pts_amb and not nos_amb and not segs_3d and not ambientes_filtro:
+        if not pts_amb and not nos_amb and not segs_3d and ambientes_filtro is None:
             continue
         if ja_tem_pagina_anterior or folhas > 0:
             c.showPage()
@@ -2089,7 +2100,7 @@ def desenhar_pranchas_eletrica_ambientes_no_canvas(
             if isinstance(el, dict) and el.get("ativa", True)
             and ((str(el.get("ambiente") or "").strip() == amb_nome) or _ponto_no_ambiente(float(el.get("x", 0)), float(el.get("y", 0)), amb, tol=0.28))
         ]
-        if not pts_el and not ambientes_filtro:
+        if not pts_el and ambientes_filtro is None:
             continue
         if ja_tem_pagina_anterior or folhas > 0:
             c.showPage()
@@ -2258,7 +2269,7 @@ def desenhar_pranchas_iluminacao_ambientes_no_canvas(
             gs for gs in (dados.get("gesso_complexo") or [])
             if isinstance(gs, dict) and gs.get("ativo", True) and str(gs.get("ambiente") or "").strip() == amb_nome
         ]
-        if not ilums_amb and not gessos_amb and not ambientes_filtro:
+        if not ilums_amb and not gessos_amb and ambientes_filtro is None:
             continue
         if ja_tem_pagina_anterior or folhas > 0:
             c.showPage()
@@ -3280,6 +3291,234 @@ def gerar_pdf_a3_terraplanagem(dados: dict, cfg_global: dict, escala_pref: str =
     return buf.getvalue()
 
 
+
+
+# ==============================================================================
+# MATRIZ DE ESCOPO PRÉVIO DO CADERNO EXECUTIVO (PROJETOS × AMBIENTES)
+# Permite escolher exatamente quais ambientes entram em cada disciplina (ex.: só
+# áreas molhadas na Hidráulica, ambientes específicos nas Vistas, Gesso, Elétrica e Luz)
+# ==============================================================================
+
+def _norm_nome_amb_cad(s: str) -> str:
+    import unicodedata as _ud
+    n = _ud.normalize("NFKD", str(s or "")).encode("ASCII", "ignore").decode("ASCII")
+    return " ".join(n.upper().split())
+
+
+def _eh_area_molhada_nome(nome: str) -> bool:
+    u = _norm_nome_amb_cad(nome)
+    return any(k in u for k in ("BANHEIR", "BWC", "LAVAB", "COZINH", "GOURMET", "SERVIC", "LAVAND", "CHURRAS", "PISCIN", "SAUNA", "COPA", "VESTIAR", "WC"))
+
+
+def diagnosticar_disciplinas_por_ambiente(dados: dict, cfg_global: dict | None = None) -> list[dict]:
+    """
+    Analisa cada ambiente do projeto e conta quantos elementos ativos existem por disciplina
+    (Hidráulica, Elétrica, Iluminação, Gesso Complexo e Marcenaria/Marmoraria).
+    """
+    cfg_g = cfg_global or {}
+    ambs = [a for a in (dados.get("ambientes") or []) if isinstance(a, dict) and a.get("nome")]
+    res = []
+
+    for amb in ambs:
+        nome = str(amb["nome"]).strip()
+        area = round(float(amb.get("area", 0.0) or 0.0), 1)
+
+        # Hidráulica: pontos + nós hidráulicos + tubulações no ambiente
+        pts_h, nos_h, segs_h = _coletar_tubos_hidro_ambiente(dados, cfg_g, amb)
+        n_hidro = len(pts_h) + len(nos_h)
+        tem_hidro = (n_hidro > 0) or (len(segs_h) > 0)
+
+        # Elétrica: caixas 4x2/4x4 + quadros de luz no ambiente
+        n_ele = sum(
+            1 for el in (dados.get("eletrica") or [])
+            if isinstance(el, dict) and el.get("ativa", True)
+            and ((str(el.get("ambiente") or "").strip() == nome) or _ponto_no_ambiente(float(el.get("x", 0)), float(el.get("y", 0)), amb, tol=0.28))
+        ) + sum(
+            1 for q in (dados.get("quadros_eletricos") or [])
+            if isinstance(q, dict) and q.get("ativo", True)
+            and ((str(q.get("ambiente") or "").strip() == nome) or _ponto_no_ambiente(float(q.get("cx", 0)), float(q.get("cy", 0)), amb, tol=0.35))
+        )
+
+        # Gesso Complexo
+        n_gesso = sum(
+            1 for gs in (dados.get("gesso_complexo") or [])
+            if isinstance(gs, dict) and gs.get("ativo", True) and str(gs.get("ambiente") or "").strip() == nome
+        )
+
+        # Iluminação (luminárias no ambiente ou gesso complexo com LED)
+        n_ilu = sum(
+            1 for il in (dados.get("iluminacao") or [])
+            if isinstance(il, dict) and il.get("ativo", True)
+            and ((str(il.get("ambiente") or "").strip() == nome) or _ponto_no_ambiente(float(il.get("cx", 0)), float(il.get("cy", 0)), amb, tol=0.28))
+        )
+
+        # Marcenaria / Marmoraria (informativo)
+        n_mov = sum(
+            1 for mv in (dados.get("moveis") or [])
+            if isinstance(mv, dict) and mv.get("ativo", True) and str(mv.get("ambiente") or "").strip() == nome
+        ) + sum(
+            1 for mr in (dados.get("marmoraria") or [])
+            if isinstance(mr, dict) and mr.get("ativo", True) and str(mr.get("ambiente") or "").strip() == nome
+        )
+
+        tags = []
+        if tem_hidro:
+            tags.append(f"💧 {max(1, n_hidro)}")
+        if n_ele > 0:
+            tags.append(f"⚡ {n_ele}")
+        if n_ilu > 0:
+            tags.append(f"💡 {n_ilu}")
+        if n_gesso > 0:
+            tags.append(f"⬜ {n_gesso}")
+        if n_mov > 0:
+            tags.append(f"🪑 {n_mov}")
+
+        res.append({
+            "nome": nome,
+            "area_m2": area,
+            "n_hidro": n_hidro,
+            "tem_hidro": tem_hidro,
+            "n_ele": n_ele,
+            "n_ilu": n_ilu,
+            "n_gesso": n_gesso,
+            "n_mov": n_mov,
+            "eh_area_molhada": _eh_area_molhada_nome(nome),
+            "resumo_itens": " • ".join(tags) if tags else "Sem instalações",
+        })
+    return res
+
+
+def garantir_matriz_ambientes_caderno(
+    dados: dict,
+    cfg_global: dict,
+    forcar_auto: bool = False,
+) -> tuple[dict[str, dict[str, bool]], list[dict]]:
+    """
+    Garante e sincroniza a matriz persistente `cfg['estado_ui']['caderno_rcp']['matriz_ambientes']`
+    com pré-seleção inteligente por disciplina:
+      - `vistas`: True para todos os ambientes (ajustável);
+      - `hidraulica`: True SOMENTE nos ambientes que possuem pontos/nós/tubos hidráulicos;
+      - `eletrica`: True SOMENTE nos ambientes que possuem pontos elétricos ou quadros;
+      - `iluminacao`: True SOMENTE nos ambientes que possuem luminárias ou gesso complexo;
+      - `gesso`: True SOMENTE nos ambientes que possuem gesso complexo ativo.
+    """
+    opt = cfg_global.setdefault("estado_ui", {}).setdefault("caderno_rcp", {})
+    diag = diagnosticar_disciplinas_por_ambiente(dados, cfg_global)
+    matriz = opt.get("matriz_ambientes")
+    if not isinstance(matriz, dict) or forcar_auto:
+        matriz = {}
+
+    nomes_validos = {d["nome"] for d in diag}
+    # Remove ambientes que não existem mais no projeto
+    for k_old in list(matriz.keys()):
+        if k_old not in nomes_validos:
+            matriz.pop(k_old, None)
+
+    for d in diag:
+        nm = d["nome"]
+        if nm not in matriz or not isinstance(matriz[nm], dict):
+            matriz[nm] = {
+                "vistas": True,
+                "hidraulica": bool(d["tem_hidro"]),
+                "eletrica": bool(d["n_ele"] > 0),
+                "iluminacao": bool(d["n_ilu"] > 0 or d["n_gesso"] > 0),
+                "gesso": bool(d["n_gesso"] > 0),
+            }
+        else:
+            row = matriz[nm]
+            row.setdefault("vistas", True)
+            row.setdefault("hidraulica", bool(d["tem_hidro"]))
+            row.setdefault("eletrica", bool(d["n_ele"] > 0))
+            row.setdefault("iluminacao", bool(d["n_ilu"] > 0 or d["n_gesso"] > 0))
+            row.setdefault("gesso", bool(d["n_gesso"] > 0))
+
+    opt["matriz_ambientes"] = matriz
+    return matriz, diag
+
+
+def obter_filtros_ambientes_por_disciplina(
+    dados: dict,
+    cfg_global: dict,
+    opcoes_rcp_pdf: dict | None = None,
+) -> dict[str, list[str] | None]:
+    """
+    Retorna o filtro de ambientes específico por disciplina para a geração do Caderno A3:
+      `{"vistas": [...], "hidraulica": [...], "eletrica": [...], "iluminacao": [...], "gesso": [...]}`.
+    Se `matriz_ambientes` estiver presente em `opcoes_rcp_pdf` ou `cfg_global`, usa as marcações
+    individuais da matriz; caso contrário, cai no fallback legado `ambientes_detalhamento`.
+    """
+    opt = opcoes_rcp_pdf if isinstance(opcoes_rcp_pdf, dict) else (cfg_global.get("estado_ui", {}).get("caderno_rcp") or {})
+    matriz = opt.get("matriz_ambientes")
+    if not isinstance(matriz, dict):
+        matriz = (cfg_global.get("estado_ui", {}).get("caderno_rcp") or {}).get("matriz_ambientes")
+
+    if isinstance(matriz, dict) and len(matriz) > 0:
+        ambs_ord = [str(a["nome"]).strip() for a in (dados.get("ambientes") or []) if isinstance(a, dict) and a.get("nome")]
+        out = {}
+        for disc in ("vistas", "hidraulica", "eletrica", "iluminacao", "gesso"):
+            out[disc] = [nm for nm in ambs_ord if isinstance(matriz.get(nm), dict) and bool(matriz[nm].get(disc, False))]
+        return out
+
+    # Fallback legado (chamadas diretas antigas passando apenas `ambientes_detalhamento`)
+    leg = opt.get("ambientes_detalhamento")
+    val_leg = list(leg) if isinstance(leg, (list, tuple, set)) and len(leg) > 0 else None
+    return {
+        "vistas": val_leg,
+        "hidraulica": val_leg,
+        "eletrica": val_leg,
+        "iluminacao": val_leg,
+        "gesso": val_leg,
+    }
+
+
+def filtrar_pranchas_caderno_por_ambientes(
+    pranchas: list[dict],
+    dados: dict,
+    cfg_global: dict,
+) -> tuple[list[dict], list[str] | None]:
+    """
+    Filtra as pranchas planejadas do Caderno Executivo (`VIS-XX: Detalhamento por Ambiente`)
+    de acordo com os ambientes marcados na coluna `Vistas (VIS)` da Matriz de Escopo,
+    mantendo intactas todas as pranchas gerais (`CAPA`, `ARQ-01`, `HID-01`, `ELE-01`, etc.).
+    Retorna `(pranchas_filtradas, nomes_ambs_vistas_ativos)`.
+    """
+    filtros = obter_filtros_ambientes_por_disciplina(dados, cfg_global)
+    ambs_vis = filtros.get("vistas")
+    if ambs_vis is None:
+        return list(pranchas), None
+
+    set_vis_norm = {_norm_nome_amb_cad(x) for x in ambs_vis}
+    todos_ambs = sorted(
+        [str(a["nome"]).strip() for a in (dados.get("ambientes") or []) if isinstance(a, dict) and a.get("nome")],
+        key=lambda s: -len(s),
+    )
+
+    filtradas = []
+    for p in pranchas:
+        cod_u = str(p.get("codigo") or "").strip().upper()
+        tit_u = _norm_nome_amb_cad(p.get("titulo") or "")
+        eh_vis = cod_u.startswith("VIS") or ("VISTAS INTERNAS" in tit_u)
+        if not eh_vis:
+            filtradas.append(p)
+            continue
+
+        # Identifica qual ambiente esta prancha VIS-XX representa
+        amb_p = str(p.get("ambiente") or p.get("ambiente_alvo") or p.get("nome_ambiente") or "").strip()
+        if not amb_p:
+            for nm_cand in todos_ambs:
+                if _norm_nome_amb_cad(nm_cand) in tit_u:
+                    amb_p = nm_cand
+                    break
+        if amb_p:
+            if _norm_nome_amb_cad(amb_p) in set_vis_norm:
+                filtradas.append(p)
+        elif len(set_vis_norm) > 0:
+            filtradas.append(p)
+
+    return filtradas, ambs_vis
+
+
+
 def gerar_pdf_a3_rcp_e_comandos(
     dados: dict,
     cfg_global: dict,
@@ -3313,7 +3552,21 @@ def gerar_pdf_a3_rcp_e_comandos(
 
     inc_est = bool(opt.get("incluir_estrutura_fundacao", tem_est_etapa)) and tem_est_etapa
     inc_ter = bool(opt.get("incluir_terraplanagem", tem_ter_etapa)) and tem_ter_etapa
-    ambs_filt = opt.get("ambientes_detalhamento") or None
+
+    filtros_disc = obter_filtros_ambientes_por_disciplina(dados, cfg_global, opt)
+    ambs_ges = filtros_disc["gesso"]
+    ambs_hid = filtros_disc["hidraulica"]
+    ambs_ele = filtros_disc["eletrica"]
+    ambs_ilu = filtros_disc["iluminacao"]
+
+    if isinstance(ambs_ges, list) and len(ambs_ges) == 0:
+        inc_gesso = False
+    if isinstance(ambs_hid, list) and len(ambs_hid) == 0:
+        inc_hidro_det = False
+    if isinstance(ambs_ele, list) and len(ambs_ele) == 0:
+        inc_ele_det = False
+    if isinstance(ambs_ilu, list) and len(ambs_ilu) == 0:
+        inc_ilu_det = False
 
     if not any((inc_planta, inc_quadro, inc_gesso, inc_hidro_det, inc_ele_det, inc_ilu_det, inc_esc_rmp, inc_est, inc_ter)):
         inc_planta = True
@@ -3336,7 +3589,7 @@ def gerar_pdf_a3_rcp_e_comandos(
 
     if inc_gesso:
         n_ges = desenhar_pranchas_gesso_no_canvas(
-            c, dados, cfg_global, ambiente_filtro=ambs_filt, codigo_prefixo="ARQ-GES",
+            c, dados, cfg_global, ambiente_filtro=ambs_ges, codigo_prefixo="ARQ-GES",
             ja_tem_pagina_anterior=(not primeira), escala_pref=str(opt.get("escala_gesso", "Auto (Melhor Escala ABNT)")),
         )
         if n_ges > 0:
@@ -3344,7 +3597,7 @@ def gerar_pdf_a3_rcp_e_comandos(
 
     if inc_hidro_det:
         n_hd = desenhar_pranchas_hidro_ambientes_no_canvas(
-            c, dados, cfg_global, ambientes_filtro=ambs_filt,
+            c, dados, cfg_global, ambientes_filtro=ambs_hid,
             escala_pref=str(opt.get("escala_hidro", "1:25")),
             codigo_prefixo="HID-DET", ja_tem_pagina_anterior=(not primeira),
         )
@@ -3353,7 +3606,7 @@ def gerar_pdf_a3_rcp_e_comandos(
 
     if inc_ele_det:
         n_ed = desenhar_pranchas_eletrica_ambientes_no_canvas(
-            c, dados, cfg_global, ambientes_filtro=ambs_filt,
+            c, dados, cfg_global, ambientes_filtro=ambs_ele,
             escala_pref=str(opt.get("escala_eletrica", "1:25")),
             codigo_prefixo="ELE-DET", ja_tem_pagina_anterior=(not primeira),
         )
@@ -3362,7 +3615,7 @@ def gerar_pdf_a3_rcp_e_comandos(
 
     if inc_ilu_det:
         n_id = desenhar_pranchas_iluminacao_ambientes_no_canvas(
-            c, dados, cfg_global, ambientes_filtro=ambs_filt,
+            c, dados, cfg_global, ambientes_filtro=ambs_ilu,
             escala_pref=str(opt.get("escala_iluminacao", "1:25")),
             codigo_prefixo="ILU-DET", ja_tem_pagina_anterior=(not primeira),
         )
@@ -3431,7 +3684,16 @@ def mesclar_pdfs_bytes(pdf_base: bytes, pdf_anexo: bytes) -> tuple[bytes, bool]:
 
 
 def _renderizar_painel_rcp_caderno(st_mod, dados: dict, cfg_global: dict) -> dict:
-    """Painel unificado de pranchas A3 com escalas independentes por disciplina e detalhamento por ambiente (1:25)."""
+    """
+    Painel de Ajuste Prévio do Caderno Executivo A3:
+      1) Escolha de quais projetos/disciplinas entrarão no PDF;
+      2) Matriz Interativa (Ambientes × Projetos) para escolher exatamente quais ambientes entram em
+         Vistas Internas (VIS), Hidráulica (1:25), Elétrica (1:25), Iluminação (1:25) e Gesso (ARQ-GES)
+         — já pré-preenchida automaticamente com base no que realmente existe em cada ambiente;
+      3) Escalas ABNT independentes por disciplina e downloads avulsos em A3.
+    """
+    import pandas as pd
+
     mrcp.normalizar_campos_rcp_iluminacao(dados)
     opt = cfg_global.setdefault("estado_ui", {}).setdefault("caderno_rcp", {})
 
@@ -3441,14 +3703,13 @@ def _renderizar_painel_rcp_caderno(st_mod, dados: dict, cfg_global: dict) -> dic
     n_hidro_p = sum(1 for x in (dados.get("hidro_pontos") or []) if isinstance(x, dict) and x.get("ativo", True))
     n_ele_p = sum(1 for x in (dados.get("eletrica") or []) if isinstance(x, dict) and x.get("ativa", True))
     n_ilum = sum(1 for x in (dados.get("iluminacao") or []) if isinstance(x, dict) and x.get("ativo", True))
-    ambs_nomes = [str(a["nome"]) for a in (dados.get("ambientes") or []) if isinstance(a, dict) and a.get("nome")]
+    n_esc_rmp = sum(1 for x in ((dados.get("escadas") or []) + (dados.get("rampas") or [])) if isinstance(x, dict) and x.get("ativo", True))
 
     opt.setdefault("incluir_planta_rcp", True)
     opt.setdefault("incluir_quadro_comandos", True)
-    opt.setdefault("incluir_gesso_detalhe", True)
+    opt.setdefault("incluir_gesso_detalhe", n_gesso_p > 0)
     opt.setdefault("incluir_hidro_detalhe_amb", n_hidro_p > 0)
     opt.setdefault("incluir_eletrica_detalhe_amb", n_ele_p > 0)
-    n_esc_rmp = sum(1 for x in ((dados.get("escadas") or []) + (dados.get("rampas") or [])) if isinstance(x, dict) and x.get("ativo", True))
     opt.setdefault("incluir_iluminacao_detalhe_amb", n_ilum > 0)
     opt.setdefault("incluir_escadas_rampas_detalhe", n_esc_rmp > 0)
     opt.setdefault("escala_escadas", "1:25")
@@ -3462,11 +3723,14 @@ def _renderizar_painel_rcp_caderno(st_mod, dados: dict, cfg_global: dict) -> dic
     opt.setdefault("mostrar_comandos", True)
     opt.setdefault("ambientes_detalhamento", [])
 
+    matriz, diag_ambs = garantir_matriz_ambientes_caderno(dados, cfg_global, forcar_auto=False)
+    ver_mat = int(st_mod.session_state.get("cad_matriz_amb_ver", 0))
+
     with st_mod.expander(
-        f"🌟 Pranchas A3 Executivas: RCP, Gesso, Hidráulica 1:25 (c/ Vistas ±10cm), Elétrica 1:25 & Iluminação 1:25 ({n_ilum} lum. • {n_ele_p} elét. • {n_hidro_p} hidro)",
+        f"🎛️ Ajuste Prévio do Caderno Executivo PDF: Projetos & Matriz de Ambientes ({len(diag_ambs)} amb. • {n_hidro_p} hidro • {n_ele_p} elét. • {n_ilum} lum.)",
         expanded=True,
     ):
-        st_mod.markdown("**1️⃣ Pranchas Gerais & Detalhamentos por Ambiente (anexadas automaticamente ao Caderno A3):**")
+        st_mod.markdown("**1️⃣ Projetos & Disciplinas Extras Anexadas ao Caderno Executivo A3:**")
         r1a, r1b, r1c, r1d, r1e, r1f = st_mod.columns(6)
         opt["incluir_planta_rcp"] = r1a.checkbox("Planta Geral RCP (EL-RCP-01)", value=bool(opt["incluir_planta_rcp"]), key="cad_rcp_inc_planta")
         opt["incluir_quadro_comandos"] = r1b.checkbox("Quadro Comandos (EL-RCP-02)", value=bool(opt["incluir_quadro_comandos"]), key="cad_rcp_inc_quadro")
@@ -3474,6 +3738,7 @@ def _renderizar_painel_rcp_caderno(st_mod, dados: dict, cfg_global: dict) -> dic
         opt["incluir_hidro_detalhe_amb"] = r1d.checkbox("Hidráulica p/ Amb. (HID-DET 1:25)", value=bool(opt["incluir_hidro_detalhe_amb"]), help="Planta + Vistas das paredes com tubulações, conexões, cotas e faixa de perigo de furo ±10cm", key="cad_rcp_inc_hidro_det")
         opt["incluir_eletrica_detalhe_amb"] = r1e.checkbox("Elétrica p/ Amb. (ELE-DET 1:25)", value=bool(opt["incluir_eletrica_detalhe_amb"]), help="Somente Planta Baixa 1:25 com tomadas, interruptores, quadros, alturas e cotas em pena forte", key="cad_rcp_inc_ele_det")
         opt["incluir_iluminacao_detalhe_amb"] = r1f.checkbox("Iluminação p/ Amb. (ILU-DET 1:25)", value=bool(opt["incluir_iluminacao_detalhe_amb"]), help="Somente Planta Refletida 1:25 com gesso, luminárias, interruptores, circuitos e cotas em pena forte", key="cad_rcp_inc_ilu_det")
+
         if n_esc_rmp > 0:
             opt["incluir_escadas_rampas_detalhe"] = st_mod.checkbox(
                 f"🪜♿ Incluir Pranchas Executivas de Escadas & Rampas (ARQ-ESC/RMP — {n_esc_rmp} folha(s) 1:25 c/ Topo + Corte + Elevação)",
@@ -3506,7 +3771,98 @@ def _renderizar_painel_rcp_caderno(st_mod, dados: dict, cfg_global: dict) -> dic
                     key="cad_rcp_inc_ter",
                 )
 
-        st_mod.markdown("**2️⃣ Escala ABNT por Tipo de Projeto & Seleção de Ambientes para Detalhamento:**")
+        # ======================================================================
+        # 2️⃣ MATRIZ INTERATIVA: QUAIS AMBIENTES ENTRAM EM CADA PROJETO NO PDF
+        # ======================================================================
+        st_mod.markdown("**2️⃣ Ajuste Prévio — Quais Ambientes Entrarão em Cada Projeto do Caderno PDF:**")
+        st_mod.caption(
+            "Marque ou desmarque cada ambiente individualmente por disciplina (por padrão, **Hidráulica**, **Elétrica**, **Iluminação** e **Gesso** "
+            "já vêm marcados **somente nos ambientes que possuem elementos cadastrados**)."
+        )
+
+        if diag_ambs:
+            qb1, qb2, qb3, qb4 = st_mod.columns(4)
+            if qb1.button("✨ Auto-Detectar (Só c/ Elementos)", use_container_width=True, key="btn_cad_mat_auto"):
+                garantir_matriz_ambientes_caderno(dados, cfg_global, forcar_auto=True)
+                st_mod.session_state["cad_matriz_amb_ver"] = ver_mat + 1
+                st_mod.rerun()
+            if qb2.button("💧 Hidráulica: Só Áreas Molhadas", use_container_width=True, key="btn_cad_mat_molh"):
+                for d in diag_ambs:
+                    matriz[d["nome"]]["hidraulica"] = bool(d["tem_hidro"] or d["eh_area_molhada"])
+                st_mod.session_state["cad_matriz_amb_ver"] = ver_mat + 1
+                st_mod.rerun()
+            if qb3.button("☑️ Marcar Todos os Ambientes", use_container_width=True, key="btn_cad_mat_all"):
+                for d in diag_ambs:
+                    for k_c in ("vistas", "hidraulica", "eletrica", "iluminacao", "gesso"):
+                        matriz[d["nome"]][k_c] = True
+                st_mod.session_state["cad_matriz_amb_ver"] = ver_mat + 1
+                st_mod.rerun()
+            if qb4.button("⬜ Desmarcar Todos", use_container_width=True, key="btn_cad_mat_none"):
+                for d in diag_ambs:
+                    for k_c in ("vistas", "hidraulica", "eletrica", "iluminacao", "gesso"):
+                        matriz[d["nome"]][k_c] = False
+                st_mod.session_state["cad_matriz_amb_ver"] = ver_mat + 1
+                st_mod.rerun()
+
+            df_mat = pd.DataFrame([
+                {
+                    "Ambiente": d["nome"],
+                    "Área (m²)": d["area_m2"],
+                    "Elementos no Ambiente": d["resumo_itens"],
+                    "vistas": bool(matriz[d["nome"]].get("vistas", True)),
+                    "hidraulica": bool(matriz[d["nome"]].get("hidraulica", False)),
+                    "eletrica": bool(matriz[d["nome"]].get("eletrica", False)),
+                    "iluminacao": bool(matriz[d["nome"]].get("iluminacao", False)),
+                    "gesso": bool(matriz[d["nome"]].get("gesso", False)),
+                }
+                for d in diag_ambs
+            ])
+            ed_mat = st_mod.data_editor(
+                df_mat,
+                use_container_width=True,
+                hide_index=True,
+                key=f"ed_cad_matriz_amb_v{ver_mat}",
+                column_config={
+                    "Ambiente": st_mod.column_config.TextColumn("Ambiente", disabled=True),
+                    "Área (m²)": st_mod.column_config.NumberColumn("Área (m²)", disabled=True, format="%.1f"),
+                    "Elementos no Ambiente": st_mod.column_config.TextColumn("Detectado no Projeto", disabled=True),
+                    "vistas": st_mod.column_config.CheckboxColumn("📐 Vistas (VIS)"),
+                    "hidraulica": st_mod.column_config.CheckboxColumn("💧 Hidráulica (1:25)"),
+                    "eletrica": st_mod.column_config.CheckboxColumn("⚡ Elétrica (1:25)"),
+                    "iluminacao": st_mod.column_config.CheckboxColumn("💡 Iluminação (1:25)"),
+                    "gesso": st_mod.column_config.CheckboxColumn("⬜ Gesso (ARQ-GES)"),
+                },
+            )
+            for _, row_m in ed_mat.iterrows():
+                nm_r = str(row_m["Ambiente"])
+                matriz[nm_r] = {
+                    "vistas": bool(row_m["vistas"]),
+                    "hidraulica": bool(row_m["hidraulica"]),
+                    "eletrica": bool(row_m["eletrica"]),
+                    "iluminacao": bool(row_m["iluminacao"]),
+                    "gesso": bool(row_m["gesso"]),
+                }
+            opt["matriz_ambientes"] = matriz
+
+        filtros_cur = obter_filtros_ambientes_por_disciplina(dados, cfg_global, opt)
+        n_v_sel = len(filtros_cur["vistas"] or [])
+        n_h_sel = len(filtros_cur["hidraulica"] or [])
+        n_e_sel = len(filtros_cur["eletrica"] or [])
+        n_i_sel = len(filtros_cur["iluminacao"] or [])
+        n_g_sel = len(filtros_cur["gesso"] or [])
+        st_mod.caption(
+            f"📊 **Escopo ativo p/ o PDF:** "
+            f"Vistas `VIS`: **{n_v_sel}** amb. • "
+            f"Hidráulica `HID-DET`: **{n_h_sel}** amb. • "
+            f"Elétrica `ELE-DET`: **{n_e_sel}** amb. • "
+            f"Iluminação `ILU-DET`: **{n_i_sel}** amb. • "
+            f"Gesso `ARQ-GES`: **{n_g_sel}** amb."
+        )
+
+        # ======================================================================
+        # 3️⃣ ESCALAS ABNT POR DISCIPLINA & DOWNLOADS AVULSOS
+        # ======================================================================
+        st_mod.markdown("**3️⃣ Escalas ABNT por Tipo de Projeto & Opções Gráficas:**")
         s1, s2, s3, s4, s5 = st_mod.columns(5)
         idx_e0 = ESCALAS_PADRAO_RCP.index(opt["escala"]) if opt["escala"] in ESCALAS_PADRAO_RCP else 0
         opt["escala"] = s1.selectbox("Escala Planta Geral RCP:", ESCALAS_PADRAO_RCP, index=idx_e0, key="cad_rcp_escala")
@@ -3519,23 +3875,21 @@ def _renderizar_painel_rcp_caderno(st_mod, dados: dict, cfg_global: dict) -> dic
         idx_ei = ESCALAS_DETALHE_AMB.index(opt["escala_iluminacao"]) if opt["escala_iluminacao"] in ESCALAS_DETALHE_AMB else 0
         opt["escala_iluminacao"] = s5.selectbox("Escala Det. Iluminação:", ESCALAS_DETALHE_AMB, index=idx_ei, key="cad_esc_iluminacao")
 
-        f1, f2, f3, f4 = st_mod.columns([2.2, 0.9, 0.75, 0.75])
-        def_ambs = [a for a in (opt.get("ambientes_detalhamento") or []) if a in ambs_nomes]
-        opt["ambientes_detalhamento"] = f1.multiselect(
-            "Filtrar ambientes p/ pranchas de detalhamento (vazio = gera automaticamente todos os ambientes com elementos):",
-            options=ambs_nomes,
-            default=def_ambs,
-            key="cad_ambs_det_sel",
-        )
+        f2, f3, f4 = st_mod.columns(3)
         opt["auto_rotacionar_planta_geral"] = f2.checkbox("Auto-Rot. 90° (s/ sobras)", value=bool(opt["auto_rotacionar_planta_geral"]), key="cad_rcp_rot90")
         opt["mostrar_mobiliario_cinza"] = f3.checkbox("Móveis Cinza", value=bool(opt["mostrar_mobiliario_cinza"]), key="cad_rcp_mob")
-        opt["mostrar_comandos"] = f4.checkbox("Linhas Cmd.", value=bool(opt["mostrar_comandos"]), key="cad_rcp_cmd")
+        opt["mostrar_comandos"] = f4.checkbox("Linhas de Comandos", value=bool(opt["mostrar_comandos"]), key="cad_rcp_cmd")
 
-        inc_ges_ef = bool(opt.get("incluir_gesso_detalhe") and n_gesso_p > 0)
+        inc_ges_ef = bool(opt.get("incluir_gesso_detalhe") and n_gesso_p > 0 and n_g_sel > 0)
+        inc_hid_ef = bool(opt.get("incluir_hidro_detalhe_amb") and n_h_sel > 0)
+        inc_ele_ef = bool(opt.get("incluir_eletrica_detalhe_amb") and n_e_sel > 0)
+        inc_ilu_ef = bool(opt.get("incluir_iluminacao_detalhe_amb") and n_i_sel > 0)
         ativo_algum = bool(
             opt["incluir_planta_rcp"] or opt["incluir_quadro_comandos"] or inc_ges_ef
-            or opt["incluir_hidro_detalhe_amb"] or opt["incluir_eletrica_detalhe_amb"] or opt["incluir_iluminacao_detalhe_amb"]
+            or inc_hid_ef or inc_ele_ef or inc_ilu_ef
             or (opt.get("incluir_escadas_rampas_detalhe") and n_esc_rmp > 0)
+            or (opt.get("incluir_estrutura_fundacao", True) and _tem_est_ui)
+            or (opt.get("incluir_terraplanagem", True) and _tem_ter_ui)
         )
         if ativo_algum:
             b1, b2, b3, b4 = st_mod.columns([1.25, 0.95, 0.90, 0.90])
@@ -3543,7 +3897,7 @@ def _renderizar_painel_rcp_caderno(st_mod, dados: dict, cfg_global: dict) -> dic
             b1.download_button(
                 "⬇️ Baixar Pacote Selecionado (A3 PDF)",
                 data=pdf_avulso,
-                file_name="PRANCHAS_A3_DETALHAMENTOS_COMPLETOS.pdf",
+                file_name="PRANCHAS_A3_DETALHAMENTOS_SELECIONADOS.pdf",
                 mime="application/pdf",
                 type="primary",
                 use_container_width=True,
@@ -3551,38 +3905,40 @@ def _renderizar_painel_rcp_caderno(st_mod, dados: dict, cfg_global: dict) -> dic
             )
             if inc_ges_ef:
                 b2.download_button(
-                    "⬇️ Só Gesso (ARQ-GES)",
-                    data=gerar_pdf_a3_detalhamento_gesso(dados, cfg_global),
+                    f"⬇️ Só Gesso ({n_g_sel} amb.)",
+                    data=gerar_pdf_a3_detalhamento_gesso(dados, cfg_global, ambiente_filtro=filtros_cur["gesso"]),
                     file_name="PRANCHAS_A3_DETALHAMENTO_GESSO.pdf",
                     mime="application/pdf",
                     use_container_width=True,
                     key="dl_caderno_so_gesso_a3",
                 )
-            if opt["incluir_hidro_detalhe_amb"]:
+            if inc_hid_ef:
                 b3.download_button(
-                    "⬇️ Só Hidráulica 1:25",
-                    data=gerar_pdf_a3_detalhamento_hidraulica(dados, cfg_global, ambientes_filtro=opt["ambientes_detalhamento"] or None, escala_pref=opt["escala_hidro"]),
+                    f"⬇️ Só Hidráulica ({n_h_sel} amb.)",
+                    data=gerar_pdf_a3_detalhamento_hidraulica(dados, cfg_global, ambientes_filtro=filtros_cur["hidraulica"], escala_pref=opt["escala_hidro"]),
                     file_name="PRANCHAS_A3_HIDRAULICA_1_25.pdf",
                     mime="application/pdf",
                     use_container_width=True,
                     key="dl_caderno_so_hidro_125",
                 )
-            if opt["incluir_eletrica_detalhe_amb"] or opt["incluir_iluminacao_detalhe_amb"]:
+            if inc_ele_ef or inc_ilu_ef:
+                opt_ei = {
+                    **opt,
+                    "incluir_planta_rcp": False, "incluir_quadro_comandos": False, "incluir_gesso_detalhe": False,
+                    "incluir_hidro_detalhe_amb": False, "incluir_escadas_rampas_detalhe": False,
+                    "incluir_estrutura_fundacao": False, "incluir_terraplanagem": False,
+                    "incluir_eletrica_detalhe_amb": inc_ele_ef, "incluir_iluminacao_detalhe_amb": inc_ilu_ef,
+                }
                 b4.download_button(
-                    "⬇️ Só Elét.+Ilum. 1:25",
-                    data=gerar_pdf_a3_detalhamento_eletrica_iluminacao(
-                        dados, cfg_global, ambientes_filtro=opt["ambientes_detalhamento"] or None,
-                        incluir_eletrica=bool(opt["incluir_eletrica_detalhe_amb"]),
-                        incluir_iluminacao=bool(opt["incluir_iluminacao_detalhe_amb"]),
-                        escala_eletrica=opt["escala_eletrica"], escala_iluminacao=opt["escala_iluminacao"],
-                    ),
+                    f"⬇️ Só Elét.+Ilum. ({n_e_sel}/{n_i_sel})",
+                    data=gerar_pdf_a3_rcp_e_comandos(dados, cfg_global, opcoes_rcp_pdf=opt_ei),
                     file_name="PRANCHAS_A3_ELETRICA_E_ILUMINACAO_1_25.pdf",
                     mime="application/pdf",
                     use_container_width=True,
                     key="dl_caderno_so_ele_ilu_125",
                 )
         else:
-            st_mod.info("Marque ao menos uma prancha acima para anexar ao Caderno Executivo PDF (A3).")
+            st_mod.info("Marque ao menos uma prancha e um ambiente acima para anexar ao Caderno Executivo PDF (A3).")
 
     return opt
 
@@ -3597,11 +3953,12 @@ def renderizar_aba_caderno_com_rcp(
     limpar_cache_fn=None,
 ) -> Any:
     """
-    Renderiza o painel de integração das pranchas A3 (RCP, Comandos, Gesso, Hidráulica 1:25,
-    Elétrica 1:25 e Iluminação 1:25) e injeta automaticamente todas as folhas selecionadas
-    no PDF emitido pelo Caderno Executivo!
+    Renderiza o painel de Ajuste Prévio (Projetos × Ambientes) e injeta automaticamente
+    somente as folhas e ambientes selecionados no Caderno Executivo PDF A3!
     """
     opt = _renderizar_painel_rcp_caderno(st_mod, dados, cfg_global)
+    filtros_disc = obter_filtros_ambientes_por_disciplina(dados, cfg_global, opt)
+
     tem_ges_at = any(isinstance(g, dict) and g.get("ativo", True) for g in (dados.get("gesso_complexo") or []))
     tem_er_at = any(isinstance(x, dict) and x.get("ativo", True) for x in ((dados.get("escadas") or []) + (dados.get("rampas") or [])))
     try:
@@ -3614,13 +3971,19 @@ def renderizar_aba_caderno_com_rcp(
         tem_ter_dv = _mter_dv.etapa_terraplanagem_existe(dados, cfg_global)
     except Exception:
         tem_ter_dv = False
+
+    inc_ges_real = bool(opt.get("incluir_gesso_detalhe") and tem_ges_at and (filtros_disc["gesso"] is None or len(filtros_disc["gesso"]) > 0))
+    inc_hid_real = bool(opt.get("incluir_hidro_detalhe_amb") and (filtros_disc["hidraulica"] is None or len(filtros_disc["hidraulica"]) > 0))
+    inc_ele_real = bool(opt.get("incluir_eletrica_detalhe_amb") and (filtros_disc["eletrica"] is None or len(filtros_disc["eletrica"]) > 0))
+    inc_ilu_real = bool(opt.get("incluir_iluminacao_detalhe_amb") and (filtros_disc["iluminacao"] is None or len(filtros_disc["iluminacao"]) > 0))
+
     deve_anexar = bool(
         opt.get("incluir_planta_rcp")
         or opt.get("incluir_quadro_comandos")
-        or (opt.get("incluir_gesso_detalhe") and tem_ges_at)
-        or opt.get("incluir_hidro_detalhe_amb")
-        or opt.get("incluir_eletrica_detalhe_amb")
-        or opt.get("incluir_iluminacao_detalhe_amb")
+        or inc_ges_real
+        or inc_hid_real
+        or inc_ele_real
+        or inc_ilu_real
         or (opt.get("incluir_escadas_rampas_detalhe") and tem_er_at)
         or (opt.get("incluir_estrutura_fundacao", True) and tem_est_dv)
         or (opt.get("incluir_terraplanagem", True) and tem_ter_dv)
@@ -3656,7 +4019,6 @@ def renderizar_aba_caderno_com_rcp(
             from reportlab.pdfgen.canvas import Canvas as _RLCanvas
             rl_canvas_cls = _RLCanvas
             orig_rl_save = _RLCanvas.save
-            ambs_f = opt.get("ambientes_detalhamento") or None
 
             def _patched_rl_save(self_c, *a, **kw):
                 try:
@@ -3669,14 +4031,14 @@ def renderizar_aba_caderno_com_rcp(
                         if opt.get("incluir_quadro_comandos"):
                             self_c.showPage()
                             desenhar_prancha_quadro_comandos_no_canvas(self_c, dados, cfg_global, codigo_base="EL-RCP-02")
-                        if opt.get("incluir_gesso_detalhe") and tem_ges_at:
-                            desenhar_pranchas_gesso_no_canvas(self_c, dados, cfg_global, ambiente_filtro=ambs_f, codigo_prefixo="ARQ-GES", ja_tem_pagina_anterior=True, escala_pref=str(opt.get("escala_gesso", "Auto (Melhor Escala ABNT)")))
-                        if opt.get("incluir_hidro_detalhe_amb"):
-                            desenhar_pranchas_hidro_ambientes_no_canvas(self_c, dados, cfg_global, ambientes_filtro=ambs_f, escala_pref=str(opt.get("escala_hidro", "1:25")), codigo_prefixo="HID-DET", ja_tem_pagina_anterior=True)
-                        if opt.get("incluir_eletrica_detalhe_amb"):
-                            desenhar_pranchas_eletrica_ambientes_no_canvas(self_c, dados, cfg_global, ambientes_filtro=ambs_f, escala_pref=str(opt.get("escala_eletrica", "1:25")), codigo_prefixo="ELE-DET", ja_tem_pagina_anterior=True)
-                        if opt.get("incluir_iluminacao_detalhe_amb"):
-                            desenhar_pranchas_iluminacao_ambientes_no_canvas(self_c, dados, cfg_global, ambientes_filtro=ambs_f, escala_pref=str(opt.get("escala_iluminacao", "1:25")), codigo_prefixo="ILU-DET", ja_tem_pagina_anterior=True)
+                        if inc_ges_real:
+                            desenhar_pranchas_gesso_no_canvas(self_c, dados, cfg_global, ambiente_filtro=filtros_disc["gesso"], codigo_prefixo="ARQ-GES", ja_tem_pagina_anterior=True, escala_pref=str(opt.get("escala_gesso", "Auto (Melhor Escala ABNT)")))
+                        if inc_hid_real:
+                            desenhar_pranchas_hidro_ambientes_no_canvas(self_c, dados, cfg_global, ambientes_filtro=filtros_disc["hidraulica"], escala_pref=str(opt.get("escala_hidro", "1:25")), codigo_prefixo="HID-DET", ja_tem_pagina_anterior=True)
+                        if inc_ele_real:
+                            desenhar_pranchas_eletrica_ambientes_no_canvas(self_c, dados, cfg_global, ambientes_filtro=filtros_disc["eletrica"], escala_pref=str(opt.get("escala_eletrica", "1:25")), codigo_prefixo="ELE-DET", ja_tem_pagina_anterior=True)
+                        if inc_ilu_real:
+                            desenhar_pranchas_iluminacao_ambientes_no_canvas(self_c, dados, cfg_global, ambientes_filtro=filtros_disc["iluminacao"], escala_pref=str(opt.get("escala_iluminacao", "1:25")), codigo_prefixo="ILU-DET", ja_tem_pagina_anterior=True)
                         if opt.get("incluir_escadas_rampas_detalhe") and tem_er_at:
                             desenhar_pranchas_escadas_rampas_no_canvas(self_c, dados, cfg_global, escala_pref=str(opt.get("escala_escadas", "1:25")), ja_tem_pagina_anterior=True)
                         if opt.get("incluir_estrutura_fundacao", True) and tem_est_dv:
@@ -3705,7 +4067,7 @@ def renderizar_aba_caderno_com_rcp(
                 if ok_m:
                     dados_out = merged
                     if isinstance(label_out, str) and "RCP" not in label_out and "Detalhamentos" not in label_out:
-                        label_out = f"{label_out} (+ RCP & Detalhamentos 1:25)"
+                        label_out = f"{label_out} (+ Detalhamentos Selecionados)"
         return orig_dl_btn(label_out, data=dados_out, file_name=file_name, mime=mime, *args, **kwargs)
 
     st_mod.download_button = _patched_download_button
