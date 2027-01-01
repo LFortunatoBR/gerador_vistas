@@ -638,22 +638,47 @@ def desenhar_prancha_rcp_no_canvas(
     c.drawCentredString(bx_s + bar_pt * 0.5, by_s - 2.6 * mm, f"{bar_m * 0.5:g}m")
     c.drawRightString(bx_s + bar_pt, by_s - 2.6 * mm, f"{bar_m:g}m")
 
-    # Símbolo de Norte
-    nx_c = draw_x1 - 10 * mm
-    ny_c = by_s + 3.5 * mm
+    # Símbolo de Norte NO ALTO AO LADO DA CONSTRUÇÃO (sempre visível e fiel à rotação 90°)
+    if rot90_ctx:
+        b_min_x = cx_paper - 0.5 * alt_m * pt_por_m
+        b_max_x = cx_paper + 0.5 * alt_m * pt_por_m
+        b_max_y = cy_paper + 0.5 * larg_m * pt_por_m
+    else:
+        b_min_x = tx(xmin)
+        b_max_x = tx(xmax)
+        b_max_y = ty(ymax)
+    r_n = 5.4 * mm
+    if (b_max_x + 14.0 * mm) <= (draw_x1 - r_n):
+        nx_c = min(draw_x1 - r_n - 2.0 * mm, b_max_x + 12.0 * mm)
+    elif (b_min_x - 14.0 * mm) >= (draw_x0 + r_n):
+        nx_c = max(draw_x0 + r_n + 2.0 * mm, b_min_x - 12.0 * mm)
+    else:
+        nx_c = draw_x1 - r_n - 3.0 * mm
+    ny_c = min(draw_y1 - r_n - 5.0 * mm, max(draw_y0 + 25.0 * mm, b_max_y - 4.0 * mm))
+
+    c.saveState()
+    c.translate(nx_c, ny_c)
+    if rot90_ctx:
+        c.rotate(90)
+    c.setFillColor(colors.white)
+    c.circle(0, 0, r_n + 1.0 * mm, fill=1, stroke=0)
     c.setStrokeColor(colors.HexColor("#0f172a"))
-    c.setLineWidth(0.75)
-    c.circle(nx_c, ny_c, 4.5 * mm, fill=0, stroke=1)
+    c.setLineWidth(0.85)
+    c.circle(0, 0, r_n, fill=0, stroke=1)
     p_n = c.beginPath()
-    p_n.moveTo(nx_c, ny_c + 4.3 * mm)
-    p_n.lineTo(nx_c - 2.2 * mm, ny_c - 2.8 * mm)
-    p_n.lineTo(nx_c, ny_c - 1.2 * mm)
-    p_n.lineTo(nx_c + 2.2 * mm, ny_c - 2.8 * mm)
+    p_n.moveTo(0, r_n * 0.92)
+    p_n.lineTo(-r_n * 0.44, -r_n * 0.55)
+    p_n.lineTo(0, -r_n * 0.22)
+    p_n.lineTo(r_n * 0.44, -r_n * 0.55)
     p_n.close()
     c.setFillColor(colors.HexColor("#0f172a"))
     c.drawPath(p_n, fill=1, stroke=0)
-    c.setFont("Helvetica-Bold", 6.5)
-    c.drawCentredString(nx_c, ny_c + 5.2 * mm, "N")
+    c.setFillColor(colors.white)
+    c.rect(-3.2 * mm, r_n + 0.6 * mm, 6.4 * mm, 3.6 * mm, fill=1, stroke=0)
+    c.setFillColor(colors.HexColor("#0f172a"))
+    c.setFont("Helvetica-Bold", 7.0)
+    c.drawCentredString(0, r_n + 1.4 * mm, "N")
+    c.restoreState()
     c.restoreState()
 
     # 7. Faixa Lateral Direita (Acima do Carimbo): Legenda Gráfica Vetorial + Resumo de Luminárias
@@ -964,44 +989,62 @@ def desenhar_prancha_quadro_comandos_no_canvas(
 
 def _cota_h_pdf(c, x1: float, x2: float, y: float, texto: str, cor=None, txt_off_y: float = 3.2):
     from reportlab.lib import colors
-    if abs(x2 - x1) < 2.0:
+    from reportlab.pdfbase import pdfmetrics
+    if abs(x2 - x1) < 1.5:
         return
     col = cor or colors.HexColor("#0f766e")
     xa, xb = min(x1, x2), max(x1, x2)
+    s = str(texto)
+    f_sz = 5.4 if (xb - xa) < 18.0 else 6.2
+    tw = pdfmetrics.stringWidth(s, "Helvetica-Bold", f_sz)
+    mx = 0.5 * (xa + xb)
+    ty = y + txt_off_y
     c.saveState()
     c.setStrokeColor(col)
-    c.setFillColor(col)
     c.setLineWidth(0.65)
     c.line(xa, y, xb, y)
     # Ticks ABNT 45 graus
     t = 2.6
     c.line(xa - t, y - t, xa + t, y + t)
     c.line(xb - t, y - t, xb + t, y + t)
-    c.setFont("Helvetica-Bold", 6.2)
-    c.drawCentredString(0.5 * (xa + xb), y + txt_off_y, str(texto))
+    # Halo branco opaco sob o texto da cota para garantir 100% de leitura
+    c.setFillColor(colors.white)
+    c.rect(mx - 0.5 * tw - 1.5, ty - 1.2, tw + 3.0, f_sz + 1.8, fill=1, stroke=0)
+    c.setFillColor(col)
+    c.setFont("Helvetica-Bold", f_sz)
+    c.drawCentredString(mx, ty, s)
     c.restoreState()
 
 
 def _cota_v_pdf(c, x: float, y1: float, y2: float, texto: str, cor=None, lado: str = "dir"):
     from reportlab.lib import colors
-    if abs(y2 - y1) < 2.0:
+    from reportlab.pdfbase import pdfmetrics
+    if abs(y2 - y1) < 1.5:
         return
     col = cor or colors.HexColor("#0369a1")
     ya, yb = min(y1, y2), max(y1, y2)
+    s = str(texto)
+    f_sz = 5.2 if (yb - ya) < 14.0 else 6.0
+    tw = pdfmetrics.stringWidth(s, "Helvetica-Bold", f_sz)
+    ym = 0.5 * (ya + yb) - 2.0
     c.saveState()
     c.setStrokeColor(col)
-    c.setFillColor(col)
     c.setLineWidth(0.65)
     c.line(x, ya, x, yb)
     t = 2.6
     c.line(x - t, ya - t, x + t, ya + t)
     c.line(x - t, yb - t, x + t, yb + t)
-    c.setFont("Helvetica-Bold", 6.0)
-    ym = 0.5 * (ya + yb) - 2.0
+    c.setFillColor(colors.white)
     if lado == "esq":
-        c.drawRightString(x - 3.5, ym, str(texto))
+        c.rect(x - 3.5 - tw - 1.5, ym - 1.2, tw + 3.0, f_sz + 1.8, fill=1, stroke=0)
+        c.setFillColor(col)
+        c.setFont("Helvetica-Bold", f_sz)
+        c.drawRightString(x - 3.5, ym, s)
     else:
-        c.drawString(x + 3.5, ym, str(texto))
+        c.rect(x + 2.0, ym - 1.2, tw + 3.0, f_sz + 1.8, fill=1, stroke=0)
+        c.setFillColor(col)
+        c.setFont("Helvetica-Bold", f_sz)
+        c.drawString(x + 3.5, ym, s)
     c.restoreState()
 
 
