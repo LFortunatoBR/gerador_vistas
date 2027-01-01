@@ -2003,10 +2003,211 @@ def gerar_malhas_3d_iluminacao_extra(dados: dict) -> list:
 
 
 # ==============================================================================
+# MOTOR UNIFICADO DE REPRESENTAÇÃO GRÁFICA RCP (TETOS, LAJES, FORROS & OCULTOS)
+# Compartilhado pela exportação DXF e pelo visor 2D interativo da aba RCP
+# ==============================================================================
+
+def calcular_cota_teto_ambiente_rcp(amb: dict, cfg_global: dict | None = None) -> tuple[float, str]:
+    """
+    Retorna `(z_teto_m, tipo_teto)` para qualquer ambiente:
+      - `tem_gesso=True`  -> cota do forro de gesso (`nivel_piso + altura_gesso`)
+      - `tem_gesso=False` -> cota da laje superior (`nivel_laje_sup`) ou teto aparente.
+    """
+    cfg = cfg_global or {}
+    z_piso = float(amb.get("nivel_piso", cfg.get("nivel_piso_base", 0.0)) or 0.0)
+    if amb.get("tem_gesso", True):
+        return round(z_piso + float(amb.get("altura_gesso", 2.70) or 2.70), 3), "forro"
+    z_laje = float(cfg.get("nivel_laje_sup", 2.90) or 2.90)
+    tipo_t = "laje" if cfg.get("tem_laje_sup", True) else "teto"
+    return round(max(z_piso + 2.20, z_laje), 3), tipo_t
+
+
+def classificar_tier_altura_rcp(z_val: float, z_min: float, z_max: float) -> str:
+    """
+    Classifica uma cota de teto/forro/gesso segundo convenção RCP (olhando de baixo para cima):
+      - `baixo` (mais próximo) -> linha cheia GROSSA/FORTE
+      - `medio` (intermediário) -> linha cheia MÉDIA
+      - `alto`  (mais distante) -> linha cheia FINA
+    """
+    span = float(z_max) - float(z_min)
+    if span < 0.04:
+        return "medio"
+    frac = (float(z_val) - float(z_min)) / span
+    if frac <= 0.34:
+        return "baixo"
+    if frac <= 0.72:
+        return "medio"
+    return "alto"
+
+
+def _poligono_ambiente_rcp(amb: dict) -> list[list[float]]:
+    pts = amb.get("poligono") or []
+    limpos = [[round(float(p[0]), 4), round(float(p[1]), 4)] for p in pts if isinstance(p, (list, tuple)) and len(p) >= 2]
+    if len(limpos) >= 3:
+        if limpos[0] != limpos[-1]:
+            limpos.append(list(limpos[0]))
+        return limpos
+    b = amb.get("bounds")
+    if isinstance(b, (list, tuple)) and len(b) >= 4:
+        x0, y0, x1, y1 = [round(float(v), 4) for v in b[:4]]
+        return [[x0, y0], [x1, y0], [x1, y1], [x0, y1], [x0, y0]]
+    return []
+
+
+def gerar_camadas_tetos_rcp_unificado(dados: dict, cfg_global: dict | None = None) -> dict:
+    """
+    Gera a geometria RCP unificada para TODOS os tetos, lajes, forros de gesso, variações de altura,
+    peças de gesso complexo e projeções ocultas acima do forro:
+      - `tetos_poligonos`: TODOS os tetos/forros/lajes de ambiente (ordenados do mais alto para o mais baixo) -> LINHA CHEIA
+      - `lajes_contorno`: polígonos de `lajes_sup` ativas -> LINHA CHEIA FINA (`alto`)
+      - `linhas_baixo` / `linhas_medio` / `linhas_alto`: arestas visíveis de `gesso_complexo` e vigas aparentes -> LINHA CHEIA
+      - `linhas_ocultas`: gessos escondidos, berços, detalhes ou vigas ACIMA de um forro mais baixo -> LINHA TRACEJADA FINA
+    """
+    cfg = cfg_global or {}
+    ambs = [a for a in (dados.get("ambientes") or []) if isinstance(a, dict)]
+    gessos = [g for g in (dados.get("gesso_complexo") or []) if isinstance(g, dict) and g.get("ativo", True)]
+    tem_laje_sup = bool(cfg.get("tem_laje_sup", True))
+    z_laje_sup = float(cfg.get("nivel_laje_sup", 2.90) or 2.90)
+
+    cotas_z: list[float] = []
+    for a in ambs:
+        zt, _ = calcular_cota_teto_ambiente_rcp(a, cfg)
+        cotas_z.append(zt)
+    for gs in gessos:
+        if gs.get("altura_z") is not None:
+            cotas_z.append(float(gs["altura_z"]))
+        if gs.get("altura_forro_principal") is not None:
+            cotas_z.append(float(gs["altura_forro_principal"]))
+    if tem_laje_sup:
+        cotas_z.append(z_laje_sup)
+
+    z_min = min(cotas_z) if cotas_z else 2.40
+    z_max = max(cotas_z) if cotas_z else 3.00
+
+    # 1. Todos os tetos/forros/lajes de ambientes (do mais alto p/ o mais baixo -> degraus sempre em linha cheia forte!)
+    tetos_poligonos: list[dict] = []
+    for a in sorted(ambs, key=lambda x: -calcular_cota_teto_ambiente_rcp(x, cfg)[0]):
+        poly = _poligono_ambiente_rcp(a)
+        zt, tipo_t = calcular_cota_teto_ambiente_rcp(a, cfg)
+        tier = classificar_tier_altura_rcp(zt, z_min, z_max)
+        rot_z = f"Forro +{zt:.2f}m" if tipo_t == "forro" else (f"Laje +{zt:.2f}m" if tipo_t == "laje" else f"Teto +{zt:.2f}m")
+        tetos_poligonos.append({
+            "nome": str(a.get("nome") or ""),
+            "cx": round(float(a.get("cx", 0.0)), 4),
+            "cy": round(float(a.get("cy", 0.0)), 4),
+            "poligono": poly,
+            "z_teto": zt,
+            "tipo_teto": tipo_t,
+            "tier": tier,
+            "rotulo_z": rot_z,
+        })
+
+    # 2. Contorno de Laje Superior (se ativa)
+    lajes_contorno: list[list[list[float]]] = []
+    if tem_laje_sup:
+        for lj in dados.get("lajes_sup") or []:
+            if not isinstance(lj, dict) or not lj.get("ativo", True):
+                continue
+            pts_l = lj.get("poligono") or []
+            if len(pts_l) >= 3:
+                ring_l = [[round(float(p[0]), 4), round(float(p[1]), 4)] for p in pts_l if isinstance(p, (list, tuple)) and len(p) >= 2]
+                if len(ring_l) >= 3:
+                    if ring_l[0] != ring_l[-1]:
+                        ring_l.append(list(ring_l[0]))
+                    lajes_contorno.append(ring_l)
+
+    linhas_baixo: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    linhas_medio: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    linhas_alto: list[tuple[tuple[float, float], tuple[float, float]]] = []
+    linhas_ocultas: list[tuple[tuple[float, float], tuple[float, float]]] = []
+
+    # 3. Vigas estruturais: acima de um forro mais baixo -> tracejada fina (`linhas_ocultas`); aparente -> linha cheia no tier!
+    for vig in dados.get("vigas") or []:
+        if not isinstance(vig, dict):
+            continue
+        x1, y1 = float(vig.get("x1", 0.0)), float(vig.get("y1", 0.0))
+        x2, y2 = float(vig.get("x2", 0.0)), float(vig.get("y2", 0.0))
+        if math.hypot(x2 - x1, y2 - y1) < 0.03:
+            continue
+        z_fv = float(vig.get("altura_fundo_piso", z_laje_sup - float(vig.get("altura", 0.40))) or (z_laje_sup - 0.40))
+        mvx, mvy = 0.5 * (x1 + x2), 0.5 * (y1 + y2)
+        oculta = False
+        for a in ambs:
+            if not a.get("tem_gesso", True):
+                continue
+            b = a.get("bounds")
+            if isinstance(b, (list, tuple)) and len(b) >= 4:
+                if float(b[0]) - 0.05 <= mvx <= float(b[2]) + 0.05 and float(b[1]) - 0.05 <= mvy <= float(b[3]) + 0.05:
+                    zt_a, _ = calcular_cota_teto_ambiente_rcp(a, cfg)
+                    if zt_a < z_fv - 0.01:
+                        oculta = True
+                        break
+        seg_v = ((round(x1, 4), round(y1, 4)), (round(x2, 4), round(y2, 4)))
+        if oculta:
+            linhas_ocultas.append(seg_v)
+        else:
+            tv = classificar_tier_altura_rcp(z_fv, z_min, z_max)
+            (linhas_baixo if tv == "baixo" else (linhas_medio if tv == "medio" else linhas_alto)).append(seg_v)
+
+    # 4. Peças de Gesso Complexo (sancas, nichos, rasgos, molduras)
+    try:
+        from motores import motor_gesso_iluminacao as _mgl_u
+    except Exception:
+        _mgl_u = None
+
+    for gs in gessos:
+        usou_lt = False
+        if _mgl_u is not None and hasattr(_mgl_u, "obter_linhas_tecnicas_planta_gesso"):
+            try:
+                lt = _mgl_u.obter_linhas_tecnicas_planta_gesso(gs, dados)
+                for p1, p2 in lt.get("linhas_gesso_alto") or []:
+                    linhas_alto.append(((float(p1[0]), float(p1[1])), (float(p2[0]), float(p2[1]))))
+                    usou_lt = True
+                for p1, p2 in lt.get("linhas_gesso_medio") or []:
+                    linhas_medio.append(((float(p1[0]), float(p1[1])), (float(p2[0]), float(p2[1]))))
+                    usou_lt = True
+                for p1, p2 in lt.get("linhas_projecao") or []:
+                    linhas_ocultas.append(((float(p1[0]), float(p1[1])), (float(p2[0]), float(p2[1]))))
+                    usou_lt = True
+                for p1, p2 in lt.get("linhas_gesso_baixo") or []:
+                    linhas_baixo.append(((float(p1[0]), float(p1[1])), (float(p2[0]), float(p2[1]))))
+                    usou_lt = True
+            except Exception:
+                usou_lt = False
+
+        if not usou_lt:
+            cx_g, cy_g = float(gs.get("cx", 0.0)), float(gs.get("cy", 0.0))
+            lx_g = float(gs.get("largura", 2.0)) * 0.5
+            ly_g = float(gs.get("comprimento", gs.get("profundidade", 2.0))) * 0.5
+            cantos = [(cx_g - lx_g, cy_g - ly_g), (cx_g + lx_g, cy_g - ly_g), (cx_g + lx_g, cy_g + ly_g), (cx_g - lx_g, cy_g + ly_g)]
+            tg = classificar_tier_altura_rcp(float(gs.get("altura_z", 2.50) or 2.50), z_min, z_max)
+            dest = linhas_baixo if tg == "baixo" else (linhas_medio if tg == "medio" else linhas_alto)
+            for k in range(4):
+                dest.append((cantos[k], cantos[(k + 1) % 4]))
+            if gs.get("tem_led_indireto", False):
+                ins = 0.08
+                if lx_g > ins and ly_g > ins:
+                    ci = [(cx_g - lx_g + ins, cy_g - ly_g + ins), (cx_g + lx_g - ins, cy_g - ly_g + ins), (cx_g + lx_g - ins, cy_g + ly_g - ins), (cx_g - lx_g + ins, cy_g + ly_g - ins)]
+                    for k in range(4):
+                        linhas_ocultas.append((ci[k], ci[(k + 1) % 4]))
+
+    return {
+        "z_min": z_min,
+        "z_max": z_max,
+        "tetos_poligonos": tetos_poligonos,
+        "lajes_contorno": lajes_contorno,
+        "linhas_baixo": linhas_baixo,
+        "linhas_medio": linhas_medio,
+        "linhas_alto": linhas_alto,
+        "linhas_ocultas": linhas_ocultas,
+    }
+
+
+# ==============================================================================
 # EXPORTAÇÃO DXF DA PLANTA BAIXA REFLETIDA DE TETO (RCP — ABNT)
 # ==============================================================================
 
-def exportar_planta_refletida_teto_dxf(dados: dict) -> bytes:
+def exportar_planta_refletida_teto_dxf(dados: dict, cfg_global: dict | None = None) -> bytes:
     import ezdxf
     normalizar_campos_rcp_iluminacao(dados)
     doc = ezdxf.new("R2010")
@@ -2018,16 +2219,19 @@ def exportar_planta_refletida_teto_dxf(dados: dict) -> bytes:
             pass
     tem_dash = "DASHED" in doc.linetypes
 
-    for ly, cor in (
-        ("ARQ_RCP_BASE_CINZA", 9),
-        ("ARQ_RCP_MOBILIARIO_CINZA", 253),
-        ("ARQ_RCP_GESSO_SANCAS", 4),
-        ("ARQ_RCP_LUMINARIAS", 2),
-        ("ARQ_RCP_INTERRUPTORES", 1),
-        ("ARQ_RCP_COMANDOS", 6),
-        ("ARQ_RCP_TEXTOS", 7),
+    for ly, cor, lw in (
+        ("ARQ_RCP_BASE_CINZA", 9, 13),
+        ("ARQ_RCP_MOBILIARIO_CINZA", 253, 9),
+        ("ARQ_RCP_GESSO_BAIXO", 5, 40),       # Linha cheia grossa (0,40 mm) — Teto / Forro / Gesso mais baixo
+        ("ARQ_RCP_GESSO_MEDIO", 140, 25),     # Linha cheia média (0,25 mm) — Nível intermediário / variação de altura
+        ("ARQ_RCP_GESSO_ALTO", 8, 15),        # Linha cheia fina (0,15 mm) — Teto / Laje / Forro mais alto
+        ("ARQ_RCP_GESSO_PROJECAO", 1, 9),     # Linha tracejada fina (0,09 mm) — Gesso oculto / detalhes e vigas acima do forro
+        ("ARQ_RCP_LUMINARIAS", 2, 25),
+        ("ARQ_RCP_INTERRUPTORES", 1, 25),
+        ("ARQ_RCP_COMANDOS", 6, 18),
+        ("ARQ_RCP_TEXTOS", 7, 15),
     ):
-        doc.layers.add(ly, color=cor)
+        doc.layers.add(ly, color=cor, lineweight=lw)
 
     # 1. Base cinza fraca (paredes + esquadrias + móveis)
     for w in dados.get("paredes", []):
@@ -2049,58 +2253,36 @@ def exportar_planta_refletida_teto_dxf(dados: dict) -> bytes:
         pts_m = [(cx_m + ux * c_r - uy * s_r, cy_m + ux * s_r + uy * c_r) for ux, uy in ((-lw, -lp), (lw, -lp), (lw, lp), (-lw, lp), (-lw, -lp))]
         msp.add_lwpolyline(pts_m, dxfattribs={"layer": "ARQ_RCP_MOBILIARIO_CINZA"})
 
-    # 2. Detalhes de Gesso / Forro / Sancas (Destaque ciano)
-    for amb in dados.get("ambientes", []):
-        if amb.get("tem_gesso", True) and amb.get("poligono") and len(amb["poligono"]) >= 4:
-            msp.add_lwpolyline([(float(p[0]), float(p[1])) for p in amb["poligono"]], dxfattribs={"layer": "ARQ_RCP_GESSO_SANCAS"})
+    # 2. TODOS os tetos, lajes, forros de gesso, variações de altura (cheias) e detalhes ocultos acima do forro (tracejadas)
+    camadas_rcp = gerar_camadas_tetos_rcp_unificado(dados, cfg_global=cfg_global)
+    mapa_ly_tier = {
+        "baixo": "ARQ_RCP_GESSO_BAIXO",
+        "medio": "ARQ_RCP_GESSO_MEDIO",
+        "alto": "ARQ_RCP_GESSO_ALTO",
+    }
+    for ring_l in camadas_rcp["lajes_contorno"]:
+        msp.add_lwpolyline([(p[0], p[1]) for p in ring_l], dxfattribs={"layer": "ARQ_RCP_GESSO_ALTO"})
+
+    for tp in camadas_rcp["tetos_poligonos"]:
+        if len(tp["poligono"]) >= 4:
+            ly_t = mapa_ly_tier.get(tp["tier"], "ARQ_RCP_GESSO_MEDIO")
+            msp.add_lwpolyline([(p[0], p[1]) for p in tp["poligono"]], dxfattribs={"layer": ly_t})
         msp.add_text(
-            f"{amb['nome']} (F={float(amb.get('altura_gesso', 2.70)):.2f}m)" if amb.get("tem_gesso", True) else amb["nome"],
-            dxfattribs={"layer": "ARQ_RCP_TEXTOS", "height": 0.11, "insert": (float(amb["cx"]), float(amb["cy"]))},
+            f"{tp['nome']} ({tp['rotulo_z']})",
+            dxfattribs={"layer": "ARQ_RCP_TEXTOS", "height": 0.11, "insert": (tp["cx"], tp["cy"])},
         )
-    try:
-        from motores import motor_gesso_iluminacao as _mgl_dxf
-    except Exception:
-        _mgl_dxf = None
-    for gs in dados.get("gesso_complexo", []):
-        if not gs.get("ativo", True):
-            continue
-        desenhou_exato = False
-        if _mgl_dxf is not None and hasattr(_mgl_dxf, "obter_linhas_tecnicas_planta_gesso"):
-            try:
-                for ly_g, cor_g, lw_g in (
-                    ("ARQ_RCP_GESSO_BAIXO", 5, 40),      # Pena grossa 0.40mm — Gesso mais baixo
-                    ("ARQ_RCP_GESSO_MEDIO", 140, 25),    # Pena média 0.25mm — Gesso intermediário
-                    ("ARQ_RCP_GESSO_ALTO", 8, 15),       # Pena fina 0.15mm — Gesso mais alto
-                    ("ARQ_RCP_GESSO_PROJECAO", 1, 9),    # Pena muito fina 0.09mm tracejada — Projeções ocultas
-                ):
-                    if ly_g not in doc.layers:
-                        doc.layers.add(ly_g, color=cor_g, lineweight=lw_g)
-                lt_d = _mgl_dxf.obter_linhas_tecnicas_planta_gesso(gs, dados)
-                for p1, p2 in lt_d.get("linhas_gesso_alto") or []:
-                    msp.add_line(p1, p2, dxfattribs={"layer": "ARQ_RCP_GESSO_ALTO"})
-                    desenhou_exato = True
-                for p1, p2 in lt_d.get("linhas_gesso_medio") or []:
-                    msp.add_line(p1, p2, dxfattribs={"layer": "ARQ_RCP_GESSO_MEDIO"})
-                    desenhou_exato = True
-                att_proj = {"layer": "ARQ_RCP_GESSO_PROJECAO"}
-                if "DASHED" in doc.linetypes:
-                    att_proj["linetype"] = "DASHED"
-                for p1, p2 in lt_d.get("linhas_projecao") or []:
-                    msp.add_line(p1, p2, dxfattribs=att_proj)
-                    desenhou_exato = True
-                for p1, p2 in lt_d.get("linhas_gesso_baixo") or []:
-                    msp.add_line(p1, p2, dxfattribs={"layer": "ARQ_RCP_GESSO_BAIXO"})
-                    desenhou_exato = True
-            except Exception:
-                desenhou_exato = False
-        if not desenhou_exato:
-            cx_g, cy_g = float(gs.get("cx", 0)), float(gs.get("cy", 0))
-            lx_g = float(gs.get("largura", 2.0)) * 0.5
-            ly_g = float(gs.get("comprimento", gs.get("profundidade", 2.0))) * 0.5
-            msp.add_lwpolyline(
-                [(cx_g - lx_g, cy_g - ly_g), (cx_g + lx_g, cy_g - ly_g), (cx_g + lx_g, cy_g + ly_g), (cx_g - lx_g, cy_g + ly_g), (cx_g - lx_g, cy_g - ly_g)],
-                dxfattribs={"layer": "ARQ_RCP_GESSO_SANCAS"},
-            )
+
+    for p1, p2 in camadas_rcp["linhas_alto"]:
+        msp.add_line(p1, p2, dxfattribs={"layer": "ARQ_RCP_GESSO_ALTO"})
+    for p1, p2 in camadas_rcp["linhas_medio"]:
+        msp.add_line(p1, p2, dxfattribs={"layer": "ARQ_RCP_GESSO_MEDIO"})
+    att_proj = {"layer": "ARQ_RCP_GESSO_PROJECAO"}
+    if tem_dash:
+        att_proj["linetype"] = "DASHED"
+    for p1, p2 in camadas_rcp["linhas_ocultas"]:
+        msp.add_line(p1, p2, dxfattribs=att_proj)
+    for p1, p2 in camadas_rcp["linhas_baixo"]:
+        msp.add_line(p1, p2, dxfattribs={"layer": "ARQ_RCP_GESSO_BAIXO"})
 
     # 3. Interruptores (Destaque vermelho)
     ints_map = {}
