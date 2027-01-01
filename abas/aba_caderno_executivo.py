@@ -130,7 +130,8 @@ def renderizar_aba_caderno_executivo(
                 },
             )
             for _, r in ed_pen.iterrows():
-                bloco["penas_mm"][r["chave"]] = round(float(r["espessura_mm"]), 2)
+                if pd.notna(r.get("espessura_mm")):
+                    bloco["penas_mm"][r["chave"]] = round(float(r["espessura_mm"]), 2)
 
     # ==========================================================================
     # SUB-ABA 2: SELEÇÃO DE PRANCHAS, ESCALAS E ÍNDICE AUTOMÁTICO
@@ -173,23 +174,15 @@ def renderizar_aba_caderno_executivo(
             sel["detalhes_ampliados"] = st.checkbox("DET-XX: Pranchas de Detalhamento", value=bool(sel.get("detalhes_ampliados", True)), key="cad_s_det")
             sel["orc_ifc4"] = st.checkbox("ORC-01: Quantitativos IFC4 & Orç.", value=bool(sel.get("orc_ifc4", True)), key="cad_s_orc")
 
-        # Filtro sincronizado dos ambientes que gerarão pranchas de Vistas Internas (VIS-XX)
-        nomes_ambs_cad = [str(a["nome"]).strip() for a in (dados.get("ambientes") or []) if isinstance(a, dict) and a.get("nome")]
-        if sel.get("arq_vistas_internas", True) and nomes_ambs_cad and mrcp_pdf is not None and hasattr(mrcp_pdf, "garantir_matriz_ambientes_caderno"):
-            mat_v, _ = mrcp_pdf.garantir_matriz_ambientes_caderno(dados, cfg, forcar_auto=False)
-            def_vis = [nm for nm in nomes_ambs_cad if bool(mat_v.get(nm, {}).get("vistas", True))]
-            sel_vis_ambs = st.multiselect(
-                "📐 Ambientes que entrarão nas pranchas de Vistas Internas (VIS-XX) — sincronizado com a Matriz acima:",
-                options=nomes_ambs_cad,
-                default=def_vis,
-                key=f"cad_ms_ambs_vis_v{int(st.session_state.get('cad_matriz_amb_ver', 0))}",
-            )
-            set_sel_v = set(sel_vis_ambs)
-            for nm in nomes_ambs_cad:
-                mat_v[nm]["vistas"] = (nm in set_sel_v)
-
+        # Resumo sincronizado (fonte única de verdade = Matriz de Ambientes no painel superior)
         pranchas_att_raw = mpdf.planejar_pranchas_caderno(dados, cfg, cortes_salvos=cortes_salvos)
-        pranchas_att, _ = _filtrar_pranchas_vistas(pranchas_att_raw, dados, cfg)
+        pranchas_att, ambs_vis_sel = _filtrar_pranchas_vistas(pranchas_att_raw, dados, cfg)
+        if sel.get("arq_vistas_internas", True) and ambs_vis_sel is not None:
+            st.caption(
+                f"📐 **Ambientes ativos para Vistas Internas (`VIS-XX`):** `{len(ambs_vis_sel)}` "
+                f"({', '.join(ambs_vis_sel[:8]) + ('...' if len(ambs_vis_sel) > 8 else '') if ambs_vis_sel else 'Nenhum marcado'}) — "
+                f"ajuste na coluna **📐 Vistas (VIS)** da Matriz no painel superior."
+            )
         st.markdown(f"**📑 Prévia do Índice do Caderno Base ({len(pranchas_att)} pranchas A3):**")
         st.dataframe(
             pd.DataFrame([{"Folha": f"{i:02d}/{len(pranchas_att):02d}", "Código": p["codigo"], "Disciplina": p["disciplina"], "Conteúdo": p["titulo"], "Escala": p["escala"]} for i, p in enumerate(pranchas_att, start=1)]),
@@ -304,44 +297,63 @@ def renderizar_aba_caderno_executivo(
     # SUB-ABA 4: GERAR, PRÉ-VISUALIZAR E BAIXAR O CADERNO EXECUTIVO PDF A3
     # ==========================================================================
     with sub_ger:
-        pranchas_ger_raw = mpdf.planejar_pranchas_caderno(dados, cfg, cortes_salvos=cortes_salvos)
-        pranchas_ger, ambs_vis_ativos = _filtrar_pranchas_vistas(pranchas_ger_raw, dados, cfg)
+        pranchas_ger_raw = pranchas_att_raw
+        pranchas_ger = pranchas_att
         op_cods = [f"{p['codigo']} — {p['titulo']}" for p in pranchas_ger]
+        n_ex_est = 0
+        if mrcp_pdf is not None and hasattr(mrcp_pdf, "tem_pranchas_extras_selecionadas"):
+            _, n_ex_est = mrcp_pdf.tem_pranchas_extras_selecionadas(dados, cfg)
 
         cg1, cg2 = st.columns([1.3, 1.1])
-        if cg1.button(f"🚀 Gerar Caderno Executivo Completo ({len(pranchas_ger)} Pranchas Base + Anexos A3)", type="primary", use_container_width=True, key="btn_gerar_pdf_a3_full"):
+        lbl_btn_full = (
+            f"🚀 Gerar Caderno Executivo Completo ({len(pranchas_ger)} Base + ~{n_ex_est} Extras A3)"
+            if n_ex_est > 0 else f"🚀 Gerar Caderno Executivo Completo ({len(pranchas_ger)} Pranchas A3 em PDF)"
+        )
+        if cg1.button(lbl_btn_full, type="primary", use_container_width=True, key="btn_gerar_pdf_a3_full"):
             with st.spinner("Renderizando pranchas vetoriais em escala A3 (ABNT NBR 16752)..."):
                 cods_filt = [p["codigo"] for p in pranchas_ger] if (len(pranchas_ger) < len(pranchas_ger_raw) and len(pranchas_ger) > 0) else None
                 pdf_bytes, pr_out, f_desc = mpdf.gerar_caderno_executivo_pdf_a3(
                     dados, cfg, telhado_info=telhado_info, cortes_salvos=cortes_salvos, codigos_filtro=cods_filt
                 )
+                n_anex = 0
+                if mrcp_pdf is not None and hasattr(mrcp_pdf, "anexar_pranchas_selecionadas_ao_pdf"):
+                    pdf_bytes, n_anex = mrcp_pdf.anexar_pranchas_selecionadas_ao_pdf(pdf_bytes, dados, cfg)
+            tot_fls = len(pr_out) + n_anex
             st.session_state["caderno_pdf_a3_cache"] = {
                 "bytes": pdf_bytes,
                 "pranchas": pr_out,
+                "n_anexadas": n_anex,
+                "total_folhas": tot_fls,
                 "fonte": f_desc,
                 "nome_arq": f"CADERNO_EXECUTIVO_A3_{str(car.get('revisao', 'R00')).upper()}.pdf",
             }
-            st.toast(f"Caderno A3 pronto com {len(pr_out)} pranchas vetoriais!", icon="📑")
+            st.toast(f"Caderno A3 pronto com {tot_fls} pranchas vetoriais!", icon="📑")
 
         with cg2:
             if op_cods:
                 sel_indiv = st.selectbox("Ou gerar somente 1 prancha de teste:", op_cods, key="sel_prancha_teste_a3")
                 if st.button("📄 Gerar Somente Prancha Selecionada", use_container_width=True, key="btn_gerar_1_a3"):
                     cod_alvo = sel_indiv.split(" — ")[0].strip()
-                    pdf_1, pr_1, f_desc1 = mpdf.gerar_caderno_executivo_pdf_a3(
-                        dados, cfg, telhado_info=telhado_info, cortes_salvos=cortes_salvos, codigos_filtro=[cod_alvo]
-                    )
+                    with st.spinner(f"Renderizando prancha {cod_alvo}..."):
+                        pdf_1, pr_1, f_desc1 = mpdf.gerar_caderno_executivo_pdf_a3(
+                            dados, cfg, telhado_info=telhado_info, cortes_salvos=cortes_salvos, codigos_filtro=[cod_alvo]
+                        )
                     st.session_state["caderno_pdf_a3_cache"] = {
                         "bytes": pdf_1,
                         "pranchas": pr_1,
+                        "n_anexadas": 0,
+                        "total_folhas": len(pr_1),
                         "fonte": f_desc1,
                         "nome_arq": f"PRANCHA_{cod_alvo}_A3.pdf",
                     }
 
         cache_pdf = st.session_state.get("caderno_pdf_a3_cache")
         if cache_pdf and cache_pdf.get("bytes"):
+            tot_c = int(cache_pdf.get("total_folhas") or len(cache_pdf.get("pranchas") or []))
+            n_ax_c = int(cache_pdf.get("n_anexadas") or 0)
+            det_ax = f" ({len(cache_pdf.get('pranchas') or [])} base + {n_ax_c} detalhamentos anexos)" if n_ax_c > 0 else ""
             st.success(
-                f"✅ PDF A3 Vetorial pronto: **{len(cache_pdf['pranchas'])} prancha(s)** • "
+                f"✅ PDF A3 Vetorial pronto: **{tot_c} prancha(s)**{det_ax} • "
                 f"**{len(cache_pdf['bytes']) / 1024:.1f} KB** • Fonte: `{cache_pdf['fonte']}`"
             )
             st.download_button(
@@ -354,6 +366,7 @@ def renderizar_aba_caderno_executivo(
                 key="dl_caderno_pdf_a3_final",
             )
 
+            pdf_doc = None
             try:
                 import pypdfium2 as pdfium
                 pdf_doc = pdfium.PdfDocument(cache_pdf["bytes"])
@@ -361,8 +374,14 @@ def renderizar_aba_caderno_executivo(
                 if n_pg >= 1:
                     pg_idx = st.slider("Pré-visualizar folha gerada:", 1, n_pg, 1, key="sld_prev_pdf_a3") - 1
                     page = pdf_doc[pg_idx]
-                    pil_img = page.render(scale=1.4).to_pil()
-                    lbl_p = f"{cache_pdf['pranchas'][pg_idx]['codigo']} ({cache_pdf['pranchas'][pg_idx]['titulo']})" if pg_idx < len(cache_pdf['pranchas']) else "Prancha Anexa"
+                    pil_img = page.render(scale=1.25).to_pil()
+                    lbl_p = f"{cache_pdf['pranchas'][pg_idx]['codigo']} ({cache_pdf['pranchas'][pg_idx]['titulo']})" if pg_idx < len(cache_pdf['pranchas']) else "Prancha Anexa (Detalhamento 1:25 / Complementar)"
                     st.image(pil_img, caption=f"Prévia A3 — Folha {pg_idx + 1}/{n_pg}: {lbl_p}", use_container_width=True)
             except Exception:
                 st.caption("Abra o PDF baixado para visualizar as pranchas vetoriais em zoom infinito na escala real do A3.")
+            finally:
+                if pdf_doc is not None:
+                    try:
+                        pdf_doc.close()
+                    except Exception:
+                        pass
