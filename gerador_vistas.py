@@ -38,6 +38,7 @@ from motores import motor_orientacao_eletrica as morient
 from motores import motor_gesso_iluminacao as mgl
 from motores import motor_planta_refletida_teto as mrcp
 from motores import motor_caderno_rcp_pdf as mrcp_pdf
+from motores import motor_diagramacao_2d as mdiag
 from motores import motor_cftv as mcftv
 from motores import motor_hidraulica as mhidro
 from motores import motor_humanizacao as mhum
@@ -122,6 +123,8 @@ if "ultimo_cmd_rcp_proc" not in st.session_state:
     st.session_state.ultimo_cmd_rcp_proc = ""
 if "ultimo_cmd_cftv_proc" not in st.session_state:
     st.session_state.ultimo_cmd_cftv_proc = ""
+if "ultimo_cmd_diag_proc" not in st.session_state:
+    st.session_state.ultimo_cmd_diag_proc = ""
 if "versao_editor_cftv" not in st.session_state:
     st.session_state.versao_editor_cftv = 0
 if "versao_widgets_dxf" not in st.session_state:
@@ -1878,6 +1881,19 @@ if ok_cftv_2d:
     _limpar_cache_lotes()
     pproj.executar_autosave_pos_edicao(st.session_state, db)
     st.toast(msg_cftv_2d, icon="📹")
+    st.rerun()
+
+ok_diag_2d, msg_diag_2d, ult_diag = mdiag.processar_comando_diagramacao_2d(
+    dados,
+    st.session_state.get("bridge_diag_2d_input", ""),
+    st.session_state.get("ultimo_cmd_diag_proc", ""),
+)
+if ult_diag != st.session_state.get("ultimo_cmd_diag_proc", ""):
+    st.session_state.ultimo_cmd_diag_proc = ult_diag
+if ok_diag_2d:
+    _limpar_cache_lotes()
+    pproj.executar_autosave_pos_edicao(st.session_state, db)
+    st.toast(msg_diag_2d, icon="📐")
     st.rerun()
 
 # Cabeçalho White-Label do Escritório (Logo, Obra, Cliente, Revisão)
