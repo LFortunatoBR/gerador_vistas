@@ -3815,6 +3815,170 @@ def anexar_pranchas_selecionadas_ao_pdf(
     return pdf_base, 0
 
 
+
+
+def listar_pranchas_extras_previa(
+    dados: dict,
+    cfg_global: dict,
+    opcoes_rcp_pdf: dict | None = None,
+) -> list[dict]:
+    """
+    Lista todas as pranchas extras atualmente selecionadas na Matriz/Painel
+    (operação 100% em memória, sem gerar nenhum PDF) para alimentar a Pré-visualização Rápida.
+    """
+    opt = opcoes_rcp_pdf if isinstance(opcoes_rcp_pdf, dict) else (cfg_global.get("estado_ui", {}).get("caderno_rcp") or {})
+    filtros = obter_filtros_ambientes_por_disciplina(dados, cfg_global, opt)
+    itens: list[dict] = []
+
+    if opt.get("incluir_planta_rcp", True):
+        itens.append({"id": "rcp", "tipo": "rcp", "label": "EL-RCP-01 — Planta Geral RCP (Teto & Comandos)", "filtro": None, "arq": "EL_RCP_01_Planta_Geral.pdf"})
+    if opt.get("incluir_quadro_comandos", True):
+        itens.append({"id": "quadro", "tipo": "quadro", "label": "EL-RCP-02 — Quadro de Comandos & Teclas", "filtro": None, "arq": "EL_RCP_02_Quadro_Comandos.pdf"})
+
+    # Gesso Complexo
+    gessos_at = [g for g in (dados.get("gesso_complexo") or []) if isinstance(g, dict) and g.get("ativo", True)]
+    if opt.get("incluir_gesso_detalhe", False) and gessos_at:
+        ambs_g_f = filtros.get("gesso")
+        ambs_g_reais = list(dict.fromkeys(str(g.get("ambiente") or "Geral").strip() for g in gessos_at))
+        if isinstance(ambs_g_f, list):
+            ambs_g_reais = [a for a in ambs_g_reais if a in set(ambs_g_f)]
+        for i_g, nm_g in enumerate(ambs_g_reais, start=1):
+            itens.append({"id": f"ges_{i_g}", "tipo": "gesso", "label": f"ARQ-GES-{i_g:02d} — Gesso: {nm_g}", "filtro": [nm_g], "arq": f"ARQ_GES_{i_g:02d}_{nm_g.replace(' ', '_')}.pdf"})
+
+    # Hidráulica 1:25 por ambiente
+    if opt.get("incluir_hidro_detalhe_amb", False):
+        ambs_h = filtros.get("hidraulica")
+        lista_h = list(ambs_h) if isinstance(ambs_h, list) else [str(a["nome"]).strip() for a in (dados.get("ambientes") or []) if isinstance(a, dict) and a.get("nome")]
+        for i_h, nm_h in enumerate(lista_h, start=1):
+            itens.append({"id": f"hid_{i_h}", "tipo": "hidro", "label": f"HID-DET-{i_h:02d} — Hidráulica 1:25: {nm_h}", "filtro": [nm_h], "arq": f"HID_DET_{i_h:02d}_{nm_h.replace(' ', '_')}.pdf"})
+
+    # Elétrica 1:25 por ambiente
+    if opt.get("incluir_eletrica_detalhe_amb", False):
+        ambs_e = filtros.get("eletrica")
+        lista_e = list(ambs_e) if isinstance(ambs_e, list) else [str(a["nome"]).strip() for a in (dados.get("ambientes") or []) if isinstance(a, dict) and a.get("nome")]
+        for i_e, nm_e in enumerate(lista_e, start=1):
+            itens.append({"id": f"ele_{i_e}", "tipo": "eletrica", "label": f"ELE-DET-{i_e:02d} — Elétrica 1:25: {nm_e}", "filtro": [nm_e], "arq": f"ELE_DET_{i_e:02d}_{nm_e.replace(' ', '_')}.pdf"})
+
+    # Iluminação 1:25 por ambiente
+    if opt.get("incluir_iluminacao_detalhe_amb", False):
+        ambs_i = filtros.get("iluminacao")
+        lista_i = list(ambs_i) if isinstance(ambs_i, list) else [str(a["nome"]).strip() for a in (dados.get("ambientes") or []) if isinstance(a, dict) and a.get("nome")]
+        for i_i, nm_i in enumerate(lista_i, start=1):
+            itens.append({"id": f"ilu_{i_i}", "tipo": "iluminacao", "label": f"ILU-DET-{i_i:02d} — Iluminação 1:25: {nm_i}", "filtro": [nm_i], "arq": f"ILU_DET_{i_i:02d}_{nm_i.replace(' ', '_')}.pdf"})
+
+    # Escadas & Rampas
+    if opt.get("incluir_escadas_rampas_detalhe", False):
+        for idx_e, er in enumerate(dados.get("escadas") or [], start=1):
+            if isinstance(er, dict) and er.get("ativo", True):
+                eid = str(er.get("id") or f"ESC{idx_e:02d}")
+                itens.append({"id": f"er_{eid}", "tipo": "escada_rampa", "label": f"ARQ-ESC — {eid} ({er.get('nome', eid)})", "filtro": eid, "arq": f"ARQ_ESC_{eid}.pdf"})
+        for idx_r, rr in enumerate(dados.get("rampas") or [], start=1):
+            if isinstance(rr, dict) and rr.get("ativo", True):
+                rid = str(rr.get("id") or f"RMP{idx_r:02d}")
+                itens.append({"id": f"er_{rid}", "tipo": "escada_rampa", "label": f"ARQ-RMP — {rid} ({rr.get('nome', rid)})", "filtro": rid, "arq": f"ARQ_RMP_{rid}.pdf"})
+
+    # Estrutura & Terraplanagem (condicionais)
+    try:
+        from motores import motor_estrutura_fundacao as _mest_pv
+        if opt.get("incluir_estrutura_fundacao", True) and _mest_pv.etapa_estrutura_existe(dados, cfg_global):
+            itens.append({"id": "est", "tipo": "estrutura", "label": "EST-01/02 — Fundação & Estrutura (Fôrma + Memória)", "filtro": None, "arq": "EST_01_02_Fundacao_Estrutura.pdf"})
+    except Exception:
+        pass
+    try:
+        from motores import motor_terraplanagem as _mter_pv
+        if opt.get("incluir_terraplanagem", True) and _mter_pv.etapa_terraplanagem_existe(dados, cfg_global):
+            itens.append({"id": "ter", "tipo": "terraplanagem", "label": "TER-01 — Terraplanagem (Corte/Aterro + Perfil)", "filtro": None, "arq": "TER_01_Terraplanagem.pdf"})
+    except Exception:
+        pass
+
+    return itens
+
+
+def gerar_pdf_a3_prancha_extra_unica(
+    dados: dict,
+    cfg_global: dict,
+    item_previa: dict,
+    opcoes_rcp_pdf: dict | None = None,
+) -> bytes:
+    """Gera SOMENTE a prancha extra escolhida para pré-visualização rápida (1 folha isolada — ultra leve!)."""
+    opt = opcoes_rcp_pdf if isinstance(opcoes_rcp_pdf, dict) else (cfg_global.get("estado_ui", {}).get("caderno_rcp") or {})
+    tp = str(item_previa.get("tipo") or "")
+    flt = item_previa.get("filtro")
+
+    if tp == "rcp":
+        return gerar_pdf_a3_rcp_e_comandos(dados, cfg_global, opcoes_rcp_pdf={
+            **opt, "incluir_planta_rcp": True, "incluir_quadro_comandos": False, "incluir_gesso_detalhe": False,
+            "incluir_hidro_detalhe_amb": False, "incluir_eletrica_detalhe_amb": False, "incluir_iluminacao_detalhe_amb": False,
+            "incluir_escadas_rampas_detalhe": False, "incluir_estrutura_fundacao": False, "incluir_terraplanagem": False,
+        })
+    if tp == "quadro":
+        return gerar_pdf_a3_rcp_e_comandos(dados, cfg_global, opcoes_rcp_pdf={
+            **opt, "incluir_planta_rcp": False, "incluir_quadro_comandos": True, "incluir_gesso_detalhe": False,
+            "incluir_hidro_detalhe_amb": False, "incluir_eletrica_detalhe_amb": False, "incluir_iluminacao_detalhe_amb": False,
+            "incluir_escadas_rampas_detalhe": False, "incluir_estrutura_fundacao": False, "incluir_terraplanagem": False,
+        })
+    if tp == "gesso":
+        return gerar_pdf_a3_detalhamento_gesso(dados, cfg_global, ambiente_filtro=flt)
+    if tp == "hidro":
+        return gerar_pdf_a3_detalhamento_hidraulica(dados, cfg_global, ambientes_filtro=flt, escala_pref=str(opt.get("escala_hidro", "1:25")))
+    if tp == "eletrica":
+        return gerar_pdf_a3_detalhamento_eletrica_iluminacao(
+            dados, cfg_global, ambientes_filtro=flt, incluir_eletrica=True, incluir_iluminacao=False,
+            escala_eletrica=str(opt.get("escala_eletrica", "1:25")),
+        )
+    if tp == "iluminacao":
+        return gerar_pdf_a3_detalhamento_eletrica_iluminacao(
+            dados, cfg_global, ambientes_filtro=flt, incluir_eletrica=False, incluir_iluminacao=True,
+            escala_iluminacao=str(opt.get("escala_iluminacao", "1:25")),
+        )
+    if tp == "escada_rampa":
+        return gerar_pdf_a3_escadas_rampas(dados, cfg_global, filtro_id=str(flt) if flt else None, escala_pref=str(opt.get("escala_escadas", "1:25")))
+    if tp == "estrutura":
+        return gerar_pdf_a3_estrutura_fundacao(dados, cfg_global, escala_pref=str(opt.get("escala_estrutura", "Auto (Melhor Escala ABNT)")))
+    if tp == "terraplanagem":
+        return gerar_pdf_a3_terraplanagem(dados, cfg_global, escala_pref=str(opt.get("escala_terraplanagem", "Auto (Melhor Escala ABNT)")))
+    return b""
+
+
+def rasterizar_pagina_pdf_png(pdf_bytes: bytes, page_index: int = 0, scale: float = 1.25) -> tuple[bytes | None, int, str]:
+    """
+    Rasteriza APENAS 1 página do PDF em PNG (memória mínima) usando `pypdfium2`
+    e fecha o documento nativo imediatamente no bloco `finally`.
+    Retorna `(png_bytes_ou_None, total_paginas, mensagem_erro)`.
+    """
+    if not pdf_bytes:
+        return None, 0, "PDF vazio"
+    pdf_doc = None
+    try:
+        import pypdfium2 as pdfium
+        pdf_doc = pdfium.PdfDocument(pdf_bytes)
+        n_pg = len(pdf_doc)
+        if n_pg <= 0:
+            return None, 0, "PDF sem páginas"
+        idx_ok = max(0, min(n_pg - 1, int(page_index)))
+        pil_img = pdf_doc[idx_ok].render(scale=max(0.7, min(1.8, float(scale)))).to_pil()
+        out_img = io.BytesIO()
+        pil_img.save(out_img, format="PNG", optimize=True)
+        return out_img.getvalue(), n_pg, ""
+    except ImportError:
+        n_pg_fb = 0
+        try:
+            from pypdf import PdfReader as _PR
+            n_pg_fb = len(_PR(io.BytesIO(pdf_bytes)).pages)
+        except Exception:
+            pass
+        return None, n_pg_fb, "pypdfium2 não instalado no servidor (o download do PDF funciona normalmente)."
+    except Exception as exc:
+        return None, 0, f"Erro ao renderizar prévia: {exc}"
+    finally:
+        if pdf_doc is not None:
+            try:
+                pdf_doc.close()
+            except Exception:
+                pass
+
+
+
 def _renderizar_painel_rcp_caderno(st_mod, dados: dict, cfg_global: dict) -> dict:
     """
     Painel 100% leve e instantâneo de Ajuste Prévio do Caderno Executivo A3:
@@ -4056,10 +4220,60 @@ def _renderizar_painel_rcp_caderno(st_mod, dados: dict, cfg_global: dict) -> dic
                     "titulo": f"Elétrica & Iluminação 1:25 ({n_e_sel}/{n_i_sel})", "sig": sig_atual,
                 }
 
+            # Pré-visualização rápida de 1 prancha isolada (gera somente 1 folha sob demanda!)
+            itens_prev = listar_pranchas_extras_previa(dados, cfg_global, opt)
+            if itens_prev:
+                st_mod.markdown("**👁️ Pré-visualização Rápida (1 Prancha Isolada — Antes de Baixar o Pacote):**")
+                pv1, pv2, pv3 = st_mod.columns([2.2, 1.0, 0.55])
+                lbls_pv = [it["label"] for it in itens_prev]
+                idx_pv_sel = pv1.selectbox(
+                    "Escolha a prancha extra p/ conferir:",
+                    range(len(itens_prev)),
+                    format_func=lambda k: lbls_pv[k],
+                    label_visibility="collapsed",
+                    key="sel_previa_prancha_extra_a3",
+                )
+                if pv2.button("👁️ Pré-visualizar Prancha", use_container_width=True, key="btn_prev_1_prancha_extra"):
+                    it_sel = itens_prev[idx_pv_sel]
+                    with st_mod.spinner(f"Renderizando prévia rápida: {it_sel['label']}..."):
+                        b_one = gerar_pdf_a3_prancha_extra_unica(dados, cfg_global, it_sel, opt)
+                    st_mod.session_state["caderno_rcp_previa_unica"] = {
+                        "bytes": b_one, "label": it_sel["label"], "arq": it_sel["arq"], "sig": sig_atual,
+                    }
+                if st_mod.session_state.get("caderno_rcp_previa_unica") and pv3.button("✖ Fechar", use_container_width=True, key="btn_close_prev_1_extra"):
+                    st_mod.session_state["caderno_rcp_previa_unica"] = None
+                    st_mod.rerun()
+
+                prev_u = st_mod.session_state.get("caderno_rcp_previa_unica")
+                if isinstance(prev_u, dict) and prev_u.get("bytes"):
+                    pg_u = 0
+                    png_u, n_pg_u, err_u = rasterizar_pagina_pdf_png(prev_u["bytes"], page_index=0, scale=1.25)
+                    if n_pg_u > 1:
+                        pg_u = st_mod.slider("Folha da prévia:", 1, n_pg_u, 1, key="sld_prev_unica_extra") - 1
+                        if pg_u > 0:
+                            png_u, n_pg_u, err_u = rasterizar_pagina_pdf_png(prev_u["bytes"], page_index=pg_u, scale=1.25)
+                    if png_u:
+                        st_mod.image(
+                            png_u,
+                            caption=f"👁️ Prévia A3 — {prev_u['label']} (Folha {pg_u + 1}/{n_pg_u} • {len(prev_u['bytes']) / 1024:.1f} KB)",
+                            use_container_width=True,
+                        )
+                    elif err_u:
+                        st_mod.caption(f"ℹ️ {err_u}")
+                    st_mod.download_button(
+                        f"⬇️ Baixar Só Esta Prancha ({prev_u['arq']})",
+                        data=prev_u["bytes"],
+                        file_name=prev_u["arq"],
+                        mime="application/pdf",
+                        use_container_width=True,
+                        key="dl_prev_unica_extra_pdf",
+                    )
+
             cache_av = st_mod.session_state.get("caderno_rcp_avulso_cache")
             if isinstance(cache_av, dict) and cache_av.get("bytes"):
                 aviso_desat = " ⚠️ *(opções alteradas — clique em Gerar novamente p/ atualizar)*" if cache_av.get("sig") != sig_atual else ""
-                st_mod.download_button(
+                cd_a, cd_b = st_mod.columns([2.2, 1.0])
+                cd_a.download_button(
                     f"⬇️ Baixar {cache_av['titulo']} ({len(cache_av['bytes']) / 1024:.1f} KB)",
                     data=cache_av["bytes"],
                     file_name=cache_av["nome"],
@@ -4068,8 +4282,24 @@ def _renderizar_painel_rcp_caderno(st_mod, dados: dict, cfg_global: dict) -> dic
                     use_container_width=True,
                     key="dl_caderno_rcp_avulso_ready",
                 )
+                ver_pac = cd_b.toggle("👁️ Folhear Pacote", value=False, key="tog_prev_pacote_extra")
                 if aviso_desat:
                     st_mod.caption(aviso_desat)
+                if ver_pac:
+                    png_p0, n_pg_p, err_p = rasterizar_pagina_pdf_png(cache_av["bytes"], page_index=0, scale=1.2)
+                    if n_pg_p >= 1:
+                        pg_sel_p = st_mod.slider("Folha do pacote gerado:", 1, n_pg_p, 1, key="sld_prev_pacote_extra") - 1 if n_pg_p > 1 else 0
+                        png_p = png_p0 if pg_sel_p == 0 else rasterizar_pagina_pdf_png(cache_av["bytes"], page_index=pg_sel_p, scale=1.2)[0]
+                        if png_p:
+                            st_mod.image(
+                                png_p,
+                                caption=f"👁️ {cache_av['titulo']} — Folha {pg_sel_p + 1}/{n_pg_p}",
+                                use_container_width=True,
+                            )
+                        elif err_p:
+                            st_mod.caption(f"ℹ️ {err_p}")
+                    elif err_p:
+                        st_mod.caption(f"ℹ️ {err_p}")
         else:
             st_mod.info("Marque ao menos uma prancha e um ambiente acima para anexar pranchas extras ao Caderno Executivo PDF (A3).")
 
