@@ -989,6 +989,9 @@ def desenhar_prancha_rcp_no_canvas(
 
     if mostrar_cmd:
         for il in ilum_ativas:
+            tr_pai_pdf = ilum_map.get(str(il.get("trilho_id") or "")) if not mrcp.eh_trilho_magnetico(il) else None
+            if tr_pai_pdf is not None and (tr_pai_pdf.get("interruptores_ids") or []):
+                continue  # Retorno já chega diretamente ao Trilho Magnético Eletrificado
             cor_c = _hex_to_rl_color(_cor_tecla_pdf(il.get("tecla_comando", "")))
             tl = str(il.get("tipo_ligacao") or "")
             tag = "3W" if "Three-Way" in tl else ("4W" if "Four-Way" in tl else ("SÉRIE" if "Série" in tl else ""))
@@ -3232,6 +3235,9 @@ def desenhar_pranchas_iluminacao_ambientes_no_canvas(
         il_map_a = {il["id"]: il for il in ilums_amb}
         ints_locais_ids = set()
         for il in ilums_amb:
+            tr_pai_amb = il_map_a.get(str(il.get("trilho_id") or "")) if not mrcp.eh_trilho_magnetico(il) else None
+            if tr_pai_amb is not None and (tr_pai_amb.get("interruptores_ids") or []):
+                continue  # Retorno já chega diretamente ao Trilho Magnético Eletrificado
             cor_c = _hex_to_rl_color(_cor_tecla_pdf(il.get("tecla_comando", "")))
             tecla_s = str(il.get("tecla_comando") or "").strip()
             ant_id = str(il.get("serie_anterior_id") or "").strip()

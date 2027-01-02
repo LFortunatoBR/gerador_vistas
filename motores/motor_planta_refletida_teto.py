@@ -309,6 +309,14 @@ def eh_trilho_magnetico(il: dict) -> bool:
     return eh_modelo_trilho_magnetico(str(il.get("modelo") or ""))
 
 
+def eh_modelo_luminaria_para_trilho(modelo: str) -> bool:
+    """Retorna True para módulos/spots/pendentes específicos de trilho magnético eletrificado."""
+    mu = _norm(modelo)
+    if eh_modelo_trilho_magnetico(modelo):
+        return False
+    return ("TRILHO" in mu) or ("MAGNET" in mu and "48V" in mu)
+
+
 def classificar_subtipo_luminaria(modelo: str, linear: bool = False) -> str:
     mu = _norm(modelo)
     if eh_modelo_trilho_magnetico(modelo):
@@ -566,6 +574,11 @@ def atualizar_vertices_perfil_led(
     if len(pts_ok) >= 3:
         l2 = math.hypot(pts_ok[2][0] - pts_ok[1][0], pts_ok[2][1] - pts_ok[1][1])
         alvo["lado_b_m"] = round(l2, 2)
+    if eh_trilho_magnetico(alvo):
+        for _il_att in dados.get("iluminacao", []):
+            if _il_att.get("ativo", True) and not eh_trilho_magnetico(_il_att) and str(_il_att.get("trilho_id") or "") == str(alvo["id"]):
+                _s_old = _il_att.get("trilho_dist_m")
+                encaixar_luminaria_em_trilho(dados, _il_att["id"], alvo["id"], dist_m=float(_s_old) if _s_old is not None else None)
     return True, f"📐 {il_id} atualizado com {len(pts_ok)} vértices exatos ({alvo['formato_perfil']} • {alvo['comprimento_m']:.2f} m)!"
 
 
@@ -580,7 +593,7 @@ MODELO_TRILHO_SOBREPOR = "Trilho Magnético Eletrificado 48V (Sobrepor — Sem E
 
 
 def listar_trilhos_magneticos(dados: dict) -> list[dict]:
-    """Retorna todos os trilhos magnéticos eletrificados ativos com seus comprimentos e luminárias encaixadas."""
+    """Retorna todos os trilhos magnéticos eletrificados ativos com circuito, interruptores, estado ON/OFF e luminárias conectadas."""
     out = []
     ilums = [x for x in (dados.get("iluminacao") or []) if isinstance(x, dict) and x.get("ativo", True)]
     for tr in ilums:
@@ -588,7 +601,9 @@ def listar_trilhos_magneticos(dados: dict) -> list[dict]:
             continue
         segs = obter_segmentos_perfil_led(tr)
         comp_tot = round(sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in segs), 3)
-        lums_no_trilho = [x["id"] for x in ilums if not eh_trilho_magnetico(x) and str(x.get("trilho_id") or "") == str(tr["id"])]
+        lums_objs = [x for x in ilums if not eh_trilho_magnetico(x) and str(x.get("trilho_id") or "") == str(tr["id"])]
+        lums_no_trilho = [str(x["id"]) for x in lums_objs]
+        pot_tot = round(sum(float(x.get("potencia_w", 0.0)) * max(1, int(x.get("qtd_no_ponto", 1) or 1)) for x in lums_objs), 1)
         out.append({
             "id": str(tr["id"]),
             "modelo": str(tr.get("modelo") or MODELO_TRILHO_EMBUTIR),
@@ -598,9 +613,142 @@ def listar_trilhos_magneticos(dados: dict) -> list[dict]:
             "altura_z": float(tr.get("altura_z", 2.70)),
             "quadro_id": str(tr.get("quadro_id") or "QDG"),
             "circuito": str(tr.get("circuito") or "IL01"),
+            "tecla_comando": str(tr.get("tecla_comando") or "").strip(),
+            "tipo_ligacao": str(tr.get("tipo_ligacao") or OPCOES_TIPO_LIGACAO_ILUM[0]),
+            "interruptores_ids": list(tr.get("interruptores_ids") or []),
+            "ligada": bool(tr.get("ligada", True)),
+            "potencia_total_w": pot_tot,
+            "qtd_luminarias": len(lums_no_trilho),
             "luminarias_ids": lums_no_trilho,
         })
     return out
+
+
+def sincronizar_luminarias_de_trilhos(dados: dict) -> int:
+    """
+    Garante que toda luminária conectada a um Trilho Magnético Eletrificado (`il['trilho_id']`)
+    fique automaticamente atrelada ao circuito (`quadro_id`, `circuito`), comando (`tecla_comando`,
+    `tipo_ligacao`, `interruptores_ids`) e estado ON/OFF (`ligada`) do trilho em que está encaixada.
+    """
+    ilums = [x for x in (dados.get("iluminacao") or []) if isinstance(x, dict)]
+    trilhos_map = {
+        str(x.get("id") or ""): x
+        for x in ilums
+        if x.get("ativo", True) and eh_trilho_magnetico(x)
+    }
+
+    for x in ilums:
+        x.setdefault("ligada", True)
+
+    sincronizadas = 0
+    for il in ilums:
+        if eh_trilho_magnetico(il):
+            il["trilho_id"] = ""
+            il["trilho_dist_m"] = None
+            continue
+        tr_id = str(il.get("trilho_id") or "").strip()
+        if not tr_id:
+            continue
+        tr = trilhos_map.get(tr_id)
+        if tr is None:
+            il["trilho_id"] = ""
+            il["trilho_dist_m"] = None
+            continue
+
+        il["quadro_id"] = str(tr.get("quadro_id") or "QDG").strip() or "QDG"
+        il["circuito"] = str(tr.get("circuito") or "IL01").strip().upper() or "IL01"
+        il["tecla_comando"] = str(tr.get("tecla_comando") or "").strip()
+        il["tipo_ligacao"] = str(tr.get("tipo_ligacao") or OPCOES_TIPO_LIGACAO_ILUM[0])
+        il["interruptores_ids"] = list(tr.get("interruptores_ids") or [])
+        il["serie_anterior_id"] = ""
+        il["ligada"] = bool(tr.get("ligada", True))
+        if tr.get("ambiente") and not str(il.get("ambiente") or "").strip():
+            il["ambiente"] = str(tr.get("ambiente"))
+        sincronizadas += 1
+    return sincronizadas
+
+
+def acionar_interruptor_rcp(
+    dados: dict,
+    interruptor_id: str = "",
+    tecla: str = "",
+    trilho_id: str = "",
+    estado: bool | None = None,
+) -> tuple[bool, str, bool]:
+    """
+    Liga ou desliga as luminárias e trilhos magnéticos comandados por um interruptor (ou tecla / trilho).
+    Ao acionar um interruptor ligado a um Trilho Magnético Eletrificado, o trilho e TODAS as luminárias
+    conectadas a ele ligam ou desligam juntas!
+    Retorna `(alterou, mensagem, novo_estado_ligada)`.
+    """
+    normalizar_campos_rcp_iluminacao(dados)
+    ilums_at = [x for x in (dados.get("iluminacao") or []) if isinstance(x, dict) and x.get("ativo", True)]
+    iid = str(interruptor_id or "").strip()
+    tk = str(tecla or "").strip().lower()
+    tid = str(trilho_id or "").strip()
+
+    alvos = []
+    if tid:
+        for il in ilums_at:
+            if str(il.get("id") or "") == tid or str(il.get("trilho_id") or "") == tid:
+                alvos.append(il)
+    elif iid:
+        trilhos_acionados = set()
+        for il in ilums_at:
+            ints_il = [str(z) for z in (il.get("interruptores_ids") or [])]
+            if iid not in ints_il:
+                continue
+            if tk and str(il.get("tecla_comando") or "").strip().lower() != tk:
+                continue
+            alvos.append(il)
+            if eh_trilho_magnetico(il):
+                trilhos_acionados.add(str(il.get("id") or ""))
+        if trilhos_acionados:
+            ids_ja = {str(x.get("id")) for x in alvos}
+            for il in ilums_at:
+                if str(il.get("trilho_id") or "") in trilhos_acionados and str(il.get("id")) not in ids_ja:
+                    alvos.append(il)
+                    ids_ja.add(str(il.get("id")))
+    elif tk:
+        for il in ilums_at:
+            if str(il.get("tecla_comando") or "").strip().lower() == tk:
+                alvos.append(il)
+
+    if not alvos:
+        alvo_desc = tid or iid or tk or "seleção"
+        return False, f"Nenhuma luminária ou trilho magnético vinculado a {alvo_desc}.", True
+
+    if estado is None:
+        alguma_ligada = any(bool(x.get("ligada", True)) for x in alvos)
+        novo_st = not alguma_ligada
+    else:
+        novo_st = bool(estado)
+
+    for il in alvos:
+        il["ligada"] = novo_st
+
+    sincronizar_luminarias_de_trilhos(dados)
+
+    n_trilhos = sum(1 for x in alvos if eh_trilho_magnetico(x))
+    n_lums = sum(1 for x in alvos if not eh_trilho_magnetico(x))
+    acao_txt = "LIGADAS" if novo_st else "DESLIGADAS"
+    icone = "💡" if novo_st else "🌑"
+    orig_txt = f"Trilho {tid}" if tid else (f"Interruptor {iid}" + (f" [{tecla}]" if tecla else ""))
+    det_tr = f" ({n_trilhos} trilho(s) + {n_lums} luminária(s))" if n_trilhos else f" ({n_lums} luminária(s))"
+    return True, f"{icone} {orig_txt}: {acao_txt}{det_tr}!", novo_st
+
+
+def definir_estado_todos_interruptores(dados: dict, ligada: bool) -> tuple[bool, str]:
+    """Liga ou desliga todas as luminárias e trilhos magnéticos ativos do projeto."""
+    normalizar_campos_rcp_iluminacao(dados)
+    st_b = bool(ligada)
+    qtd = 0
+    for il in dados.get("iluminacao") or []:
+        if isinstance(il, dict) and il.get("ativo", True):
+            il["ligada"] = st_b
+            qtd += 1
+    sincronizar_luminarias_de_trilhos(dados)
+    return qtd > 0, (f"☀️ Todas as {qtd} luminárias/trilhos foram LIGADAS!" if st_b else f"🌑 Todas as {qtd} luminárias/trilhos foram DESLIGADAS!")
 
 
 def obter_ponto_e_angulo_no_trilho(trilho: dict, dist_m: float) -> tuple[float, float, float, float]:
@@ -722,9 +870,21 @@ def encaixar_luminaria_em_trilho(
     il["altura_z"] = round(z_tr - 0.03, 2) if eh_sobr else round(z_tr, 2)
     il["trilho_id"] = str(tr["id"])
     il["trilho_dist_m"] = s_pos
+    il["quadro_id"] = str(tr.get("quadro_id") or "QDG").strip() or "QDG"
+    il["circuito"] = str(tr.get("circuito") or "IL01").strip().upper() or "IL01"
+    il["tecla_comando"] = str(tr.get("tecla_comando") or "").strip()
+    il["tipo_ligacao"] = str(tr.get("tipo_ligacao") or OPCOES_TIPO_LIGACAO_ILUM[0])
+    il["interruptores_ids"] = list(tr.get("interruptores_ids") or [])
+    il["serie_anterior_id"] = ""
+    il["ligada"] = bool(tr.get("ligada", True))
     if tr.get("ambiente") and not il.get("ambiente"):
         il["ambiente"] = tr["ambiente"]
-    return True, f"🧲 {il_id} encaixada no trilho {trilho_id} em s={s_pos:.2f}m ({nx:.2f}, {ny:.2f})!"
+    if not str(il.get("obs") or "").strip():
+        il["obs"] = f"No trilho {tr['id']} ({tr.get('montagem_trilho', 'Embutir')})"
+    sincronizar_luminarias_de_trilhos(dados)
+    sincronizar_comandos_nos_interruptores(dados)
+    ints_txt = f" • Int: {','.join(il['interruptores_ids'])}" if il["interruptores_ids"] else ""
+    return True, f"🧲 {il_id} ligada ao trilho {trilho_id} em s={s_pos:.2f}m • Circuito {il['quadro_id']}/{il['circuito']}{ints_txt}!"
 
 
 def inserir_luminarias_no_trilho(
@@ -771,11 +931,12 @@ def inserir_luminarias_no_trilho(
     eh_sobr = "SOBREPOR" in _norm(tr.get("modelo", ""))
     z_tr = float(tr.get("altura_z", 2.70))
     z_lum = round(z_tr - 0.03, 2) if eh_sobr else round(z_tr, 2)
-    q_use = str(quadro_id or tr.get("quadro_id") or "QDG").strip() or "QDG"
-    c_use = str(circuito or tr.get("circuito") or "IL01").strip().upper() or "IL01"
+    q_use = str(tr.get("quadro_id") or quadro_id or "QDG").strip() or "QDG"
+    c_use = str(tr.get("circuito") or circuito or "IL01").strip().upper() or "IL01"
     amb_use = str(tr.get("ambiente") or "")
     tecla_tr = str(tr.get("tecla_comando") or "").strip()
     ints_tr = list(tr.get("interruptores_ids") or [])
+    ligada_tr = bool(tr.get("ligada", True))
 
     nums = []
     for x in dados.get("iluminacao", []):
@@ -816,12 +977,14 @@ def inserir_luminarias_no_trilho(
             "tipo_ligacao": str(tr.get("tipo_ligacao") or OPCOES_TIPO_LIGACAO_ILUM[0]),
             "interruptores_ids": list(ints_tr),
             "serie_anterior_id": "",
+            "ligada": ligada_tr,
             "trilho_id": str(tr["id"]),
             "trilho_dist_m": round(float(s_pos), 3),
             "obs": f"No trilho {tr['id']} ({tr.get('montagem_trilho', 'Embutir')})",
         })
         criadas.append(novo_id)
 
+    sincronizar_luminarias_de_trilhos(dados)
     sincronizar_comandos_nos_interruptores(dados)
     return True, f"🧲 {len(criadas)} luminária(s) ({', '.join(criadas)}) posicionada(s) seguindo o trilho {trilho_id}!"
 
@@ -1071,6 +1234,8 @@ def normalizar_campos_rcp_iluminacao(dados: dict) -> None:
             il["pontos_path"] = []
             il["fechado"] = False
             il["formato_perfil"] = ""
+        il.setdefault("ligada", True)
+    sincronizar_luminarias_de_trilhos(dados)
 
 
 def _contar_teclas_funcao_el(el: dict) -> int:
@@ -1309,12 +1474,18 @@ def salvar_teclas_caixa_interruptor(
             "luminarias_ids": [],
         }]
 
-    # 1. Remove el_id de luminárias que anteriormente estavam ligadas a esta caixa e foram desmarcadas
+    trilhos_sel_caixa = {lid for lid in todos_lums_da_caixa if lid in ilums_por_id and eh_trilho_magnetico(ilums_por_id[lid])}
+    if trilhos_sel_caixa:
+        for il_c in ilums_por_id.values():
+            if not eh_trilho_magnetico(il_c) and str(il_c.get("trilho_id") or "") in trilhos_sel_caixa:
+                todos_lums_da_caixa.add(il_c["id"])
+
+    # 1. Remove el_id de luminárias/trilhos que anteriormente estavam ligados a esta caixa e foram desmarcados
     for il in ilums_por_id.values():
         if el_id in (il.get("interruptores_ids") or []) and il["id"] not in todos_lums_da_caixa:
             il["interruptores_ids"] = [x for x in il["interruptores_ids"] if x != el_id]
 
-    # 2. Aplica a configuração individual de CADA interruptor (Quadro, Circuito, Tecla, Tipo, Parceiros) nas suas luminárias
+    # 2. Aplica a configuração individual de CADA interruptor (Quadro, Circuito, Tecla, Tipo, Parceiros) nos seus trilhos e luminárias
     qtd_vinculadas = 0
     for sl in slots_limpos:
         if not sl["luminarias_ids"]:
@@ -1334,6 +1505,8 @@ def salvar_teclas_caixa_interruptor(
             il["serie_anterior_id"] = ant_id if (eh_serie and idx_l > 0) else ""
             ant_id = lid
             qtd_vinculadas += 1
+
+    sincronizar_luminarias_de_trilhos(dados)
 
     # 3. Grava a configuração completa por interruptor dentro da caixa elétrica (persiste no Neon e .bim.json!)
     el_alvo["teclas_config"] = slots_limpos
@@ -2031,6 +2204,7 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
             else:
                 alvo["trilho_id"] = ""
                 alvo["trilho_dist_m"] = None
+        sincronizar_luminarias_de_trilhos(dados)
         sincronizar_comandos_nos_interruptores(dados)
         return True, f"{'🧲' if eh_trilho else '💡'} {iid} ({alvo['modelo']}) atualizado na Planta Refletida de Teto!", raw_json
 
@@ -2068,18 +2242,29 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
         trilho_snap_s = None
         qdr_ins = "QDG"
         circ_ins = "IL01"
+        tecla_ins = ""
+        tlig_ins = OPCOES_TIPO_LIGACAO_ILUM[0]
+        ints_ins = []
+        ligada_ins = True
         obs_ins = ""
 
-        # Se estiver inserindo uma luminária normal perto de um Trilho Magnético (<= 0,28m), encaixa automaticamente seguindo o trilho!
-        if not eh_tr_n and not eh_lin:
+        tr_req_hud = str(cmd.get("trilho_id") or "").strip()
+        if not eh_tr_n and not eh_lin and tr_req_hud != "__NENHUM__":
             melhor_pr = None
             melhor_tr = None
-            for tr_c in dados.get("iluminacao", []):
-                if tr_c.get("ativo", True) and eh_trilho_magnetico(tr_c):
-                    pr = projetar_ponto_no_trilho(tr_c, cx, cy)
-                    if pr["dist_ao_trilho_m"] <= 0.28 and (melhor_pr is None or pr["dist_ao_trilho_m"] < melhor_pr["dist_ao_trilho_m"]):
-                        melhor_pr = pr
-                        melhor_tr = tr_c
+            if tr_req_hud and tr_req_hud != "__AUTO__":
+                tr_exp = next((t for t in dados.get("iluminacao", []) if t.get("ativo", True) and eh_trilho_magnetico(t) and str(t["id"]) == tr_req_hud), None)
+                if tr_exp is not None:
+                    melhor_tr = tr_exp
+                    melhor_pr = projetar_ponto_no_trilho(tr_exp, cx, cy)
+            else:
+                raio_snap = 0.75 if eh_modelo_luminaria_para_trilho(mod_n) else 0.35
+                for tr_c in dados.get("iluminacao", []):
+                    if tr_c.get("ativo", True) and eh_trilho_magnetico(tr_c):
+                        pr = projetar_ponto_no_trilho(tr_c, cx, cy)
+                        if pr["dist_ao_trilho_m"] <= raio_snap and (melhor_pr is None or pr["dist_ao_trilho_m"] < melhor_pr["dist_ao_trilho_m"]):
+                            melhor_pr = pr
+                            melhor_tr = tr_c
             if melhor_pr is not None and melhor_tr is not None:
                 cx, cy = melhor_pr["x"], melhor_pr["y"]
                 rot_ins = melhor_pr["rot_deg"]
@@ -2091,11 +2276,16 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
                     amb_nome = melhor_tr["ambiente"]
                 qdr_ins = str(melhor_tr.get("quadro_id") or "QDG")
                 circ_ins = str(melhor_tr.get("circuito") or "IL01")
-                obs_ins = f"No trilho {trilho_snap_id}"
+                tecla_ins = str(melhor_tr.get("tecla_comando") or "").strip()
+                tlig_ins = str(melhor_tr.get("tipo_ligacao") or OPCOES_TIPO_LIGACAO_ILUM[0])
+                ints_ins = list(melhor_tr.get("interruptores_ids") or [])
+                ligada_ins = bool(melhor_tr.get("ligada", True))
+                obs_ins = f"No trilho {trilho_snap_id} ({melhor_tr.get('montagem_trilho', 'Embutir')})"
 
         dados["iluminacao"].append({
             "id": novo_id,
             "ativo": True,
+            "ligada": ligada_ins,
             "modelo": mod_n,
             "subtipo": sub,
             "emite_luz": not eh_tr_n,
@@ -2114,15 +2304,18 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
             "fluxo_lm": 0.0 if eh_tr_n else float(spec_n.get("fluxo_lm", 800.0)),
             "tensao": "48V" if eh_tr_n else str(spec_n.get("tensao", "Bivolt")),
             "temp_cor": "N/A (Trilho Eletrificado)" if eh_tr_n else str(spec_n.get("temp_cor", "3000K (Branco Quente)")),
-            "tecla_comando": "",
-            "tipo_ligacao": OPCOES_TIPO_LIGACAO_ILUM[0],
-            "interruptores_ids": [],
+            "tecla_comando": tecla_ins,
+            "tipo_ligacao": tlig_ins,
+            "interruptores_ids": list(ints_ins),
             "serie_anterior_id": "",
             "trilho_id": trilho_snap_id,
             "trilho_dist_m": trilho_snap_s,
             "obs": obs_ins,
         })
-        suf_tr = f" (encaixada no trilho {trilho_snap_id} em s={trilho_snap_s:.2f}m)" if trilho_snap_id else ""
+        if trilho_snap_id:
+            sincronizar_luminarias_de_trilhos(dados)
+            sincronizar_comandos_nos_interruptores(dados)
+        suf_tr = f" (ligada ao trilho {trilho_snap_id} • {qdr_ins}/{circ_ins}" + (f" • Int: {','.join(ints_ins)}" if ints_ins else "") + ")" if trilho_snap_id else ""
         return True, f"{'🧲' if (eh_tr_n or trilho_snap_id) else '💡'} {novo_id} ({mod_n}) inserida em ({cx:.2f}, {cy:.2f}){suf_tr}!", raw_json
 
     if acao == "ADD_LED_PATH_RCP":
@@ -2229,6 +2422,22 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
         )
         return ok_sr, msg_sr, raw_json
 
+    if acao == "TOGGLE_SWITCH_RCP":
+        est_cmd = cmd.get("estado")
+        est_val = None if est_cmd is None else bool(est_cmd)
+        ok_tg, msg_tg, _ = acionar_interruptor_rcp(
+            dados,
+            interruptor_id=str(cmd.get("interruptor_id") or ""),
+            tecla=str(cmd.get("tecla") or ""),
+            trilho_id=str(cmd.get("trilho_id") or ""),
+            estado=est_val,
+        )
+        return ok_tg, msg_tg, raw_json
+
+    if acao == "SET_ALL_LIGHTS_RCP":
+        ok_al, msg_al = definir_estado_todos_interruptores(dados, bool(cmd.get("ligada", True)))
+        return ok_al, msg_al, raw_json
+
     if acao == "BATCH_EDIT_ILU_RCP":
         ids_lote = list(dict.fromkeys(str(x).strip() for x in (cmd.get("ids") or []) if str(x).strip()))
         ok_be, msg_be = editar_luminarias_em_lote(dados, ids_lote, cmd)
@@ -2253,6 +2462,7 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
     if acao == "DEL_ILU_RCP":
         iid = str(cmd.get("id") or "")
         dados["iluminacao"] = [x for x in dados["iluminacao"] if x["id"] != iid]
+        sincronizar_luminarias_de_trilhos(dados)
         sincronizar_comandos_nos_interruptores(dados)
         return True, f"🗑️ Luminária {iid} removida!", raw_json
 
@@ -2367,8 +2577,9 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
             il["serie_anterior_id"] = ant_id if (eh_serie and idx_i > 0) else ""
             ant_id = il["id"]
 
+        sincronizar_luminarias_de_trilhos(dados)
         sincronizar_comandos_nos_interruptores(dados)
-        return True, f"🔗 Interruptor(es) {', '.join(ints_sel) or '—'} vinculados a {len(alvos)} luminária(s) [{tecla}] ({tipo_l})!", raw_json
+        return True, f"🔗 Interruptor(es) {', '.join(ints_sel) or '—'} vinculados a {len(alvos)} item(ns) [{tecla}] ({tipo_l})!", raw_json
 
     if acao == "MOVE_ILU_RCP":
         iid = str(cmd.get("id") or "")
@@ -2856,8 +3067,11 @@ def exportar_planta_refletida_teto_dxf(dados: dict, cfg_global: dict | None = No
         att_cmd = {"layer": "ARQ_RCP_COMANDOS"}
         if tem_dash:
             att_cmd["linetype"] = "DASHED"
+        tr_pai_dxf = ilum_map.get(str(il.get("trilho_id") or "")) if not eh_trilho_magnetico(il) else None
         ant_s = ilum_map.get(str(il.get("serie_anterior_id") or ""))
-        if ant_s:
+        if tr_pai_dxf is not None and (tr_pai_dxf.get("interruptores_ids") or []):
+            pass
+        elif ant_s:
             msp.add_line((float(ant_s["cx"]), float(ant_s["cy"])), (x, y), dxfattribs=att_cmd)
         else:
             for iid_int in (il.get("interruptores_ids") or []):
@@ -3117,8 +3331,15 @@ def aplicar_ligacao_grupo_luminarias(
         alterados += 1
 
     if alterados > 0:
+        sincronizar_luminarias_de_trilhos(dados)
+        trilhos_no_grp = {lid for lid in lums_ok if lid in por_id and eh_trilho_magnetico(por_id[lid])}
+        lums_exp = list(lums_ok)
+        if trilhos_no_grp:
+            for _ilx in dados.get("iluminacao", []):
+                if _ilx.get("ativo", True) and str(_ilx.get("trilho_id") or "") in trilhos_no_grp and _ilx["id"] not in lums_exp:
+                    lums_exp.append(_ilx["id"])
         _sincronizar_teclas_config_por_grupo(
-            dados, ints_ok, lums_ok, tecla, tl, quadro_ef or "QDG", circuito_ef or "IL01"
+            dados, ints_ok, lums_exp, tecla, tl, quadro_ef or "QDG", circuito_ef or "IL01"
         )
         sincronizar_comandos_nos_interruptores(dados)
 
@@ -3302,6 +3523,16 @@ def editar_luminarias_em_lote(
                         sl["quadro_id"] = q_n
                         sl["circuito"] = c_n
 
+    tr_lote_id = str(cfg_lote.get("trilho_id") or "").strip()
+    if tr_lote_id and tr_lote_id != "__MANTER__" and not eh_modelo_trilho_magnetico(mod_n):
+        for lid_l in ids_aplicados:
+            if tr_lote_id == "__NENHUM__":
+                por_id[lid_l]["trilho_id"] = ""
+                por_id[lid_l]["trilho_dist_m"] = None
+            else:
+                encaixar_luminaria_em_trilho(dados, lid_l, tr_lote_id, dist_m=None)
+
+    sincronizar_luminarias_de_trilhos(dados)
     sincronizar_comandos_nos_interruptores(dados)
     return True, (
         f"🛠️ {len(ids_aplicados)} luminária(s) atualizada(s) em lote ({mod_n} • {q_n}/{c_n} • "

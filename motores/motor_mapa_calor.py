@@ -34,7 +34,7 @@ def assinatura_mapa_calor(dados: dict, bio: dict, modo_extra: str = "") -> str:
         "amb": [(a.get("nome"), a.get("bounds"), a.get("nivel_piso"), a.get("altura_gesso"), a.get("tem_gesso")) for a in dados.get("ambientes", [])],
         "int_fis": [(g.get("id"), g.get("nome"), g.get("ambientes"), g.get("ativo"), g.get("ignorar_divisoria")) for g in (dados.get("integracoes_fisicas") or []) if isinstance(g, dict)],
         "esq": [(e.get("id"), e.get("ativa"), e.get("tipo"), e.get("p1_vao"), e.get("p2_vao"), e.get("altura"), e.get("peitoril")) for e in dados.get("esquadrias", [])],
-        "ilu": [(i.get("id"), i.get("ativo"), i.get("cx"), i.get("cy"), i.get("altura_z"), i.get("fluxo_lm"), i.get("potencia_w"), i.get("qtd_no_ponto"), i.get("linear"), i.get("comprimento_m"), i.get("rotacao_graus"), i.get("modelo")) for i in dados.get("iluminacao", [])],
+        "ilu": [(i.get("id"), i.get("ativo"), i.get("ligada", True), i.get("trilho_id", ""), i.get("cx"), i.get("cy"), i.get("altura_z"), i.get("fluxo_lm"), i.get("potencia_w"), i.get("qtd_no_ponto"), i.get("linear"), i.get("comprimento_m"), i.get("rotacao_graus"), i.get("modelo")) for i in dados.get("iluminacao", [])],
         "ges": [(g.get("id"), g.get("ativo"), g.get("tem_led_indireto"), g.get("cx"), g.get("cy"), g.get("altura_z"), g.get("comprimento_m")) for g in dados.get("gesso_complexo", [])],
         "hvc": [(h.get("id"), h.get("ativo"), h.get("tipo"), h.get("cx"), h.get("cy"), h.get("rotacao_graus"), h.get("btu"), h.get("ambiente")) for h in dados.get("hvac", [])],
         "hum_l": [(o.get("id"), o.get("ativo"), o.get("modelo"), o.get("cx"), o.get("cy"), o.get("z_base")) for o in dados.get("humanizacao", []) if "Luminária" in str(o.get("modelo", "")) or "Fogão" in str(o.get("modelo", "")) or "Geladeira" in str(o.get("modelo", ""))],
@@ -584,6 +584,7 @@ def calcular_mapa_iluminacao(
     pot_por_amb = np.zeros(len(ambs), dtype=np.float64)
     qtd_lum_amb = np.zeros(len(ambs), dtype=np.int32)
     fontes_plot = []
+    fontes_off_plot = []
 
     def _somar_fonte_pontual(fx: float, fy: float, fz: float, fluxo_lm: float, exp_n: float, amb_idx_f: int | None):
         if fluxo_lm <= 1.0:
@@ -638,8 +639,24 @@ def calcular_mapa_iluminacao(
             if amb_idx_f is not None and 0 <= amb_idx_f < len(ambs):
                 fluxo_por_amb[amb_idx_f] += fluxo_lm
 
+        trilhos_ligados = {
+            str(x.get("id") or ""): bool(x.get("ligada", True))
+            for x in (dados.get("iluminacao") or [])
+            if isinstance(x, dict) and x.get("ativo", True) and _fluxo_e_potencia_realistas(x)[2] == "trilho_magnetico"
+        }
+        fontes_off_plot = []
         for il in dados.get("iluminacao", []):
             if not il.get("ativo", True):
+                continue
+            tr_pai_id = str(il.get("trilho_id") or "").strip()
+            esta_ligada = bool(il.get("ligada", True)) and (trilhos_ligados.get(tr_pai_id, True) if tr_pai_id else True)
+            if not esta_ligada:
+                if _fluxo_e_potencia_realistas(il)[2] != "trilho_magnetico":
+                    fontes_off_plot.append({
+                        "x": float(il.get("cx", 0.0)),
+                        "y": float(il.get("cy", 0.0)),
+                        "lbl": f"{il.get('id', 'IL')} (DESLIGADA" + (f" • Trilho {tr_pai_id}" if tr_pai_id else "") + ")",
+                    })
                 continue
             ix, iy = float(il.get("cx", 0.0)), float(il.get("cy", 0.0))
             iz = float(il.get("altura_z", 2.70))
@@ -907,6 +924,7 @@ def calcular_mapa_iluminacao(
         "sol": sol,
         "tabela": tabela_ambs,
         "fontes_plot": fontes_plot,
+        "fontes_off_plot": fontes_off_plot,
         "media_geral_lx": round(float(np.mean(lux_tot_pts)), 1) if n_valid else 0.0,
         "min_geral_lx": round(float(np.percentile(lux_tot_pts, 5)), 1) if n_valid else 0.0,
         "max_geral_lx": round(float(np.percentile(lux_tot_pts, 98)), 1) if n_valid else 0.0,
@@ -1607,7 +1625,7 @@ def criar_figura_mapa_calor_lux(dados: dict, malha: dict, bio: dict, res_lux: di
             name="Trilhos Magnéticos (s/ emissão)", hoverinfo="skip",
         ))
 
-    # Marcadores das luminárias
+    # Marcadores das luminárias ligadas e desligadas
     fps = res_lux.get("fontes_plot") or []
     if fps:
         fig.add_trace(go.Scatter(
@@ -1615,7 +1633,16 @@ def criar_figura_mapa_calor_lux(dados: dict, malha: dict, bio: dict, res_lux: di
             mode="markers",
             marker=dict(size=8, color="#fef08a", symbol="star", line=dict(color="#0f172a", width=1.2)),
             hovertext=[p["lbl"] for p in fps], hoverinfo="text",
-            name="Luminárias / LEDs",
+            name="Luminárias Ligadas",
+        ))
+    fps_off = res_lux.get("fontes_off_plot") or []
+    if fps_off:
+        fig.add_trace(go.Scatter(
+            x=[p["x"] for p in fps_off], y=[p["y"] for p in fps_off],
+            mode="markers",
+            marker=dict(size=7, color="#475569", symbol="circle-open", line=dict(color="#94a3b8", width=1.6)),
+            hovertext=[p["lbl"] for p in fps_off], hoverinfo="text",
+            name="Luminárias Desligadas (OFF)",
         ))
 
     # Rótulos dos ambientes com média de Lux
