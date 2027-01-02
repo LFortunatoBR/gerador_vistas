@@ -2191,10 +2191,30 @@ def gerar_camadas_tetos_rcp_unificado(dados: dict, cfg_global: dict | None = Non
                     for k in range(4):
                         linhas_ocultas.append((ci[k], ci[(k + 1) % 4]))
 
+    # 5. Une geometricamente os tetos/forros de ambientes fisicamente integrados com a MESMA cota Z e mesmo tipo,
+    #    eliminando a linha divisória falsa entre eles enquanto preserva os rótulos individuais de cada ambiente!
+    usar_auto_int = bool((cfg.get("bioclimatico") or {}).get("integrar_abertos_auto", True))
+    rotulos_ambientes = [
+        {
+            "nome": t["nome"], "cx": t["cx"], "cy": t["cy"],
+            "z_teto": t["z_teto"], "tipo_teto": t["tipo_teto"],
+            "tier": t["tier"], "rotulo_z": t["rotulo_z"],
+        }
+        for t in tetos_poligonos
+    ]
+    try:
+        from motores import motor_integracao_ambientes as _mint_rcp
+        tetos_poligonos, rotulos_ambientes = _mint_rcp.unir_poligonos_teto_por_integracao(
+            tetos_poligonos, dados, usar_deteccao_auto=usar_auto_int, tol_z_m=0.02
+        )
+    except Exception:
+        pass
+
     return {
         "z_min": z_min,
         "z_max": z_max,
         "tetos_poligonos": tetos_poligonos,
+        "rotulos_ambientes": rotulos_ambientes,
         "lajes_contorno": lajes_contorno,
         "linhas_baixo": linhas_baixo,
         "linhas_medio": linhas_medio,
@@ -2264,12 +2284,16 @@ def exportar_planta_refletida_teto_dxf(dados: dict, cfg_global: dict | None = No
         msp.add_lwpolyline([(p[0], p[1]) for p in ring_l], dxfattribs={"layer": "ARQ_RCP_GESSO_ALTO"})
 
     for tp in camadas_rcp["tetos_poligonos"]:
-        if len(tp["poligono"]) >= 4:
-            ly_t = mapa_ly_tier.get(tp["tier"], "ARQ_RCP_GESSO_MEDIO")
+        ly_t = mapa_ly_tier.get(tp["tier"], "ARQ_RCP_GESSO_MEDIO")
+        if len(tp.get("poligono") or []) >= 4:
             msp.add_lwpolyline([(p[0], p[1]) for p in tp["poligono"]], dxfattribs={"layer": ly_t})
+        for furo in (tp.get("furos") or []):
+            if len(furo) >= 4:
+                msp.add_lwpolyline([(p[0], p[1]) for p in furo], dxfattribs={"layer": ly_t})
+    for ra in (camadas_rcp.get("rotulos_ambientes") or camadas_rcp["tetos_poligonos"]):
         msp.add_text(
-            f"{tp['nome']} ({tp['rotulo_z']})",
-            dxfattribs={"layer": "ARQ_RCP_TEXTOS", "height": 0.11, "insert": (tp["cx"], tp["cy"])},
+            f"{ra['nome']} ({ra['rotulo_z']})",
+            dxfattribs={"layer": "ARQ_RCP_TEXTOS", "height": 0.11, "insert": (ra["cx"], ra["cy"])},
         )
 
     for p1, p2 in camadas_rcp["linhas_alto"]:

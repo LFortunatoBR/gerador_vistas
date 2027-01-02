@@ -1559,14 +1559,32 @@ def _desenhar_planta_vetorial(
                 c.line(p1v[0] * mm, p1v[1] * mm, p2v[0] * mm, p2v[1] * mm)
             ctx.reset_dash()
 
-            # 7C. Todos os tetos/forros/lajes de ambiente (SEMPRE LINHA CHEIA, do mais alto para o mais baixo)
-            for amb in sorted(ambs_fl, key=lambda a_o: -_z_teto_a3(a_o)):
+            # 7C. Todos os tetos/forros/lajes unidos quando fisicamente integrados na mesma cota (SEMPRE LINHA CHEIA)
+            itens_t_a3 = []
+            for amb in ambs_fl:
                 pts_r = amb.get("poligono") or []
                 if len(pts_r) < 3 and amb.get("bounds"):
                     ab = amb["bounds"]
                     pts_r = [(ab[0], ab[1]), (ab[2], ab[1]), (ab[2], ab[3]), (ab[0], ab[3]), (ab[0], ab[1])]
                 if len(pts_r) >= 3:
-                    ctx.set_pena(_pena_teto_z(_z_teto_a3(amb)))
+                    zt_a = _z_teto_a3(amb)
+                    tp_t = "forro" if amb.get("tem_gesso", True) else ("laje" if cfg_global.get("tem_laje_sup", True) else "teto")
+                    itens_t_a3.append({
+                        "nome": str(amb.get("nome") or ""),
+                        "cx": float(amb.get("cx", 0.0)), "cy": float(amb.get("cy", 0.0)),
+                        "poligono": [[float(pt[0]), float(pt[1])] for pt in pts_r],
+                        "z_teto": zt_a, "tipo_teto": tp_t, "tier": _pena_teto_z(zt_a), "rotulo_z": "",
+                    })
+            usar_auto_a3 = bool((cfg_global.get("bioclimatico") or {}).get("integrar_abertos_auto", True))
+            try:
+                from motores import motor_integracao_ambientes as _mint_a3
+                contornos_a3, _ = _mint_a3.unir_poligonos_teto_por_integracao(itens_t_a3, dados, usar_deteccao_auto=usar_auto_a3, tol_z_m=0.02)
+            except Exception:
+                contornos_a3 = sorted(itens_t_a3, key=lambda x: -x["z_teto"])
+            for cp_a3 in contornos_a3:
+                pts_r = cp_a3.get("poligono") or []
+                if len(pts_r) >= 3:
+                    ctx.set_pena(_pena_teto_z(float(cp_a3.get("z_teto", 2.70))))
                     ctx.reset_dash()
                     pts = [to_mm(pt[0], pt[1]) for pt in pts_r]
                     p = c.beginPath()
@@ -1574,6 +1592,13 @@ def _desenhar_planta_vetorial(
                     for px, py in pts[1:]:
                         p.lineTo(px * mm, py * mm)
                     p.close()
+                    for furo in (cp_a3.get("furos") or []):
+                        if len(furo) >= 3:
+                            pf_mm = [to_mm(pt[0], pt[1]) for pt in furo]
+                            p.moveTo(pf_mm[0][0] * mm, pf_mm[0][1] * mm)
+                            for px, py in pf_mm[1:]:
+                                p.lineTo(px * mm, py * mm)
+                            p.close()
                     c.drawPath(p, stroke=1, fill=0)
 
             # 7D. Peças de Gesso Complexo (cheias por nível + tracejadas finas para gessos ocultos acima do forro)

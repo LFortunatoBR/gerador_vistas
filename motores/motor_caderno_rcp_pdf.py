@@ -736,13 +736,10 @@ def _desenhar_tetos_e_gessos_rcp_pdf(
         c.setDash()
         c.restoreState()
 
-    # 2. TODOS os tetos / forros / lajes de ambiente desenhados do MAIS ALTO para o MAIS BAIXO
-    #    (assim a linha cheia mais grossa do teto mais baixo sempre prevalece nas divisas de variação de altura!)
-    ambs_ord_z = sorted(
-        ambs_desenhar,
-        key=lambda a: -_calcular_cota_teto_ambiente_rcp(a, cfg_global)[0],
-    )
-    for a in ambs_ord_z:
+    # 2. TODOS os tetos / forros / lajes unidos quando fisicamente integrados com a MESMA cota/tipo
+    #    (ordenados do MAIS ALTO para o MAIS BAIXO -> linha cheia mais forte prevalece nos degraus de altura!)
+    itens_tetos_pdf = []
+    for a in ambs_desenhar:
         pts_a = a.get("poligono") or []
         if len(pts_a) < 3:
             bx0, by0, bx1, by1, pts_a = _bounds_amb_seguro(a)
@@ -750,22 +747,49 @@ def _desenhar_tetos_e_gessos_rcp_pdf(
             continue
         z_teto, tipo_t = _calcular_cota_teto_ambiente_rcp(a, cfg_global)
         tier = _classificar_tier_altura_rcp(z_teto, z_min_g, z_max_g)
-        cor_hex, lw_pt, fill_rgba = _estilo_tier_rcp_pdf(tier)
+        itens_tetos_pdf.append({
+            "nome": str(a.get("nome") or ""),
+            "cx": float(a.get("cx", 0.0)), "cy": float(a.get("cy", 0.0)),
+            "poligono": [[float(pt[0]), float(pt[1])] for pt in pts_a],
+            "z_teto": z_teto, "tipo_teto": tipo_t, "tier": tier, "rotulo_z": "",
+        })
+
+    usar_auto_p = bool((cfg_global.get("bioclimatico") or {}).get("integrar_abertos_auto", True))
+    if amb_unico is None and len(itens_tetos_pdf) >= 2:
+        try:
+            from motores import motor_integracao_ambientes as _mint_pdf
+            contornos_pdf, _ = _mint_pdf.unir_poligonos_teto_por_integracao(itens_tetos_pdf, dados, usar_deteccao_auto=usar_auto_p, tol_z_m=0.02)
+        except Exception:
+            contornos_pdf = sorted(itens_tetos_pdf, key=lambda x: -x["z_teto"])
+    else:
+        contornos_pdf = sorted(itens_tetos_pdf, key=lambda x: -x["z_teto"])
+
+    for cp in contornos_pdf:
+        pts_ext = cp.get("poligono") or []
+        if len(pts_ext) < 3:
+            continue
+        cor_hex, lw_pt, fill_rgba = _estilo_tier_rcp_pdf(cp.get("tier", "medio"))
         c.saveState()
         c.setDash()  # SEMPRE LINHA CHEIA CONTÍNUA!
         c.setStrokeColor(colors.HexColor(cor_hex))
         c.setLineWidth(lw_pt)
         c.setLineJoin(1)
-        if tipo_t == "forro":
+        if cp.get("tipo_teto") == "forro":
             c.setFillColor(colors.Color(*fill_rgba))
         else:
             c.setFillColor(colors.Color(0.96, 0.97, 0.99, alpha=0.10))
         pa_p = c.beginPath()
-        pa_p.moveTo(tx_fn(pts_a[0][0]), ty_fn(pts_a[0][1]))
-        for pt in pts_a[1:]:
+        pa_p.moveTo(tx_fn(pts_ext[0][0]), ty_fn(pts_ext[0][1]))
+        for pt in pts_ext[1:]:
             pa_p.lineTo(tx_fn(pt[0]), ty_fn(pt[1]))
         pa_p.close()
-        c.drawPath(pa_p, stroke=1, fill=1)
+        for furo in (cp.get("furos") or []):
+            if len(furo) >= 3:
+                pa_p.moveTo(tx_fn(furo[0][0]), ty_fn(furo[0][1]))
+                for pt in furo[1:]:
+                    pa_p.lineTo(tx_fn(pt[0]), ty_fn(pt[1]))
+                pa_p.close()
+        c.drawPath(pa_p, stroke=1, fill=1, fillMode=0)
         c.restoreState()
 
     # 3. Peças de Gesso Complexo (sancas, nichos, rasgos, molduras):

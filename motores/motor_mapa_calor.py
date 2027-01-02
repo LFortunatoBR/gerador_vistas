@@ -14,12 +14,17 @@ from shapely.geometry import LineString, Point, Polygon
 from shapely.ops import unary_union
 
 from catalogos import catalogo_bioclimatico as cbio
+try:
+    from motores import motor_integracao_ambientes as mint
+except Exception:
+    mint = None
 
 
 def normalizar_cfg_bioclimatico(cfg_global: dict) -> dict:
     bio = cfg_global.setdefault("bioclimatico", {})
     for k, v in cbio.CFG_BIOCLIMATICO_PADRAO.items():
         bio.setdefault(k, v)
+    bio.setdefault("integrar_abertos_auto", True)
     return bio
 
 
@@ -27,6 +32,7 @@ def assinatura_mapa_calor(dados: dict, bio: dict, modo_extra: str = "") -> str:
     """Gera hash leve para cache em `st.session_state`, evitando recálculos em reruns sem alteração."""
     resumo = {
         "amb": [(a.get("nome"), a.get("bounds"), a.get("nivel_piso"), a.get("altura_gesso"), a.get("tem_gesso")) for a in dados.get("ambientes", [])],
+        "int_fis": [(g.get("id"), g.get("nome"), g.get("ambientes"), g.get("ativo"), g.get("ignorar_divisoria")) for g in (dados.get("integracoes_fisicas") or []) if isinstance(g, dict)],
         "esq": [(e.get("id"), e.get("ativa"), e.get("tipo"), e.get("p1_vao"), e.get("p2_vao"), e.get("altura"), e.get("peitoril")) for e in dados.get("esquadrias", [])],
         "ilu": [(i.get("id"), i.get("ativo"), i.get("cx"), i.get("cy"), i.get("altura_z"), i.get("fluxo_lm"), i.get("potencia_w"), i.get("qtd_no_ponto"), i.get("linear"), i.get("comprimento_m"), i.get("rotacao_graus"), i.get("modelo")) for i in dados.get("iluminacao", [])],
         "ges": [(g.get("id"), g.get("ativo"), g.get("tem_led_indireto"), g.get("cx"), g.get("cy"), g.get("altura_z"), g.get("comprimento_m")) for g in dados.get("gesso_complexo", [])],
@@ -176,10 +182,11 @@ def _ponto_em_poligono_vetorizado(px: np.ndarray, py: np.ndarray, poly_pts: list
     return inside
 
 
-def _extrair_paredes_opacas_sem_vaos(dados: dict) -> np.ndarray:
+def _extrair_paredes_opacas_sem_vaos(dados: dict, ignorar_div_pares: set | None = None) -> np.ndarray:
     """
     Retorna array `(M, 4)` com segmentos `[x1, y1, x2, y2]` das paredes sólidas,
-    recortando aberturas de portas/janelas ativas para que luz/ar atravessem vãos abertos.
+    recortando aberturas de portas/janelas ativas e, quando solicitado pelo usuário em uma
+    integração manual (`ignorar_divisoria=True`), muretas/divisórias entre os ambientes unidos.
     """
     esqs_polys = []
     for e in dados.get("esquadrias", []):
@@ -188,6 +195,28 @@ def _extrair_paredes_opacas_sem_vaos(dados: dict) -> np.ndarray:
         p1, p2 = e.get("p1_vao"), e.get("p2_vao")
         if p1 and p2:
             esqs_polys.append(LineString([p1, p2]).buffer(0.18))
+
+    if ignorar_div_pares:
+        amb_polys_map = {}
+        for a in dados.get("ambientes") or []:
+            pts_a = a.get("poligono") or []
+            if len(pts_a) >= 3:
+                try:
+                    pa = Polygon(pts_a).buffer(0)
+                    if not pa.is_empty:
+                        amb_polys_map[str(a["nome"])] = pa
+                except Exception:
+                    pass
+        for nm1, nm2 in ignorar_div_pares:
+            p1a, p2a = amb_polys_map.get(nm1), amb_polys_map.get(nm2)
+            if p1a is not None and p2a is not None:
+                try:
+                    inter = p1a.buffer(0.22).intersection(p2a.buffer(0.22))
+                    if not inter.is_empty:
+                        esqs_polys.append(inter.buffer(0.06))
+                except Exception:
+                    pass
+
     uniao_vaos = unary_union(esqs_polys) if esqs_polys else None
 
     segs = []
@@ -270,7 +299,7 @@ def _mascara_visibilidade_paredes(sx: float, sy: float, gx: np.ndarray, gy: np.n
     return vis
 
 
-def preparar_malha_ambientes(dados: dict, resolucao_m: float = 0.18) -> dict:
+def preparar_malha_ambientes(dados: dict, resolucao_m: float = 0.18, usar_deteccao_auto: bool = True) -> dict:
     """Constrói grade 2D regular cobrindo todos os ambientes ativos com índice de ambiente por célula."""
     ambs = dados.get("ambientes") or []
     if not ambs:
@@ -329,7 +358,72 @@ def preparar_malha_ambientes(dados: dict, resolucao_m: float = 0.18) -> dict:
             except Exception:
                 pass
     envelope_sh = unary_union(polys_sh).buffer(0.22) if polys_sh else None
-    paredes_arr = _extrair_paredes_opacas_sem_vaos(dados)
+
+    if mint is not None:
+        info_zonas = mint.resolver_zonas_integradas(dados, usar_deteccao_auto=bool(usar_deteccao_auto))
+    else:
+        info_zonas = {
+            "zonas": [{"id": f"Z{i+1:02d}", "nome": a["nome"], "ambientes": [a["nome"]], "integrada": False, "origem": "isolado"} for i, a in enumerate(ambs)],
+            "mapa_amb_para_zona": {},
+            "pares_abertos_auto": [],
+            "ignorar_div_pares": set(),
+        }
+        for z_o in info_zonas["zonas"]:
+            info_zonas["mapa_amb_para_zona"][z_o["nome"]] = z_o
+
+    zonas = info_zonas["zonas"]
+    mapa_z_idx = {z["id"]: iz for iz, z in enumerate(zonas)}
+    amb_to_z_idx = np.zeros(len(ambs), dtype=np.int32)
+    for ia, a in enumerate(ambs):
+        zo = info_zonas["mapa_amb_para_zona"].get(a["nome"])
+        amb_to_z_idx[ia] = mapa_z_idx.get(zo["id"], 0) if zo else 0
+
+    zone_idx = np.full((ny, nx), -1, dtype=np.int32)
+    valid_m = room_idx >= 0
+    zone_idx[valid_m] = amb_to_z_idx[room_idx[valid_m]]
+
+    paredes_arr = _extrair_paredes_opacas_sem_vaos(dados, ignorar_div_pares=info_zonas.get("ignorar_div_pares"))
+
+    # Pré-calcula máscaras de permeabilidade de ar entre células vizinhas (MESMA zona física e SEM parede sólida cruzando!)
+    def _arestas_livres(ax0, ay0, ax1, ay1, mask_par):
+        ok = mask_par.copy()
+        if paredes_arr.shape[0] == 0 or not np.any(ok):
+            return ok
+        idx_y, idx_x = np.nonzero(ok)
+        p0x, p0y = ax0[idx_y, idx_x], ay0[idx_y, idx_x]
+        p1x, p1y = ax1[idx_y, idx_x], ay1[idx_y, idx_x]
+        dx = p1x - p0x
+        dy = p1y - p0y
+        livre = np.ones(idx_y.shape[0], dtype=bool)
+        for iw in range(paredes_arr.shape[0]):
+            wx1, wy1, wx2, wy2 = paredes_arr[iw]
+            wminx, wmaxx = min(wx1, wx2) - 0.02, max(wx1, wx2) + 0.02
+            wminy, wmaxy = min(wy1, wy2) - 0.02, max(wy1, wy2) + 0.02
+            cand = livre & (np.maximum(p0x, p1x) >= wminx) & (np.minimum(p0x, p1x) <= wmaxx) & (np.maximum(p0y, p1y) >= wminy) & (np.minimum(p0y, p1y) <= wmaxy)
+            if not np.any(cand):
+                continue
+            wx, wy = wx2 - wx1, wy2 - wy1
+            dxc, dyc = dx[cand], dy[cand]
+            denom = dxc * wy - dyc * wx
+            ok_d = np.abs(denom) > 1e-9
+            if not np.any(ok_d):
+                continue
+            qpx = wx1 - p0x[cand]
+            qpy = wy1 - p0y[cand]
+            t = np.zeros_like(denom)
+            u = np.zeros_like(denom)
+            t[ok_d] = (qpx[ok_d] * wy - qpy[ok_d] * wx) / denom[ok_d]
+            u[ok_d] = (qpx[ok_d] * dyc[ok_d] - qpy[ok_d] * dxc[ok_d]) / denom[ok_d]
+            hit = ok_d & (t >= 0.0) & (t <= 1.0) & (u >= -0.01) & (u <= 1.01)
+            if np.any(hit):
+                livre[np.flatnonzero(cand)[hit]] = False
+        ok[idx_y, idx_x] = livre
+        return ok
+
+    same_z_h = (zone_idx[:, :-1] >= 0) & (zone_idx[:, :-1] == zone_idx[:, 1:])
+    same_z_v = (zone_idx[:-1, :] >= 0) & (zone_idx[:-1, :] == zone_idx[1:, :])
+    pass_h = _arestas_livres(XX[:, :-1], YY[:, :-1], XX[:, 1:], YY[:, 1:], same_z_h)
+    pass_v = _arestas_livres(XX[:-1, :], YY[:-1, :], XX[1:, :], YY[1:, :], same_z_v)
 
     return {
         "ambs": ambs,
@@ -338,11 +432,44 @@ def preparar_malha_ambientes(dados: dict, resolucao_m: float = 0.18) -> dict:
         "XX": XX,
         "YY": YY,
         "room_idx": room_idx,
+        "zone_idx": zone_idx,
+        "amb_to_z_idx": amb_to_z_idx,
+        "zonas": zonas,
+        "info_zonas": info_zonas,
+        "pass_h": pass_h,
+        "pass_v": pass_v,
         "res": round(res, 3),
         "bounds": [xmin, ymin, xmax, ymax],
         "envelope_sh": envelope_sh,
         "paredes_arr": paredes_arr,
     }
+
+
+def _difundir_campo_por_zona(grid: np.ndarray, pass_h: np.ndarray, pass_v: np.ndarray, n_iter: int = 34, alpha: float = 0.21) -> np.ndarray:
+    """
+    Difusão convectiva 2D isotrópica vetorizada em NumPy respeitando estritamente as paredes sólidas:
+    calor e ar frio fluem livremente entre células vizinhas da MESMA zona física (pass_h / pass_v)
+    e nunca vazam através de paredes ou para zonas isoladas.
+    """
+    T = grid.copy()
+    valid = ~np.isnan(T)
+    if not np.any(valid):
+        return T
+    T_safe = np.where(valid, T, 0.0)
+    ph = pass_h.astype(np.float64)
+    pv = pass_v.astype(np.float64)
+    for _ in range(max(1, int(n_iter))):
+        flux_h = (T_safe[:, 1:] - T_safe[:, :-1]) * ph
+        flux_v = (T_safe[1:, :] - T_safe[:-1, :]) * pv
+        delta = np.zeros_like(T_safe)
+        delta[:, :-1] += flux_h
+        delta[:, 1:] -= flux_h
+        delta[:-1, :] += flux_v
+        delta[1:, :] -= flux_v
+        T_safe = T_safe + alpha * delta
+    out = np.full_like(T, np.nan)
+    out[valid] = T_safe[valid]
+    return out
 
 
 def _alvo_lux_ambiente(nome_amb: str) -> tuple[float, float, float, str]:
@@ -591,18 +718,40 @@ def calcular_mapa_iluminacao(
                 qtd_lum_amb[a_idx] += 1
             fontes_plot.append({"x": hx, "y": hy, "lbl": f"{ho.get('id','ABJ')} (650 lm)"})
 
-        # Componente difusa de inter-reflexão interna (Cavidade / Esfera Integradora por Ambiente)
-        for idx_a, a in enumerate(ambs):
-            if fluxo_por_amb[idx_a] <= 1.0:
-                continue
-            area_a = max(1.0, float(a.get("area", 10.0)))
-            perim_a = 4.0 * math.sqrt(area_a)
-            h_cav = max(1.5, float(z_teto_ambs[idx_a] - z_piso_ambs[idx_a]) - z_trab_rel)
-            area_sup = 2.0 * area_a + perim_a * h_cav
-            rho_med = (rho_t * area_a + rho_p * area_a + rho_w * perim_a * h_cav) / max(1.0, area_sup)
-            # Fração refletida (teto+paredes) suavizada por fator real de cavidade (~0.45)
-            e_refl = (fluxo_por_amb[idx_a] * mf / area_a) * (rho_med / max(0.20, 1.0 - rho_med)) * 0.42
-            lux_art_pts[gr == idx_a] += e_refl
+        # Componente difusa de inter-reflexão interna calculada por ZONA FISICAMENTE INTEGRADA
+        # (sem paredes fechando a divisa, a luz refletida no teto/paredes se distribui continuamente pela zona!)
+        zonas_l = malha.get("zonas") or []
+        amb_to_z_l = malha.get("amb_to_z_idx")
+        gz_pts = malha["zone_idx"][mask_valid] if "zone_idx" in malha else gr
+        if zonas_l and amb_to_z_l is not None:
+            for iz in range(len(zonas_l)):
+                membros_idx = [ia for ia in range(len(ambs)) if int(amb_to_z_l[ia]) == iz]
+                if not membros_idx:
+                    continue
+                flx_z = float(sum(fluxo_por_amb[ia] for ia in membros_idx))
+                if flx_z <= 1.0:
+                    continue
+                area_z = max(1.0, sum(max(1.0, float(ambs[ia].get("area", 10.0))) for ia in membros_idx))
+                perim_z = 4.0 * math.sqrt(area_z)
+                h_cav_z = sum(
+                    max(1.5, float(z_teto_ambs[ia] - z_piso_ambs[ia]) - z_trab_rel) * max(1.0, float(ambs[ia].get("area", 10.0)))
+                    for ia in membros_idx
+                ) / area_z
+                area_sup_z = 2.0 * area_z + perim_z * h_cav_z
+                rho_med_z = (rho_t * area_z + rho_p * area_z + rho_w * perim_z * h_cav_z) / max(1.0, area_sup_z)
+                e_refl_z = (flx_z * mf / area_z) * (rho_med_z / max(0.20, 1.0 - rho_med_z)) * 0.42
+                lux_art_pts[gz_pts == iz] += e_refl_z
+        else:
+            for idx_a, a in enumerate(ambs):
+                if fluxo_por_amb[idx_a] <= 1.0:
+                    continue
+                area_a = max(1.0, float(a.get("area", 10.0)))
+                perim_a = 4.0 * math.sqrt(area_a)
+                h_cav = max(1.5, float(z_teto_ambs[idx_a] - z_piso_ambs[idx_a]) - z_trab_rel)
+                area_sup = 2.0 * area_a + perim_a * h_cav
+                rho_med = (rho_t * area_a + rho_p * area_a + rho_w * perim_a * h_cav) / max(1.0, area_sup)
+                e_refl = (fluxo_por_amb[idx_a] * mf / area_a) * (rho_med / max(0.20, 1.0 - rho_med)) * 0.42
+                lux_art_pts[gr == idx_a] += e_refl
 
     # B) Iluminação Natural (Luz do Dia pelas Janelas e Portas de Vidro)
     _, _, dia_ano, _ = cbio.DATAS_PRESET_SOL.get(bio.get("data_preset", ""), (12, 21, 355, "verao"))
@@ -691,6 +840,10 @@ def calcular_mapa_iluminacao(
     lux_tot_pts = lux_art_pts + lux_nat_pts
     grid_lux = np.full(XX.shape, np.nan, dtype=np.float64)
     grid_lux[mask_valid] = lux_tot_pts
+    if "pass_h" in malha and "pass_v" in malha:
+        # Difusão fotométrica sutil (inter-reflexão secundária através de vãos abertos, sem atravessar paredes)
+        grid_lux = _difundir_campo_por_zona(grid_lux, malha["pass_h"], malha["pass_v"], n_iter=4, alpha=0.14)
+        lux_tot_pts = grid_lux[mask_valid]
 
     # Tabela diagnóstica por ambiente (NBR ISO/CIE 8995-1)
     tabela_ambs = []
@@ -723,8 +876,11 @@ def calcular_mapa_iluminacao(
             status = "🟢 Adequado (NBR 8995)"
             rec = "Dentro da faixa normativa e boa uniformidade"
 
+        z_obj_l = (malha.get("info_zonas", {}).get("mapa_amb_para_zona") or {}).get(a["nome"])
+        zona_lbl_l = z_obj_l["nome"] if (z_obj_l and z_obj_l.get("integrada")) else "Isolado"
         tabela_ambs.append({
             "Ambiente": a["nome"],
+            "Zona Física": zona_lbl_l,
             "Área (m²)": round(area_a, 2),
             "Alvo NBR (lx)": int(alvo_em),
             "Média (lx)": round(em_v, 1),
@@ -977,92 +1133,147 @@ def calcular_mapa_termico_climatizacao(
         btu_req = max(1500.0, q_total_w * 3.412)
         btu_inst = float(ac_por_amb.get(nome_a, 0.0))
 
-        # 6) Ventilação Natural e Temperatura Operativa Passiva (Sem AC) vs Climatizada (Com AC)
-        if tem_barlavento and tem_sotavento:
-            vent_status = "💨 Cruzada (Ótima)"
-            alivio_vento = min(2.4, 0.55 * vel_vento) if janelas_abertas else 0.0
-            ren_passiva = 5.5 if janelas_abertas else 0.8
-        elif tem_barlavento or n_abert_ext >= 2:
-            vent_status = "🌬️ Unilateral / Média"
-            alivio_vento = min(1.4, 0.32 * vel_vento) if janelas_abertas else 0.0
-            ren_passiva = 3.0 if janelas_abertas else 0.8
-        elif n_abert_ext == 1:
-            vent_status = "🌫️ Sotavento / Baixa"
-            alivio_vento = min(0.6, 0.15 * vel_vento) if janelas_abertas else 0.0
-            ren_passiva = 1.6 if janelas_abertas else 0.7
-        else:
-            vent_status = "🧱 Interno (Sem Janela Ext.)"
-            alivio_vento = 0.0
-            ren_passiva = 0.6
-
-        # Temperatura operativa de equilíbrio passivo (sem AC)
-        ua_dissip = max(18.0, 0.34 * ren_passiva * vol_a + u_par * max(4.0, area_par_ext) + u_vid * area_vidro_ext + 0.5 * u_cob * area_a)
+        # Guarda métricas físicas brutas deste ambiente para consolidação por Zona Fisicamente Integrada!
         q_solar_tot = q_vidros_w + 0.55 * q_paredes_w + 0.65 * q_cob_w + q_int_w
-        dt_estufa = min(6.5, (q_solar_tot / ua_dissip) * 0.42)
-        t_passiva = t_ext + dt_estufa - alivio_vento
-
-        # Temperatura média com AC (se modo_ac ativo e houver BTU instalado no cômodo)
-        if usar_ac and btu_inst > 0:
-            razao_ac = btu_inst / max(1.0, btu_req)
-            if razao_ac >= 1.0:
-                t_ac_med = t_setpoint
-            else:
-                t_ac_med = t_setpoint + (1.0 - razao_ac) * max(1.0, t_passiva - t_setpoint)
-        else:
-            t_ac_med = t_passiva
-
-        # Diagnóstico térmico (conforto ASHRAE 55 / NBR 16401: 22–26 °C)
-        t_eval = t_ac_med if usar_ac else t_passiva
-        if t_eval <= 25.0:
-            st_term = "🟢 Confortável"
-        elif t_eval <= 27.5:
-            st_term = "🟡 Levemente Quente"
-        elif t_eval <= 30.5:
-            st_term = "🟠 Quente (Desconforto)"
-        else:
-            st_term = "🔴 Crítico / Muito Quente"
-
-        if usar_ac and btu_inst <= 0 and t_passiva > 26.5:
-            btu_sug = int(math.ceil(btu_req / 3000.0) * 3000)
-            btu_sug = max(9000, btu_sug)
-            rec_t = f"Sem AC: instale Split ~{btu_sug:,} BTU/h ou brise externo".replace(",", ".")
-        elif usar_ac and btu_inst > 0 and btu_inst < btu_req * 0.92:
-            btu_sug = max(9000, int(math.ceil(btu_req / 3000.0) * 3000))
-            rec_t = f"AC subdimensionado ({btu_inst:.0f} < {btu_req:.0f} BTU/h): sugerido {btu_sug:,} BTU/h".replace(",", ".")
-        elif q_vidros_w > q_total_w * 0.42:
-            rec_t = "Alto ganho solar pelos vidros: use brise, beiral ou vidro de controle solar"
-        elif q_cob_w > q_total_w * 0.40:
-            rec_t = "Alto ganho pela cobertura: melhore isolamento térmico ou telha clara/sanduíche"
-        else:
-            rec_t = "Desempenho térmico equilibrado"
-
         res_ambs.append({
             "idx": idx_a,
             "Ambiente": nome_a,
-            "Área (m²)": round(area_a, 2),
-            "T. Passiva (°C)": round(t_passiva, 1),
-            "T. c/ AC (°C)": round(t_ac_med, 1),
-            "Carga Térm. (BTU/h)": int(round(btu_req)),
-            "AC Instalado (BTU/h)": int(round(btu_inst)),
-            "Ganho Vidros (W)": int(round(q_vidros_w)),
-            "Ganho Cobert. (W)": int(round(q_cob_w)),
-            "Ventilação": vent_status,
-            "Status": st_term,
-            "Recomendação": rec_t,
+            "area_a": area_a,
+            "vol_a": vol_a,
+            "area_par_ext": area_par_ext,
+            "area_vidro_ext": area_vidro_ext,
+            "q_paredes_w": q_paredes_w,
+            "q_vidros_w": q_vidros_w,
+            "q_cob_w": q_cob_w,
+            "q_int_w": q_int_w,
+            "q_inf_w": q_inf_w,
+            "q_total_w": q_total_w,
+            "q_solar_tot": q_solar_tot,
+            "btu_req": btu_req,
+            "btu_inst": btu_inst,
+            "tem_barlavento": tem_barlavento,
+            "tem_sotavento": tem_sotavento,
+            "n_abert_ext": n_abert_ext,
         })
 
-    # Construção do Campo Espacial 2D de Temperatura (°C) com manchas solares + jatos de ar frio do Split!
+    # ==========================================================================
+    # 6) BALANÇO TÉRMICO, VENTILAÇÃO CRUZADA E CLIMATIZAÇÃO POR ZONA INTEGRADA
+    #    (Sem parede/esquadria fechando a divisa, o ar, o calor e o AC são compartilhados!)
+    # ==========================================================================
+    zonas_t = malha.get("zonas") or []
+    amb_to_z_t = malha.get("amb_to_z_idx")
+    if not zonas_t or amb_to_z_t is None:
+        zonas_t = [{"id": f"Z{i+1:02d}", "nome": r["Ambiente"], "ambientes": [r["Ambiente"]], "integrada": False, "origem": "isolado"} for i, r in enumerate(res_ambs)]
+        amb_to_z_t = np.arange(len(res_ambs), dtype=np.int32)
+
+    zona_stats: dict[int, dict] = {}
+    for iz, z_obj in enumerate(zonas_t):
+        membros = [r for r in res_ambs if int(amb_to_z_t[r["idx"]]) == iz]
+        if not membros:
+            continue
+        eh_int = bool(z_obj.get("integrada")) and len(membros) >= 2
+        area_z = max(1.0, sum(m["area_a"] for m in membros))
+        vol_z = max(2.5, sum(m["vol_a"] for m in membros))
+        apar_z = sum(m["area_par_ext"] for m in membros)
+        avid_z = sum(m["area_vidro_ext"] for m in membros)
+        q_sol_z = sum(m["q_solar_tot"] for m in membros)
+        q_tot_z = sum(m["q_total_w"] for m in membros)
+        btu_req_z = max(1500.0, q_tot_z * 3.412)
+        btu_inst_z = sum(m["btu_inst"] for m in membros)
+        barl_z = any(m["tem_barlavento"] for m in membros)
+        sot_z = any(m["tem_sotavento"] for m in membros)
+        nab_z = sum(m["n_abert_ext"] for m in membros)
+
+        if barl_z and sot_z:
+            vent_z = "💨 Cruzada (Zona Integrada)" if eh_int else "💨 Cruzada (Ótima)"
+            alivio_z = min(2.4, 0.55 * vel_vento) if janelas_abertas else 0.0
+            ren_z = 5.5 if janelas_abertas else 0.8
+        elif barl_z or nab_z >= 2:
+            vent_z = "🌬️ Unilateral (Zona Integrada)" if eh_int else "🌬️ Unilateral / Média"
+            alivio_z = min(1.4, 0.32 * vel_vento) if janelas_abertas else 0.0
+            ren_z = 3.0 if janelas_abertas else 0.8
+        elif nab_z == 1:
+            vent_z = "🌫️ Sotavento (Zona Integrada)" if eh_int else "🌫️ Sotavento / Baixa"
+            alivio_z = min(0.6, 0.15 * vel_vento) if janelas_abertas else 0.0
+            ren_z = 1.6 if janelas_abertas else 0.7
+        else:
+            vent_z = "🧱 Interno (Sem Janela Ext.)"
+            alivio_z = 0.0
+            ren_z = 0.6
+
+        ua_z = max(18.0, 0.34 * ren_z * vol_z + u_par * max(4.0, apar_z) + u_vid * avid_z + 0.5 * u_cob * area_z)
+        dt_est_z = min(6.5, (q_sol_z / ua_z) * 0.42)
+        t_pass_z = t_ext + dt_est_z - alivio_z
+
+        if usar_ac and btu_inst_z > 0:
+            razao_ac_z = btu_inst_z / max(1.0, btu_req_z)
+            if razao_ac_z >= 1.0:
+                t_ac_z = t_setpoint
+            else:
+                t_ac_z = t_setpoint + (1.0 - razao_ac_z) * max(1.0, t_pass_z - t_setpoint)
+        else:
+            razao_ac_z = 0.0
+            t_ac_z = t_pass_z
+
+        zona_stats[iz] = {
+            "zona_obj": z_obj,
+            "integrada": eh_int,
+            "area_z": area_z,
+            "vol_z": vol_z,
+            "btu_req_z": btu_req_z,
+            "btu_inst_z": btu_inst_z,
+            "razao_ac_z": razao_ac_z,
+            "vent_z": vent_z,
+            "alivio_z": alivio_z,
+            "ren_z": ren_z,
+            "t_pass_z": t_pass_z,
+            "t_ac_z": t_ac_z,
+        }
+
+    # Calcula temperatura inicial por ambiente (local suavemente acoplada ao equilíbrio da Zona Integrada)
+    for r in res_ambs:
+        iz = int(amb_to_z_t[r["idx"]])
+        zs = zona_stats[iz]
+        eh_int = zs["integrada"]
+        # Tendência local do ambiente (ex.: cozinha com fogão/sol fica levemente mais quente que estar sombreado)
+        ua_loc = max(18.0, 0.34 * zs["ren_z"] * r["vol_a"] + u_par * max(4.0, r["area_par_ext"]) + u_vid * r["area_vidro_ext"] + 0.5 * u_cob * r["area_a"])
+        dt_loc = min(6.5, (r["q_solar_tot"] / ua_loc) * 0.42)
+        t_pass_loc = t_ext + dt_loc - zs["alivio_z"]
+
+        if eh_int:
+            t_pass_seed = 0.32 * t_pass_loc + 0.68 * zs["t_pass_z"]
+            if usar_ac and zs["btu_inst_z"] > 0:
+                # Ambiente que possui o Split instalado começa um pouco mais frio; os conectados compartilham o ar resfriado!
+                bonus_loc = -1.6 if r["btu_inst"] > 0 else 0.7
+                t_ac_seed = max(t_setpoint - 0.5, min(t_pass_seed, zs["t_ac_z"] + (bonus_loc if zs["razao_ac_z"] < 1.05 else bonus_loc * 0.35)))
+            else:
+                t_ac_seed = t_pass_seed
+        else:
+            t_pass_seed = zs["t_pass_z"]
+            t_ac_seed = zs["t_ac_z"]
+
+        r["zona_idx"] = iz
+        r["zona_nome"] = zs["zona_obj"]["nome"] if eh_int else "Isolado"
+        r["integrada"] = eh_int
+        r["t_pass_seed"] = t_pass_seed
+        r["t_ac_seed"] = t_ac_seed
+        r["T. Passiva (°C)"] = round(t_pass_seed, 1)
+        r["T. c/ AC (°C)"] = round(t_ac_seed, 1)
+        r["Ventilação"] = zs["vent_z"]
+
+    # Construção do Campo Espacial 2D de Temperatura (°C) com manchas solares + jatos de ar frio + difusão convectiva intra-zona!
     grid_temp = None
     if gerar_grid:
         mask_valid = room_idx >= 0
         gx = XX[mask_valid]
         gy = YY[mask_valid]
         gr = room_idx[mask_valid]
+        gz = malha["zone_idx"][mask_valid] if "zone_idx" in malha else gr
 
-        t_base_arr = np.array([r["T. c/ AC (°C)"] if usar_ac else r["T. Passiva (°C)"] for r in res_ambs], dtype=np.float64)
+        t_base_arr = np.array([r["t_ac_seed"] if usar_ac else r["t_pass_seed"] for r in res_ambs], dtype=np.float64)
         temp_pts = t_base_arr[gr].copy()
 
-        # 1) Manchas quentes junto a janelas ensolaradas
+        # 1) Manchas quentes junto a janelas ensolaradas (atravessam vãos abertos!)
         for wx, wy, nx_e, ny_e, dt_v, prof_s, Lv in hot_spots_vidro:
             dxw = gx - wx
             dyw = gy - wy
@@ -1087,18 +1298,17 @@ def calcular_mapa_termico_climatizacao(
             idx_c = np.flatnonzero(cand)
             temp_pts[idx_c[vis_p]] += dt_p * fator_ac_p * np.exp(-dist_p[idx_c[vis_p]] / 1.1)
 
-        # 3) Jato direcional de ar frio de cada evaporadora Split (quando modo Com Ar-Condicionado)
+        # 3) Jato direcional de ar frio de cada evaporadora Split (alcança ambientes conectados sem parede!)
         if usar_ac and splits_ativos:
             for sp in splits_ativos:
                 sx, sy = sp["x"], sp["y"]
-                # Direção frontal do jato da evaporadora (-Y local rotacionado por rotacao_graus)
                 ang_r = math.radians(sp["rot"])
                 jx, jy = math.sin(ang_r), -math.cos(ang_r)
-                alcance = 4.2 + min(3.8, (sp["btu"] / 9000.0) * 1.1)
+                alcance = 4.6 + min(4.2, (sp["btu"] / 9000.0) * 1.25)
                 dxs = gx - sx
                 dys = gy - sy
                 dist_s = np.sqrt(dxs * dxs + dys * dys + 0.04)
-                cand = dist_s < (alcance + 1.5)
+                cand = dist_s < (alcance + 2.2)
                 if not np.any(cand):
                     continue
                 vis_s = _mascara_visibilidade_paredes(sx, sy, gx[cand], gy[cand], paredes_arr)
@@ -1107,25 +1317,117 @@ def calcular_mapa_termico_climatizacao(
                     continue
                 along = (gx[idx_c] - sx) * jx + (gy[idx_c] - sy) * jy
                 perp = np.abs((gx[idx_c] - sx) * (-jy) + (gy[idx_c] - sy) * jx)
-                # Cone de insuflamento + difusão lateral suave
-                fator_dir = np.where(along >= -0.3, np.exp(-(perp ** 2) / (2.0 * (0.9 + 0.35 * np.maximum(0.0, along)) ** 2)), 0.35)
-                fator_dist = np.exp(-np.maximum(0.0, dist_s[idx_c] - 0.6) / (alcance * 0.55))
-                dt_frio = 2.6 * fator_dir * fator_dist
+                fator_dir = np.where(along >= -0.3, np.exp(-(perp ** 2) / (2.0 * (1.0 + 0.38 * np.maximum(0.0, along)) ** 2)), 0.38)
+                fator_dist = np.exp(-np.maximum(0.0, dist_s[idx_c] - 0.6) / (alcance * 0.58))
+                # Pluma de resfriamento mais pronunciada quando o Split combate uma zona aberta mais quente
+                dt_frio = (3.4 if np.mean(temp_pts[idx_c]) > t_setpoint + 2.0 else 2.4) * fator_dir * fator_dist
                 temp_pts[idx_c] = np.maximum(t_setpoint - 1.5, temp_pts[idx_c] - dt_frio)
 
         grid_temp = np.full(XX.shape, np.nan, dtype=np.float64)
         grid_temp[mask_valid] = np.clip(temp_pts, 16.0, 44.0)
 
-        # Atualiza T. Mín / T. Máx espacial por ambiente
+        # 4) Difusão convectiva 2D intra-zona (suaviza transições entre ambientes abertos e contorna paredes parciais!)
+        if "pass_h" in malha and "pass_v" in malha:
+            grid_temp = _difundir_campo_por_zona(grid_temp, malha["pass_h"], malha["pass_v"], n_iter=32, alpha=0.20)
+            grid_temp = np.clip(grid_temp, 16.0, 44.0)
+
+        # Atualiza T. média espacial real e Mín / Máx (°C) por ambiente
         for r_item in res_ambs:
             vals_a = grid_temp[room_idx == r_item["idx"]]
             vals_a = vals_a[~np.isnan(vals_a)]
             if vals_a.size > 0:
+                t_med_sp = round(float(np.mean(vals_a)), 1)
+                if usar_ac:
+                    r_item["T. c/ AC (°C)"] = t_med_sp
+                else:
+                    r_item["T. Passiva (°C)"] = t_med_sp
                 r_item["Mín / Máx (°C)"] = f"{float(np.min(vals_a)):.1f} / {float(np.max(vals_a)):.1f}"
             else:
                 r_item["Mín / Máx (°C)"] = "-"
 
-    tabela_limpa = [{k: v for k, v in r.items() if k != "idx"} for r in res_ambs]
+    # Monta tabela final por ambiente com diagnóstico fiel à zona física!
+    tabela_limpa = []
+    for r in res_ambs:
+        zs = zona_stats[r["zona_idx"]]
+        eh_int = r["integrada"]
+        t_eval = r["T. c/ AC (°C)"] if usar_ac else r["T. Passiva (°C)"]
+        if t_eval <= 25.0:
+            st_term = "🟢 Confortável"
+        elif t_eval <= 27.5:
+            st_term = "🟡 Levemente Quente"
+        elif t_eval <= 30.5:
+            st_term = "🟠 Quente (Desconforto)"
+        else:
+            st_term = "🔴 Crítico / Muito Quente"
+
+        btu_req_ref = zs["btu_req_z"] if eh_int else r["btu_req"]
+        btu_inst_ref = zs["btu_inst_z"] if eh_int else r["btu_inst"]
+        if usar_ac and btu_inst_ref <= 0 and r["T. Passiva (°C)"] > 26.5:
+            btu_sug = max(9000, int(math.ceil(btu_req_ref / 3000.0) * 3000))
+            rec_t = (
+                f"Zona integrada sem AC ({btu_req_ref:.0f} BTU/h total): instalar ~{btu_sug:,} BTU/h".replace(",", ".")
+                if eh_int
+                else f"Sem AC: instale Split ~{btu_sug:,} BTU/h ou brise externo".replace(",", ".")
+            )
+        elif usar_ac and btu_inst_ref > 0 and btu_inst_ref < btu_req_ref * 0.92:
+            btu_sug = max(9000, int(math.ceil(btu_req_ref / 3000.0) * 3000))
+            rec_t = (
+                f"Zona integrada subdimensionada ({btu_inst_ref:.0f} < {btu_req_ref:.0f} BTU/h — ar frio escapa): sugerido {btu_sug:,} BTU/h total".replace(",", ".")
+                if eh_int
+                else f"AC subdimensionado ({btu_inst_ref:.0f} < {btu_req_ref:.0f} BTU/h): sugerido {btu_sug:,} BTU/h".replace(",", ".")
+            )
+        elif r["q_vidros_w"] > r["q_total_w"] * 0.42:
+            rec_t = "Alto ganho solar pelos vidros: use brise, beiral ou vidro de controle solar"
+        elif r["q_cob_w"] > r["q_total_w"] * 0.40:
+            rec_t = "Alto ganho pela cobertura: melhore isolamento térmico ou telha clara/sanduíche"
+        else:
+            rec_t = "Climatização compartilhada equilibrada na zona integrada" if (eh_int and usar_ac and btu_inst_ref > 0) else "Desempenho térmico equilibrado"
+
+        row_out = {
+            "Ambiente": r["Ambiente"],
+            "Zona Física": r["zona_nome"],
+            "Área (m²)": round(r["area_a"], 2),
+            "T. Passiva (°C)": r["T. Passiva (°C)"],
+            "T. c/ AC (°C)": r["T. c/ AC (°C)"],
+            "Carga Térm. (BTU/h)": int(round(r["btu_req"])),
+            "AC Instalado (BTU/h)": int(round(r["btu_inst"])),
+            "Ganho Vidros (W)": int(round(r["q_vidros_w"])),
+            "Ganho Cobert. (W)": int(round(r["q_cob_w"])),
+            "Ventilação": r["Ventilação"],
+            "Status": st_term,
+            "Recomendação": rec_t,
+        }
+        if "Mín / Máx (°C)" in r:
+            row_out["Mín / Máx (°C)"] = r["Mín / Máx (°C)"]
+        tabela_limpa.append(row_out)
+
+    # Resumo consolidado das Zonas Fisicamente Integradas (2+ ambientes)
+    resumo_zonas = []
+    for iz, zs in zona_stats.items():
+        if not zs["integrada"]:
+            continue
+        z_obj = zs["zona_obj"]
+        vals_z = grid_temp[malha["zone_idx"] == iz] if (grid_temp is not None and "zone_idx" in malha) else np.array([])
+        vals_z = vals_z[~np.isnan(vals_z)]
+        t_z_med = round(float(np.mean(vals_z)), 1) if vals_z.size else round(zs["t_ac_z"] if usar_ac else zs["t_pass_z"], 1)
+        btu_sug_z = max(9000, int(math.ceil(zs["btu_req_z"] / 3000.0) * 3000))
+        if usar_ac and zs["btu_inst_z"] >= zs["btu_req_z"] * 0.92:
+            diag_z = "🟢 Capacidade AC adequada para toda a zona aberta"
+        elif usar_ac and zs["btu_inst_z"] > 0:
+            diag_z = f"🟠 Subdimensionado: faltam ~{int(round(zs['btu_req_z'] - zs['btu_inst_z'])):,} BTU/h (total rec.: {btu_sug_z:,} BTU/h)".replace(",", ".")
+        else:
+            diag_z = f"🔴 Zona aberta sem AC (total rec.: {btu_sug_z:,} BTU/h)".replace(",", ".")
+        resumo_zonas.append({
+            "Zona Integrada": z_obj["nome"],
+            "Ambientes Conectados": " + ".join(z_obj["ambientes"]),
+            "Área Total (m²)": round(zs["area_z"], 2),
+            "T. Média Zona (°C)": t_z_med,
+            "Carga Total (BTU/h)": int(round(zs["btu_req_z"])),
+            "AC Total Zona (BTU/h)": int(round(zs["btu_inst_z"])),
+            "Ventilação": zs["vent_z"],
+            "Diagnóstico da Zona": diag_z,
+        })
+
     t_vals_valid = grid_temp[~np.isnan(grid_temp)] if grid_temp is not None else np.array([t_ext])
 
     return {
@@ -1137,6 +1439,7 @@ def calcular_mapa_termico_climatizacao(
         "vel_vento": vel_vento,
         "splits_plot": splits_ativos,
         "tabela": tabela_limpa,
+        "resumo_zonas": resumo_zonas,
         "temp_media_c": round(float(np.mean(t_vals_valid)), 1) if t_vals_valid.size else t_ext,
         "temp_max_c": round(float(np.max(t_vals_valid)), 1) if t_vals_valid.size else t_ext,
         "btu_req_total": int(sum(r["Carga Térm. (BTU/h)"] for r in tabela_limpa)),
@@ -1297,13 +1600,13 @@ def criar_figura_mapa_calor_lux(dados: dict, malha: dict, bio: dict, res_lux: di
     ))
 
     fig.update_layout(
-        title=dict(text=f"<b>💡 Mapa de Calor Luminotécnico — {modo_luz} (Plano {bio['plano_trabalho_m']:.2f}m)</b>", x=0.5, font=dict(color="#f8fafc")),
+        title=dict(text=f"<b>💡 Mapa de Calor Luminotécnico — {modo_luz} (Plano {bio['plano_trabalho_m']:.2f}m)</b>", x=0.5, y=0.98, yanchor="top", font=dict(color="#f8fafc", size=14)),
         plot_bgcolor="#0b1220", paper_bgcolor="#0f172a", font=dict(color="#f8fafc"),
         xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#1e293b", title="X (m)"),
         yaxis=dict(gridcolor="#1e293b", title="Y (m)"),
-        margin=dict(l=15, r=15, t=44, b=15),
-        height=560,
-        legend=dict(orientation="h", yanchor="bottom", y=1.01, x=0),
+        margin=dict(l=15, r=15, t=78, b=15),
+        height=590,
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, x=0, font=dict(size=10.5)),
     )
     return fig
 
@@ -1363,13 +1666,13 @@ def criar_figura_mapa_calor_termico(dados: dict, malha: dict, bio: dict, res_ter
     ))
 
     fig.update_layout(
-        title=dict(text=f"<b>🌡️ Mapa de Calor Térmico — {modo_ac} (T. Ext: {res_term['t_ext']:.1f}°C | {bio['hora']:.1f}h)</b>", x=0.5, font=dict(color="#f8fafc")),
+        title=dict(text=f"<b>🌡️ Mapa de Calor Térmico — {modo_ac} (T. Ext: {res_term['t_ext']:.1f}°C | {bio['hora']:.1f}h)</b>", x=0.5, y=0.98, yanchor="top", font=dict(color="#f8fafc", size=14)),
         plot_bgcolor="#0b1220", paper_bgcolor="#0f172a", font=dict(color="#f8fafc"),
         xaxis=dict(scaleanchor="y", scaleratio=1, gridcolor="#1e293b", title="X (m)"),
         yaxis=dict(gridcolor="#1e293b", title="Y (m)"),
-        margin=dict(l=15, r=15, t=44, b=15),
-        height=560,
-        legend=dict(orientation="h", yanchor="bottom", y=1.01, x=0),
+        margin=dict(l=15, r=15, t=78, b=15),
+        height=590,
+        legend=dict(orientation="h", yanchor="bottom", y=1.01, x=0, font=dict(size=10.5)),
     )
     return fig
 
