@@ -39,6 +39,7 @@ from motores import motor_gesso_iluminacao as mgl
 from motores import motor_planta_refletida_teto as mrcp
 from motores import motor_caderno_rcp_pdf as mrcp_pdf
 from motores import motor_diagramacao_2d as mdiag
+from motores import motor_integracao_ambientes as mint
 from motores import motor_cftv as mcftv
 from motores import motor_hidraulica as mhidro
 from motores import motor_humanizacao as mhum
@@ -1810,6 +1811,7 @@ for a_chk in dados.get("ambientes", []):
         a_chk["tem_gesso"] = not any(k in nome_u for k in ["VARAND", "SACAD", "GARAG", "QUINTAL", "EXTER"])
 _garantir_telhados_estrutura(dados, cfg)
 dados.setdefault("moveis", [])
+dados.setdefault("integracoes_fisicas", [])
 for i_mv, mv_chk in enumerate(dados["moveis"], start=1):
     mmov.normalizar_movel_dict(mv_chk, idx=i_mv)
 pschema.garantir_estrutura_projeto(dados, cfg)
@@ -2246,6 +2248,18 @@ def _render_aba_param_inline():
                 linha_divisoria=linha_previa,
             )
             st.plotly_chart(fig_amb, use_container_width=True)
+
+    n_int_gv = len(mint.garantir_integracoes_fisicas(dados))
+    with st.expander(
+        f"🔗 Integrar Ambientes Fisicamente — Manter Nomes/Funções, Mesmo Teto (RCP/Gesso), Luz (Lux) & Clima ({n_int_gv} manual(is))",
+        expanded=False,
+    ):
+        st.caption(
+            "Diferente de fundir em um único nome, a **Integração Física** preserva cada ambiente separado em nome, área e função "
+            "(ex.: **Sala Estar + Sala Jantar + Cozinha + Circulação**), unindo o **teto/forro na RCP e PDFs** (quando na mesma cota) "
+            "e permitindo que **iluminância (Lux), ventilação natural, carga térmica (BTU/h) e ar-condicionado** atuem sobre o espaço aberto contínuo."
+        )
+        mint.renderizar_ui_integracao_ambientes(st, dados, cfg, prefixo_key="gv_int_amb", limpar_cache_fn=_limpar_cache_lotes)
 
     # ==========================================================================
     # SEÇÃO 3: SISTEMA MULTI-TELHADOS (CIRCUNSCRITOS ÀS POLILINHAS FECHADAS)
