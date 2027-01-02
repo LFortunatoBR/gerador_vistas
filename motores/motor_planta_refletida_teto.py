@@ -624,6 +624,34 @@ def listar_trilhos_magneticos(dados: dict) -> list[dict]:
     return out
 
 
+def obter_mapa_estado_trilhos(dados: dict) -> dict[str, bool]:
+    """Retorna `{trilho_id: ligada_bool}` para todos os trilhos magnéticos eletrificados ativos."""
+    return {
+        str(x.get("id") or ""): bool(x.get("ligada", True))
+        for x in (dados.get("iluminacao") or [])
+        if isinstance(x, dict) and x.get("ativo", True) and eh_trilho_magnetico(x)
+    }
+
+
+def esta_luminaria_ligada(il: dict, trilhos_estado: dict[str, bool] | None = None) -> bool:
+    """
+    Retorna True se o ponto de iluminação está aceso (ON) e emite luz:
+      - Trilho Magnético Eletrificado nunca emite luz própria (`False`);
+      - Se `il['ligada']` for False -> `False`;
+      - Se estiver conectada a um Trilho Magnético (`trilho_id`), respeita também o estado ON/OFF do trilho.
+    """
+    if not isinstance(il, dict) or not il.get("ativo", True):
+        return False
+    if eh_trilho_magnetico(il) or il.get("emite_luz") is False:
+        return False
+    if not bool(il.get("ligada", True)):
+        return False
+    tr_id = str(il.get("trilho_id") or "").strip()
+    if tr_id and isinstance(trilhos_estado, dict) and tr_id in trilhos_estado:
+        return bool(trilhos_estado[tr_id])
+    return True
+
+
 def sincronizar_luminarias_de_trilhos(dados: dict) -> int:
     """
     Garante que toda luminária conectada a um Trilho Magnético Eletrificado (`il['trilho_id']`)
