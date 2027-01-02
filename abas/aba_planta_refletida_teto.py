@@ -39,6 +39,8 @@ _TEMPLATE_HTML_RCP = r"""
   #rcp-draw-hud { display: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 10px; background: #2e1065; border-bottom: 1px solid #a78bfa; font-size: 11.5px; color: #f3e8ff; }
   .rcp-btn.batch-on { background: #0e7490; border-color: #22d3ee; color: #fff; }
   #rcp-batch-hud { display: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 10px; background: #083344; border-bottom: 1px solid #06b6d4; font-size: 11.5px; color: #cffafe; }
+  .rcp-btn.toggle-on { background: #b45309; border-color: #fde047; color: #fff; }
+  #rcp-toggle-hud { display: none; flex-wrap: wrap; align-items: center; gap: 6px; padding: 7px 10px; background: #451a03; border-bottom: 1px solid #f59e0b; font-size: 11.5px; color: #fef3c7; }
   #rcp-svg-box { position: relative; width: 100%; height: 590px; overflow: hidden; cursor: grab; user-select: none; }
   #rcp-svg-box:active { cursor: grabbing; }
   #rcp-status { padding: 5px 10px; background: #0f172a; border-top: 1px solid #334155; font-size: 11px; color: #94a3b8; display: flex; justify-content: space-between; gap: 8px; }
@@ -50,6 +52,7 @@ _TEMPLATE_HTML_RCP = r"""
     <button id="rcp-m-add" class="rcp-btn" onclick="rcpSetModo('add')">➕ Inserir Luminária</button>
     <button id="rcp-m-draw" class="rcp-btn" onclick="rcpSetModo('draw_led')">📐 Desenhar Perfil LED (L/U/Ret.)</button>
     <button id="rcp-m-batch" class="rcp-btn" onclick="rcpSetModo('batch_edit')">🛠️ Editar Luminárias em Lote</button>
+    <button id="rcp-m-toggle" class="rcp-btn" onclick="rcpSetModo('toggle_sw')">🔘 Acionar Interruptores (ON/OFF)</button>
     <span style="flex:1;"></span>
     <button class="rcp-btn" onclick="rcpZoom(1.25)">🔍+</button>
     <button class="rcp-btn" onclick="rcpZoom(0.80)">🔍-</button>
@@ -84,9 +87,20 @@ _TEMPLATE_HTML_RCP = r"""
 
   <div id="rcp-add-hud">
     <b>➕ Clique no ponto do teto para inserir:</b>
-    <select id="rcp-add-modelo" style="background:#0f172a;color:#fff;border:1px solid #34d399;border-radius:5px;padding:3px 6px;font-size:11.5px;max-width:360px;">
+    <select id="rcp-add-modelo" style="background:#0f172a;color:#fff;border:1px solid #34d399;border-radius:5px;padding:3px 6px;font-size:11.5px;max-width:330px;">
       __OPTS_MODELOS__
     </select>
+    <select id="rcp-add-trilho" title="Vincular automaticamente ao circuito e interruptores de um Trilho Magnético" style="background:#0f172a;color:#38bdf8;border:1px solid #38bdf8;border-radius:5px;padding:3px 6px;font-size:11.5px;max-width:310px;">
+      __OPTS_TRILHOS_ADD__
+    </select>
+  </div>
+
+  <div id="rcp-toggle-hud">
+    <b>🔘 Testar Interruptores & Trilhos (ON/OFF):</b>
+    <span>Clique em qualquer <b>interruptor (vermelho)</b> ou <b>trilho magnético</b> na planta para ligar ou desligar suas luminárias.</span>
+    <span id="rcp-toggle-res" style="color:#fde047;font-weight:bold;"></span>
+    <button class="rcp-btn" style="background:#ca8a04;border-color:#fde047;color:#0f172a;" onclick="rcpSetTodasLuzes(true)">☀️ Ligar Todas</button>
+    <button class="rcp-btn" style="background:#334155;border-color:#94a3b8;color:#f8fafc;" onclick="rcpSetTodasLuzes(false)">🌑 Desligar Todas</button>
   </div>
 
   <div id="rcp-draw-hud">
@@ -372,12 +386,22 @@ _TEMPLATE_HTML_RCP = r"""
     if (bDr) bDr.className = 'rcp-btn' + (m === 'draw_led' ? ' draw-on' : '');
     const bBt = document.getElementById('rcp-m-batch');
     if (bBt) bBt.className = 'rcp-btn' + (m === 'batch_edit' ? ' batch-on' : '');
+    const bTg = document.getElementById('rcp-m-toggle');
+    if (bTg) bTg.className = 'rcp-btn' + (m === 'toggle_sw' ? ' toggle-on' : '');
     document.getElementById('rcp-link-hud').style.display = m === 'link' ? 'flex' : 'none';
     document.getElementById('rcp-add-hud').style.display = m === 'add' ? 'flex' : 'none';
     const dHud = document.getElementById('rcp-draw-hud');
     if (dHud) dHud.style.display = m === 'draw_led' ? 'flex' : 'none';
     const btHud = document.getElementById('rcp-batch-hud');
     if (btHud) btHud.style.display = m === 'batch_edit' ? 'flex' : 'none';
+    const tgHud = document.getElementById('rcp-toggle-hud');
+    if (tgHud) tgHud.style.display = m === 'toggle_sw' ? 'flex' : 'none';
+    if (m === 'toggle_sw') {
+      const lumsReais = (DATA.iluminacao || []).filter(x => x.subtipo !== 'trilho_magnetico');
+      const nOn = lumsReais.filter(x => x.ligada !== false).length;
+      const elTg = document.getElementById('rcp-toggle-res');
+      if (elTg) elTg.textContent = `(${nOn}/${lumsReais.length} luminárias ligadas)`;
+    }
     box.style.cursor = (m === 'add' || m === 'draw_led') ? 'crosshair' : 'grab';
     if (m !== 'link') { linkInts = []; linkLums = []; }
     if (m !== 'draw_led') { drawPts = []; drawCursor = null; }
@@ -482,6 +506,7 @@ _TEMPLATE_HTML_RCP = r"""
     desenhar();
   };
   window.rcpResetView = function() { vb = Object.assign({}, baseVB); desenhar(); };
+  window.rcpSetTodasLuzes = function(stOn) { enviarBridge({ action: 'SET_ALL_LIGHTS_RCP', ligada: Boolean(stOn) }); };
 
   function corTecla(tecla) {
     if (!tecla) return '#f472b6';
@@ -605,6 +630,8 @@ _TEMPLATE_HTML_RCP = r"""
 
     if (DATA.mostrar_comandos) {
       for (const il of (DATA.iluminacao || [])) {
+        const trPai = (il.subtipo !== 'trilho_magnetico' && il.trilho_id) ? ilMap[il.trilho_id] : null;
+        if (trPai && Array.isArray(trPai.interruptores_ids) && trPai.interruptores_ids.length > 0) continue;
         const corC = corTecla(il.tecla_comando);
         const tl = String(il.tipo_ligacao || '');
         const tag = tl.includes('Three-Way') ? '3W' : (tl.includes('Four-Way') ? '4W' : (tl.includes('Série') ? 'SÉRIE' : ''));
@@ -638,7 +665,8 @@ _TEMPLATE_HTML_RCP = r"""
       const x = sx(il.cx), y = sy(il.cy);
       const rot = -Number(il.rotacao_graus || 0);
       const sub = il.subtipo || 'spot';
-      const corB = selBatch ? '#22d3ee' : (selLink ? '#22c55e' : corLum);
+      const estaLigada = (il.ligada !== false);
+      const corB = selBatch ? '#22d3ee' : (selLink ? '#22c55e' : (estaLigada ? corLum : '#64748b'));
       p.push(`<g data-ilu="${esc(il.id)}" transform="translate(${x.toFixed(3)},${y.toFixed(3)})" style="cursor:pointer;">`);
 
       if (sub === 'ventilador_teto') {
@@ -666,7 +694,7 @@ _TEMPLATE_HTML_RCP = r"""
         const ehSobr = String(il.montagem_trilho || il.modelo || '').toUpperCase().includes('SOBREPOR');
         const corCanal = sel ? corB : (temaEscuro ? (ehSobr ? '#1e293b' : '#334155') : '#334155');
         const corBorda = sel ? corB : (temaEscuro ? (ehSobr ? '#e2e8f0' : '#94a3b8') : '#0f172a');
-        const corCond  = temaEscuro ? '#cbd5e1' : '#64748b';
+        const corCond  = estaLigada ? (temaEscuro ? '#38bdf8' : '#0284c7') : '#475569';
         if (ptsP.length >= 2) {
           const ptsLoc = ptsP.map(pt => `${(sx(pt[0]) - x).toFixed(3)},${(sy(pt[1]) - y).toFixed(3)}`).join(' ');
           const tagSvg = il.fechado && ptsP.length >= 3 ? 'polygon' : 'polyline';
@@ -702,19 +730,23 @@ _TEMPLATE_HTML_RCP = r"""
         }
       } else if (sub === 'plafon') {
         const s = 9 * u;
-        p.push(`<rect x="${(-s).toFixed(3)}" y="${(-s).toFixed(3)}" width="${(2*s).toFixed(3)}" height="${(2*s).toFixed(3)}" fill="rgba(250,204,21,0.25)" stroke="${corB}" stroke-width="${(2.0*u).toFixed(4)}" />`);
+        p.push(`<rect x="${(-s).toFixed(3)}" y="${(-s).toFixed(3)}" width="${(2*s).toFixed(3)}" height="${(2*s).toFixed(3)}" fill="${estaLigada ? 'rgba(250,204,21,0.25)' : 'rgba(100,116,139,0.16)'}" stroke="${corB}" stroke-width="${(2.0*u).toFixed(4)}" />`);
         p.push(`<circle cx="0" cy="0" r="${(3.2*u).toFixed(3)}" fill="${corB}" />`);
       } else {
         const rS = (sel ? 9.5 : 7.0) * u;
-        p.push(`<circle cx="0" cy="0" r="${rS}" fill="rgba(250,204,21,0.28)" stroke="${corB}" stroke-width="${(2.0*u).toFixed(4)}" />`);
+        p.push(`<circle cx="0" cy="0" r="${rS}" fill="${estaLigada ? 'rgba(250,204,21,0.28)' : 'rgba(100,116,139,0.16)'}" stroke="${corB}" stroke-width="${(2.0*u).toFixed(4)}" />`);
         p.push(`<line x1="${(-rS).toFixed(3)}" y1="0" x2="${rS.toFixed(3)}" y2="0" stroke="${corB}" stroke-width="${(1.2*u).toFixed(4)}" />`);
         p.push(`<line x1="0" y1="${(-rS).toFixed(3)}" x2="0" y2="${rS.toFixed(3)}" stroke="${corB}" stroke-width="${(1.2*u).toFixed(4)}" />`);
       }
 
       const teclaTxt = il.tecla_comando ? ` [${il.tecla_comando}]` : '';
+      const offTag = estaLigada ? '' : ' (OFF)';
       const ehTrLbl = (sub === 'trilho_magnetico');
-      const trTag = ehTrLbl ? ` [TRILHO ${String(il.montagem_trilho || il.modelo || '').toUpperCase().includes('SOBREPOR') ? 'SOBR.' : 'EMB.'}]` : teclaTxt;
-      p.push(`<text x="${(10*u).toFixed(3)}" y="${(3.5*u).toFixed(3)}" fill="${ehTrLbl ? (temaEscuro ? '#cbd5e1' : '#334155') : corTxtDest}" font-size="${((ehTrLbl ? 8.0 : 8.8)*u).toFixed(4)}" font-weight="bold">${esc(il.id + trTag)}</text>`);
+      const trTag = ehTrLbl
+        ? ` [TRILHO ${String(il.montagem_trilho || il.modelo || '').toUpperCase().includes('SOBREPOR') ? 'SOBR.' : 'EMB.'}${il.tecla_comando ? ' ' + il.tecla_comando : ''}${offTag}]`
+        : (teclaTxt + offTag);
+      const corLbl = !estaLigada ? '#64748b' : (ehTrLbl ? (temaEscuro ? '#cbd5e1' : '#334155') : corTxtDest);
+      p.push(`<text x="${(10*u).toFixed(3)}" y="${(3.5*u).toFixed(3)}" fill="${corLbl}" font-size="${((ehTrLbl ? 8.0 : 8.8)*u).toFixed(4)}" font-weight="bold">${esc(il.id + trTag)}</text>`);
       p.push(`</g>`);
     }
 
@@ -725,7 +757,11 @@ _TEMPLATE_HTML_RCP = r"""
       p.push(`<g data-int="${esc(it.id)}" style="cursor:pointer;">`);
       // Halo invisível maior p/ facilitar clique
       p.push(`<circle cx="${sx(it.x)}" cy="${sy(it.y)}" r="${(13*u).toFixed(4)}" fill="rgba(239,68,68,0.01)" />`);
-      p.push(`<circle cx="${sx(it.x)}" cy="${sy(it.y)}" r="${r}" fill="${sel ? '#fde047' : '#991b1b'}" stroke="${sel ? '#ffffff' : corInt}" stroke-width="${(2.2 * u).toFixed(4)}" />`);
+      const lumsDoInt = (DATA.iluminacao || []).filter(x => (x.interruptores_ids || []).includes(it.id));
+      const intDesligado = lumsDoInt.length > 0 && lumsDoInt.every(x => x.ligada === false);
+      const corFillInt = sel ? '#fde047' : (intDesligado ? '#334155' : '#991b1b');
+      const corStrokeInt = sel ? '#ffffff' : (intDesligado ? '#94a3b8' : corInt);
+      p.push(`<circle cx="${sx(it.x)}" cy="${sy(it.y)}" r="${r}" fill="${corFillInt}" stroke="${corStrokeInt}" stroke-width="${(2.2 * u).toFixed(4)}" />`);
       p.push(`<line x1="${sx(it.x) - r*0.45}" y1="${sy(it.y) - r*0.45}" x2="${sx(it.x) + r*1.25}" y2="${sy(it.y) - r*1.25}" stroke="${sel ? '#fde047' : corInt}" stroke-width="${(2.0 * u).toFixed(4)}" />`);
       p.push(`<text x="${sx(it.x) + 10.5*u}" y="${sy(it.y) - 4*u}" fill="${sel ? '#fde047' : '#f87171'}" font-size="${(9.0 * u).toFixed(4)}" font-weight="bold">${esc(it.id)} (${it.n_teclas}T)</text>`);
       p.push(`</g>`);
@@ -777,16 +813,67 @@ _TEMPLATE_HTML_RCP = r"""
 
   pWin.__rcpSyncModeloModal = function() {
     const sel = pDoc.getElementById('rcp-m-mod');
-    const sp = DATA.catalogo_specs && sel ? DATA.catalogo_specs[sel.value] : null;
-    if (!sp) return;
-    const iP = pDoc.getElementById('rcp-m-pot');
-    const iF = pDoc.getElementById('rcp-m-flx');
-    const sC = pDoc.getElementById('rcp-m-cor');
-    const sT = pDoc.getElementById('rcp-m-ten');
-    if (iP) iP.value = Number(sp.potencia_w).toFixed(1);
-    if (iF) iF.value = Number(sp.fluxo_lm).toFixed(0);
-    if (sC && sp.temp_cor) sC.value = sp.temp_cor;
-    if (sT && sp.tensao) sT.value = sp.tensao;
+    const modVal = sel ? sel.value : '';
+    const sp = DATA.catalogo_specs && modVal ? DATA.catalogo_specs[modVal] : null;
+    if (sp) {
+      const iP = pDoc.getElementById('rcp-m-pot');
+      const iF = pDoc.getElementById('rcp-m-flx');
+      const sC = pDoc.getElementById('rcp-m-cor');
+      const sT = pDoc.getElementById('rcp-m-ten');
+      if (iP) iP.value = Number(sp.potencia_w).toFixed(1);
+      if (iF) iF.value = Number(sp.fluxo_lm).toFixed(0);
+      if (sC && sp.temp_cor) sC.value = sp.temp_cor;
+      if (sT && sp.tensao) sT.value = sp.tensao;
+    }
+    const modU = String(modVal || '').toUpperCase();
+    const ehPropTrilho = modU.includes('TRILHO') && modU.includes('SEM EMISS');
+    const ehLumTrilho = !ehPropTrilho && (modU.includes('P/ TRILHO') || modU.includes('TRILHO'));
+    const trBox = pDoc.getElementById('rcp-m-trilho-box');
+    if (trBox) {
+      trBox.style.display = ehPropTrilho ? 'none' : 'block';
+      trBox.style.borderColor = ehLumTrilho ? '#38bdf8' : '#64748b';
+      trBox.style.background = ehLumTrilho ? '#0c2340' : '#0f172a';
+    }
+    const trTip = pDoc.getElementById('rcp-m-trilho-tip');
+    if (trTip) {
+      trTip.textContent = ehLumTrilho
+        ? '🧲 Luminária para Trilho 48V — ligue a um Trilho Magnético abaixo para herdar automaticamente circuito e interruptores:'
+        : '🧲 Ligar ao Trilho Magnético Eletrificado (herda circuito e interruptores do trilho):';
+    }
+  };
+
+  pWin.__rcpSyncTrilhoModal = function() {
+    const selTr = pDoc.getElementById('rcp-m-trilho');
+    const infoEl = pDoc.getElementById('rcp-m-trilho-info');
+    if (!selTr) return;
+    const trId = selTr.value;
+    if (!trId) {
+      if (infoEl) infoEl.textContent = 'Luminária livre no teto — usa o próprio circuito e interruptores.';
+      return;
+    }
+    const tr = (DATA.trilhos_magneticos || []).find(t => t.id === trId);
+    if (!tr) return;
+    const qEl = pDoc.getElementById('rcp-m-qdr');
+    const cEl = pDoc.getElementById('rcp-m-circ');
+    const tkEl = pDoc.getElementById('rcp-m-tecla');
+    const tlEl = pDoc.getElementById('rcp-m-tlig');
+    if (qEl && tr.quadro_id) qEl.value = tr.quadro_id;
+    if (cEl && tr.circuito) cEl.value = tr.circuito;
+    if (tkEl) tkEl.value = tr.tecla_comando || '';
+    if (tlEl && tr.tipo_ligacao) tlEl.value = tr.tipo_ligacao;
+    const intsTr = Array.isArray(tr.interruptores_ids) ? tr.interruptores_ids : [];
+    Array.from(pDoc.querySelectorAll('input[name="rcp-int-chk"]')).forEach(chk => {
+      chk.checked = intsTr.includes(chk.value);
+    });
+    if (infoEl) {
+      const intS = intsTr.length ? intsTr.join(', ') : 'nenhum interruptor ainda';
+      infoEl.innerHTML = `⚡ Atrelada automaticamente ao circuito <b>${esc(tr.quadro_id)}/${esc(tr.circuito)}</b> • Interruptores: <b>${esc(intS)}</b> (${tr.ligada !== false ? '💡 Ligado' : '🌑 Desligado'})`;
+    }
+  };
+
+  pWin.__rcpAcionarTrilhoModal = function(trId) {
+    enviarBridge({ action: 'TOGGLE_SWITCH_RCP', trilho_id: trId });
+    pWin.__rcpFecharModal();
   };
 
   pWin.__rcpConverterParaTrilho = function(iid, montagem) {
@@ -1298,24 +1385,29 @@ _TEMPLATE_HTML_RCP = r"""
           <div><label style="display:block;font-size:9.5px;color:#cbd5e1;">Qtd:</label><input id="rcp-tr-qtd" type="number" min="1" max="20" value="3" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #64748b;border-radius:4px;padding:4px;text-align:center;font-size:10.5px;" /></div>
           <div><label style="display:block;font-size:9.5px;color:#cbd5e1;">Marg.(m):</label><input id="rcp-tr-marg" type="number" min="0" max="2" step="0.05" value="0.25" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #64748b;border-radius:4px;padding:4px;text-align:center;font-size:10.5px;" /></div>
         </div>
-        <button type="button" onclick="window.__rcpInserirLumsNoTrilho('${esc(il.id)}')" style="width:100%;background:#0284c7;color:#fff;border:none;border-radius:6px;padding:6px;font-size:11px;font-weight:bold;cursor:pointer;">🧲 Inserir e Distribuir Luminárias Seguindo Este Trilho</button>
+        <div style="display:flex;gap:6px;">
+          <button type="button" onclick="window.__rcpInserirLumsNoTrilho('${esc(il.id)}')" style="flex:1.6;background:#0284c7;color:#fff;border:none;border-radius:6px;padding:6px;font-size:11px;font-weight:bold;cursor:pointer;">🧲 Inserir e Distribuir Luminárias no Trilho</button>
+          <button type="button" onclick="window.__rcpAcionarTrilhoModal('${esc(il.id)}')" style="flex:1;background:${il.ligada !== false ? '#334155' : '#ca8a04'};color:${il.ligada !== false ? '#f8fafc' : '#0f172a'};border:1px solid #94a3b8;border-radius:6px;padding:6px;font-size:11px;font-weight:bold;cursor:pointer;">${il.ligada !== false ? '🌑 Desligar Trilho' : '💡 Ligar Trilho'}</button>
+        </div>
       </div>` : ''}
 
-      ${(il.subtipo !== 'trilho_magnetico' && !il.linear && (DATA.trilhos_magneticos || []).length > 0) ? `
-      <div style="background:#0f172a;padding:7px 9px;border-radius:7px;margin-bottom:8px;border:1px solid #64748b;">
-        <div style="font-size:10.5px;color:#cbd5e1;font-weight:bold;margin-bottom:4px;">🧲 Encaixar / Seguir Trilho Magnético (opcional):</div>
-        <div style="display:grid;grid-template-columns:1.5fr 0.9fr;gap:6px;">
+      <div id="rcp-m-trilho-box" style="background:${String(il.modelo || '').toUpperCase().includes('TRILHO') ? '#0c2340' : '#0f172a'};padding:8px 10px;border-radius:7px;margin-bottom:8px;border:1px solid ${String(il.modelo || '').toUpperCase().includes('TRILHO') ? '#38bdf8' : '#64748b'};display:${il.subtipo === 'trilho_magnetico' ? 'none' : 'block'};">
+        <div id="rcp-m-trilho-tip" style="font-size:10.5px;color:#38bdf8;font-weight:bold;margin-bottom:5px;">🧲 Ligar ao Trilho Magnético Eletrificado (herda automaticamente circuito e interruptores):</div>
+        ${(DATA.trilhos_magneticos || []).length > 0 ? `
+        <div style="display:grid;grid-template-columns:1.65fr 0.75fr;gap:6px;margin-bottom:4px;">
           <div>
-            <select id="rcp-m-trilho" style="width:100%;background:#1e293b;color:#f8fafc;border:1px solid #64748b;border-radius:4px;padding:4px;font-size:10.5px;">
+            <select id="rcp-m-trilho" onchange="window.__rcpSyncTrilhoModal()" style="width:100%;background:#1e293b;color:#fde047;border:1px solid #38bdf8;border-radius:4px;padding:5px;font-size:10.5px;font-weight:bold;">
               <option value="">(Livre no teto — fora de trilho)</option>
-              ${(DATA.trilhos_magneticos || []).map(tr => `<option value="${esc(tr.id)}"${tr.id === (il.trilho_id || '') ? ' selected' : ''}>${esc(tr.id)} — ${esc(tr.montagem)} (${Number(tr.comprimento_m).toFixed(2)}m • ${esc(tr.ambiente || 'Geral')})</option>`).join('')}
+              ${(DATA.trilhos_magneticos || []).map(tr => `<option value="${esc(tr.id)}"${tr.id === (il.trilho_id || '') ? ' selected' : ''}>${esc(tr.id)} — ${esc(tr.montagem)} • ${esc(tr.quadro_id)}/${esc(tr.circuito)}${tr.interruptores_ids && tr.interruptores_ids.length ? ' • Int:' + esc(tr.interruptores_ids.join(',')) : ''} (${Number(tr.comprimento_m).toFixed(2)}m)</option>`).join('')}
             </select>
           </div>
           <div>
-            <input id="rcp-m-trdist" type="number" step="0.05" min="0" value="${il.trilho_dist_m !== null && il.trilho_dist_m !== undefined ? Number(il.trilho_dist_m).toFixed(2) : ''}" placeholder="Pos. s(m) ou auto" title="Distância ao longo do trilho em metros (vazio = projeta no ponto mais próximo)" style="width:100%;box-sizing:border-box;background:#020617;color:#38bdf8;border:1px solid #64748b;border-radius:4px;padding:4px;text-align:center;font-size:10.5px;" />
+            <input id="rcp-m-trdist" type="number" step="0.05" min="0" value="${il.trilho_dist_m !== null && il.trilho_dist_m !== undefined ? Number(il.trilho_dist_m).toFixed(2) : ''}" placeholder="Pos. s(m) auto" title="Distância ao longo do trilho em metros (vazio = projeta no ponto mais próximo)" style="width:100%;box-sizing:border-box;background:#020617;color:#38bdf8;border:1px solid #64748b;border-radius:4px;padding:5px;text-align:center;font-size:10.5px;" />
           </div>
         </div>
-      </div>` : ''}
+        <div id="rcp-m-trilho-info" style="font-size:10px;color:#94a3b8;">${il.trilho_id ? `⚡ Atrelada automaticamente ao trilho <b>${esc(il.trilho_id)}</b> (${esc(il.quadro_id)}/${esc(il.circuito)} • ${il.ligada !== false ? '💡 Ligada' : '🌑 Desligada'})` : 'Escolha um trilho acima para conectar e herdar circuito + interruptores.'}</div>` : `
+        <div style="font-size:10.5px;color:#94a3b8;">Nenhum Trilho Magnético cadastrado ainda. Clique em um Perfil LED na planta e transforme-o em <b>Trilho Magnético EMBUTIR ou SOBREPOR</b> para conectar esta luminária a ele.</div>`}
+      </div>
 
       <div style="background:#172554;padding:8px 10px;border-radius:8px;margin-bottom:8px;border:1px solid #38bdf8;display:${(il.subtipo === 'linear' || il.subtipo === 'trilho_magnetico' || il.linear) ? 'block' : 'none'};">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
@@ -1462,6 +1554,7 @@ _TEMPLATE_HTML_RCP = r"""
       interruptores_ids: chks,
       encadear_serie: Boolean(chkSer && chkSer.checked),
       aplicar_obs: Boolean((chkObs && chkObs.checked) || pWin.__rcpBatchObsDirty),
+      trilho_id: (pDoc.getElementById('rcp-b-trilho') && pDoc.getElementById('rcp-b-trilho').value) || '__MANTER__',
       obs: pDoc.getElementById('rcp-b-obs').value,
       ativo: pDoc.getElementById('rcp-b-ativo').checked,
     });
@@ -1588,6 +1681,15 @@ _TEMPLATE_HTML_RCP = r"""
         </div>
       </div>
 
+      ${(DATA.trilhos_magneticos || []).length > 0 ? `
+      <div style="background:#0c2340;padding:7px 9px;border-radius:7px;margin-bottom:8px;border:1px solid #38bdf8;">
+        <label style="display:block;font-size:10.5px;color:#38bdf8;font-weight:bold;margin-bottom:4px;">🧲 Ligar todas as luminárias do lote a um Trilho Magnético (herda circuito e interruptores):</label>
+        <select id="rcp-b-trilho" style="width:100%;background:#1e293b;color:#fde047;border:1px solid #38bdf8;border-radius:4px;padding:5px;font-size:10.5px;">
+          <option value="__MANTER__">(Manter vínculo atual de cada luminária)</option>
+          <option value="__NENHUM__">Desconectar de trilho (livre no teto)</option>
+          ${(DATA.trilhos_magneticos || []).map(tr => `<option value="${esc(tr.id)}">${esc(tr.id)} — ${esc(tr.montagem)} • ${esc(tr.quadro_id)}/${esc(tr.circuito)} (${Number(tr.comprimento_m).toFixed(2)}m)</option>`).join('')}
+        </select>
+      </div>` : ''}
       <div style="margin-bottom:10px;font-size:12px;">
         <label style="cursor:pointer;"><input id="rcp-b-ativo" type="checkbox" ${ref.ativo !== false ? 'checked' : ''} /> Pontos ativos na RCP, 3D, Lux e circuitos NBR 5410</label>
       </div>
@@ -1682,9 +1784,11 @@ _TEMPLATE_HTML_RCP = r"""
       const rect = svg.getBoundingClientRect();
       if (e.clientX >= rect.left && e.clientX <= rect.right && e.clientY >= rect.top && e.clientY <= rect.bottom) {
         const pt = clientParaMundo(e.clientX, e.clientY);
+        const selTrAdd = document.getElementById('rcp-add-trilho');
         enviarBridge({
           action: 'ADD_ILU_RCP',
           modelo: document.getElementById('rcp-add-modelo').value,
+          trilho_id: selTrAdd ? selTrAdd.value : '__AUTO__',
           cx: Number(pt.x.toFixed(3)),
           cy: Number(pt.y.toFixed(3)),
         });
@@ -1696,6 +1800,23 @@ _TEMPLATE_HTML_RCP = r"""
         else batchLums.push(id);
         atualizarBatchRes();
         desenhar();
+      }
+    } else if (modo === 'toggle_sw') {
+      if (alvoInt) {
+        const id = alvoInt.getAttribute('data-int');
+        enviarBridge({ action: 'TOGGLE_SWITCH_RCP', interruptor_id: id });
+      } else if (alvoIlu) {
+        const id = alvoIlu.getAttribute('data-ilu');
+        const obj = (DATA.iluminacao || []).find(x => x.id === id);
+        if (obj && obj.subtipo === 'trilho_magnetico') {
+          enviarBridge({ action: 'TOGGLE_SWITCH_RCP', trilho_id: id });
+        } else if (obj && obj.trilho_id) {
+          enviarBridge({ action: 'TOGGLE_SWITCH_RCP', trilho_id: obj.trilho_id });
+        } else if (obj && obj.interruptores_ids && obj.interruptores_ids.length) {
+          enviarBridge({ action: 'TOGGLE_SWITCH_RCP', interruptor_id: obj.interruptores_ids[0], tecla: obj.tecla_comando || '' });
+        } else if (obj && obj.tecla_comando) {
+          enviarBridge({ action: 'TOGGLE_SWITCH_RCP', tecla: obj.tecla_comando });
+        }
       }
     } else if (modo === 'draw_led') {
       const rect = svg.getBoundingClientRect();
@@ -1925,6 +2046,17 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
 
     opts_tlig = "".join(f'<option value="{t}">{t}</option>' for t in mrcp.OPCOES_TIPO_LIGACAO_ILUM)
     opts_mods = "".join(f'<option value="{m}">{m}</option>' for m in modelos_disp)
+    _tr_add_list = mrcp.listar_trilhos_magneticos(dados)
+    opts_trilhos_add = (
+        '<option value="__AUTO__">🧲 Trilho: Auto-encaixe ao clicar perto</option>'
+        + "".join(
+            f'<option value="{t["id"]}">🧲 Ligar ao Trilho {t["id"]} ({t["montagem"]} • {t["quadro_id"]}/{t["circuito"]}'
+            + (f' • Int:{",".join(t["interruptores_ids"])}' if t.get("interruptores_ids") else '')
+            + ')</option>'
+            for t in _tr_add_list
+        )
+        + '<option value="__NENHUM__">Livre no teto (sem trilho)</option>'
+    )
     opts_quadros_link = '<option value="">⚡ Quadro (manter atual)</option>' + "".join(
         f'<option value="{q}">⚡ Quadro: {q}</option>' for q in quadros_disp
     )
@@ -1951,6 +2083,7 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
         .replace("__OPTS_TIPO_LIG__", opts_tlig)
         .replace("__OPTS_CIRCS__", opts_circs)
         .replace("__OPTS_MODELOS__", opts_mods)
+        .replace("__OPTS_TRILHOS_ADD__", opts_trilhos_add)
         .replace("__OPTS_MODELOS_LED__", opts_mods_led)
         .replace("__OPTS_QUADROS_LINK__", opts_quadros_link)
         .replace("__OPTS_MODELOS_LINK__", opts_mods_link)
@@ -2029,13 +2162,66 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
                 lum_e = lums_encaixaveis[idx_le]
                 dist_pad = float(lum_e.get("trilho_dist_m") or (tr_sel["comprimento_m"] * 0.5))
                 dist_sl = ce2.slider("Posição ao longo do trilho s (m):", 0.0, max(0.2, float(tr_sel["comprimento_m"])), min(max(0.0, dist_pad), max(0.2, float(tr_sel["comprimento_m"]))), 0.05, key=f"rcp_sld_tr_{tr_sel['id']}_{lum_e['id']}")
-                if ce3.button("📍 Posicionar em s (m)", use_container_width=True, key="btn_slide_lum_trilho"):
+                if ce3.button("📍 Ligar ao Trilho em s (m)", use_container_width=True, key="btn_slide_lum_trilho"):
                     ok_s, msg_s = mrcp.encaixar_luminaria_em_trilho(dados, lum_e["id"], tr_sel["id"], dist_m=float(dist_sl))
                     if ok_s:
                         st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
                         if callable(limpar_cache_fn):
                             limpar_cache_fn()
                         st.toast(msg_s, icon="🧲")
+                        st.rerun()
+
+            st.markdown("**3. Circuito, Interruptores & Acionamento (Ligar / Desligar Trilhos):**")
+            df_tr_info = pd.DataFrame([
+                {
+                    "Trilho": t["id"],
+                    "Montagem": t["montagem"],
+                    "Ambiente": t["ambiente"] or "Geral",
+                    "Quadro / Circ.": f"{t['quadro_id']}/{t['circuito']}",
+                    "Tecla": t.get("tecla_comando") or "—",
+                    "Interruptores": ", ".join(t.get("interruptores_ids") or []) or "—",
+                    "Luminárias": ", ".join(t.get("luminarias_ids") or []) or "Nenhuma",
+                    "Pot. Total (W)": f"{t.get('potencia_total_w', 0.0):.1f} W",
+                    "Estado": "💡 Ligado" if t.get("ligada", True) else "🌑 Desligado",
+                }
+                for t in trilhos_mag_at
+            ])
+            st.dataframe(df_tr_info, use_container_width=True, hide_index=True)
+
+            cols_tr_btn = st.columns(min(4, max(1, len(trilhos_mag_at))))
+            for idx_tb, t_it in enumerate(trilhos_mag_at):
+                est_t = bool(t_it.get("ligada", True))
+                lbl_tb = f"{'🌑 Desligar' if est_t else '💡 Ligar'} {t_it['id']} ({t_it['qtd_luminarias']} lum.)"
+                if cols_tr_btn[idx_tb % len(cols_tr_btn)].button(lbl_tb, use_container_width=True, key=f"btn_tog_tr_{t_it['id']}"):
+                    ok_tg, msg_tg, _ = mrcp.acionar_interruptor_rcp(dados, trilho_id=t_it["id"])
+                    if ok_tg:
+                        st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
+                        if callable(limpar_cache_fn):
+                            limpar_cache_fn()
+                        st.toast(msg_tg, icon="🔘")
+                        st.rerun()
+
+        # Controle rápido por Interruptor (aciona trilhos + luminárias vinculados)
+        ints_com_cmd = []
+        for sw_i in interruptores_disp:
+            lums_sw = [x for x in dados.get("iluminacao", []) if x.get("ativo", True) and sw_i["id"] in (x.get("interruptores_ids") or [])]
+            if lums_sw:
+                n_on_sw = sum(1 for x in lums_sw if x.get("ligada", True))
+                ints_com_cmd.append((sw_i, lums_sw, n_on_sw > 0))
+        if ints_com_cmd:
+            st.markdown("**4. Acionar Interruptores da Planta (Liga / Desliga Trilhos & Luminárias Conectados):**")
+            c_sw_all = st.columns(min(4, len(ints_com_cmd) + 2))
+            for idx_sb, (sw_i, lums_sw, est_sw) in enumerate(ints_com_cmd):
+                n_tr_sw = sum(1 for x in lums_sw if mrcp.eh_trilho_magnetico(x))
+                n_lm_sw = len(lums_sw) - n_tr_sw
+                lbl_sb = f"{'💡' if est_sw else '🌑'} {sw_i['id']} ({n_tr_sw}T+{n_lm_sw}L)" if n_tr_sw else f"{'💡' if est_sw else '🌑'} {sw_i['id']} ({n_lm_sw}L)"
+                if c_sw_all[idx_sb % len(c_sw_all)].button(lbl_sb, use_container_width=True, key=f"btn_rcp_sw_tog_{sw_i['id']}"):
+                    ok_ts, msg_ts, _ = mrcp.acionar_interruptor_rcp(dados, interruptor_id=sw_i["id"])
+                    if ok_ts:
+                        st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
+                        if callable(limpar_cache_fn):
+                            limpar_cache_fn()
+                        st.toast(msg_ts, icon="🔘")
                         st.rerun()
 
     # ==========================================================================

@@ -160,6 +160,57 @@ def renderizar_aba_mapa_calor(dados: dict, cfg: dict, limpar_cache_fn=None) -> N
             key="mc_modo_luz_radio",
         )
         mui["mc_modo_luz_radio"] = modo_luz
+
+        # Controle interativo de Interruptores & Trilhos Magnéticos (simular cenas ON/OFF no Mapa de Calor Lux!)
+        if "Artificial" in modo_luz and (dados.get("iluminacao") or []):
+            try:
+                from motores import motor_planta_refletida_teto as _mrcp_mc
+                _mrcp_mc.normalizar_campos_rcp_iluminacao(dados)
+                _ints_mc = _mrcp_mc.obter_interruptores_planta(dados)
+                _trilhos_mc = _mrcp_mc.listar_trilhos_magneticos(dados)
+                _ints_ativos_mc = []
+                for _sw in _ints_mc:
+                    _l_sw = [x for x in dados.get("iluminacao", []) if x.get("ativo", True) and _sw["id"] in (x.get("interruptores_ids") or [])]
+                    if _l_sw:
+                        _ints_ativos_mc.append((_sw, _l_sw, any(x.get("ligada", True) for x in _l_sw)))
+                if _ints_ativos_mc or _trilhos_mc:
+                    _n_off = sum(1 for x in dados.get("iluminacao", []) if x.get("ativo", True) and not _mrcp_mc.eh_trilho_magnetico(x) and not x.get("ligada", True))
+                    with st.expander(
+                        f"🔘 Acionar Interruptores & Trilhos Magnéticos — Simular Cenas ON/OFF ({len(_ints_ativos_mc)} interruptor(es) • {len(_trilhos_mc)} trilho(s)"
+                        + (f" • {_n_off} apagada(s)" if _n_off else " • Todas ligadas") + ")",
+                        expanded=(_n_off > 0),
+                    ):
+                        ca_on, ca_off = st.columns(2)
+                        if ca_on.button("☀️ Ligar Todas as Luminárias e Trilhos", use_container_width=True, key="mc_btn_all_on"):
+                            _mrcp_mc.definir_estado_todos_interruptores(dados, True)
+                            cache.clear()
+                            st.rerun()
+                        if ca_off.button("🌑 Desligar Todas as Luminárias e Trilhos", use_container_width=True, key="mc_btn_all_off"):
+                            _mrcp_mc.definir_estado_todos_interruptores(dados, False)
+                            cache.clear()
+                            st.rerun()
+                        if _ints_ativos_mc:
+                            cols_sw = st.columns(min(4, len(_ints_ativos_mc)))
+                            for _idx_s, (_sw, _l_sw, _st_on) in enumerate(_ints_ativos_mc):
+                                _n_tr = sum(1 for x in _l_sw if _mrcp_mc.eh_trilho_magnetico(x))
+                                _n_lm = len(_l_sw) - _n_tr
+                                _lbl = f"{'💡' if _st_on else '🌑'} {_sw['id']} ({_sw.get('ambiente') or 'Geral'}: {_n_tr}T+{_n_lm}L)" if _n_tr else f"{'💡' if _st_on else '🌑'} {_sw['id']} ({_sw.get('ambiente') or 'Geral'}: {_n_lm}L)"
+                                if cols_sw[_idx_s % len(cols_sw)].button(_lbl, use_container_width=True, key=f"mc_tog_sw_{_sw['id']}"):
+                                    _mrcp_mc.acionar_interruptor_rcp(dados, interruptor_id=_sw["id"])
+                                    cache.clear()
+                                    st.rerun()
+                        if _trilhos_mc:
+                            cols_tr = st.columns(min(4, len(_trilhos_mc)))
+                            for _idx_t, _tr in enumerate(_trilhos_mc):
+                                _st_t = bool(_tr.get("ligada", True))
+                                _lbl_t = f"{'💡' if _st_t else '🌑'} Trilho {_tr['id']} ({_tr['montagem']} • {_tr['qtd_luminarias']} lum.)"
+                                if cols_tr[_idx_t % len(cols_tr)].button(_lbl_t, use_container_width=True, key=f"mc_tog_tr_{_tr['id']}"):
+                                    _mrcp_mc.acionar_interruptor_rcp(dados, trilho_id=_tr["id"])
+                                    cache.clear()
+                                    st.rerun()
+            except Exception:
+                pass
+
         chave_lux = mcalor.assinatura_mapa_calor(dados, bio, f"lux_{modo_luz}")
         if cache.get("k_lux") != chave_lux:
             cache["res_lux"] = mcalor.calcular_mapa_iluminacao(dados, cfg, malha, bio, modo_luz=modo_luz)
