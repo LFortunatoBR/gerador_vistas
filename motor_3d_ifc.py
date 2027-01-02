@@ -507,6 +507,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "gesso_complexo": [],
         "led_indireto": [],
         "iluminacao": [],
+        "iluminacao_desligada": [],
         "trilhos_magneticos": [],
         "hvac": [],
         "quadros_eletricos": [],
@@ -852,31 +853,84 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         except Exception:
             pass
 
-    # 9. Gesso complexo + Iluminação LED/Spots/Plafons (motores/motor_gesso_iluminacao.py)
+    # 9. Gesso complexo + Iluminação LED/Spots/Plafons (ON emissivo vs OFF apagado vs Trilhos Magnéticos)
     pontos_iluminacao = []
-    if mgl is not None and (dados.get("gesso_complexo") or dados.get("iluminacao")):
+    if mrcp is not None and dados.get("iluminacao") and hasattr(mrcp, "sincronizar_luminarias_de_trilhos"):
         try:
-            ilum_para_mgl = [
-                x for x in (dados.get("iluminacao") or [])
-                if not (x.get("linear") and x.get("pontos_path") and len(x.get("pontos_path") or []) >= 2)
-                and str(x.get("subtipo") or "") != "trilho_magnetico"
+            mrcp.sincronizar_luminarias_de_trilhos(dados)
+        except Exception:
+            pass
+
+    trilhos_st_3d = (
+        mrcp.obter_mapa_estado_trilhos(dados)
+        if (mrcp is not None and hasattr(mrcp, "obter_mapa_estado_trilhos"))
+        else {}
+    )
+
+    def _ilum_eh_trilho_3d(x: dict) -> bool:
+        if mrcp is not None and hasattr(mrcp, "eh_trilho_magnetico"):
+            return mrcp.eh_trilho_magnetico(x)
+        return str(x.get("subtipo") or "") == "trilho_magnetico"
+
+    def _ilum_esta_ligada_3d(x: dict) -> bool:
+        if mrcp is not None and hasattr(mrcp, "esta_luminaria_ligada"):
+            return mrcp.esta_luminaria_ligada(x, trilhos_st_3d)
+        return bool(x.get("ativo", True)) and bool(x.get("ligada", True)) and not _ilum_eh_trilho_3d(x)
+
+    ilums_todas_3d = [x for x in (dados.get("iluminacao") or []) if isinstance(x, dict) and x.get("ativo", True)]
+    ilums_ligadas_3d = [x for x in ilums_todas_3d if _ilum_esta_ligada_3d(x)]
+    ilums_desligadas_3d = [x for x in ilums_todas_3d if (not _ilum_eh_trilho_3d(x)) and (not _ilum_esta_ligada_3d(x))]
+    gesso_ids_off_3d = {
+        str(x.get("origem_gesso_id") or "").strip()
+        for x in ilums_desligadas_3d
+        if str(x.get("origem_gesso_id") or "").strip()
+    }
+
+    if mgl is not None and (dados.get("gesso_complexo") or ilums_todas_3d):
+        try:
+            gesso_para_mgl = [
+                ({**gs, "tem_led_indireto": False} if (isinstance(gs, dict) and str(gs.get("id") or "").strip() in gesso_ids_off_3d) else gs)
+                for gs in (dados.get("gesso_complexo") or [])
             ]
-            dados_mgl = {**dados, "iluminacao": ilum_para_mgl} if len(ilum_para_mgl) != len(dados.get("iluminacao") or []) else dados
-            gl_3d = mgl.gerar_malhas_3d_gesso_luz(dados_mgl, cfg_global)
+            ilum_on_mgl = [
+                x for x in ilums_ligadas_3d
+                if not (x.get("linear") and x.get("pontos_path") and len(x.get("pontos_path") or []) >= 2)
+            ]
+            dados_mgl_on = {**dados, "gesso_complexo": gesso_para_mgl, "iluminacao": ilum_on_mgl}
+            gl_3d = mgl.gerar_malhas_3d_gesso_luz(dados_mgl_on, cfg_global)
             malhas["gesso_complexo"] = gl_3d["malhas"].get("gesso_complexo", [])
             malhas["led_indireto"] = gl_3d["malhas"].get("led_indireto", [])
             malhas["iluminacao"] = gl_3d["malhas"].get("iluminacao", [])
-            pontos_iluminacao = gl_3d.get("pontos_iluminacao", [])
-            obs_ilu_map = {str(x.get("id", "")): str(x.get("obs") or "").strip() for x in dados.get("iluminacao", [])}
+            pontos_iluminacao = list(gl_3d.get("pontos_iluminacao", []))
+
+            ilum_off_mgl = [
+                x for x in ilums_desligadas_3d
+                if not (x.get("linear") and x.get("pontos_path") and len(x.get("pontos_path") or []) >= 2)
+            ]
+            if ilum_off_mgl:
+                gl_3d_off = mgl.gerar_malhas_3d_gesso_luz({**dados, "gesso_complexo": [], "iluminacao": ilum_off_mgl}, cfg_global)
+                malhas["iluminacao_desligada"].extend(gl_3d_off["malhas"].get("iluminacao", []))
+                pontos_iluminacao.extend(gl_3d_off.get("pontos_iluminacao", []))
+
+            obs_ilu_map = {str(x.get("id", "")): str(x.get("obs") or "").strip() for x in ilums_todas_3d}
+            lig_ilu_map = {str(x.get("id", "")): _ilum_esta_ligada_3d(x) for x in ilums_todas_3d}
             for _pi in pontos_iluminacao:
-                _ob_i = obs_ilu_map.get(str(_pi.get("id", "")), "")
+                _pid = str(_pi.get("id", ""))
+                _est_p = lig_ilu_map.get(_pid, True)
+                _pi["ligada"] = _est_p
+                if not _est_p and "DESLIGADA" not in str(_pi.get("info", "")).upper():
+                    _pi["info"] = f"{_pi.get('info', '')}<br>🌑 Estado: <b>DESLIGADA (OFF)</b>"
+                _ob_i = obs_ilu_map.get(_pid, "")
                 if _ob_i and "Apoio/Obs" not in str(_pi.get("info", "")):
                     _pi["info"] = f"{_pi.get('info', '')}<br>📝 Apoio/Obs: {_ob_i}"
         except Exception:
             pass
-    if mrcp is not None and dados.get("iluminacao"):
+    if mrcp is not None and ilums_todas_3d:
         try:
-            malhas["iluminacao"].extend(mrcp.gerar_malhas_3d_iluminacao_extra(dados))
+            if ilums_ligadas_3d:
+                malhas["iluminacao"].extend(mrcp.gerar_malhas_3d_iluminacao_extra({**dados, "iluminacao": ilums_ligadas_3d}))
+            if ilums_desligadas_3d:
+                malhas["iluminacao_desligada"].extend(mrcp.gerar_malhas_3d_iluminacao_extra({**dados, "iluminacao": ilums_desligadas_3d}))
             if hasattr(mrcp, "gerar_malhas_3d_trilhos_magneticos"):
                 malhas["trilhos_magneticos"].extend(mrcp.gerar_malhas_3d_trilhos_magneticos(dados))
         except Exception:
@@ -1156,7 +1210,8 @@ def criar_figura_3d_plotly(
         ("terreno_platos", "Platôs de Terreno", "#84cc16", 0.35, "#4d7c0f", 1.0, True),
         ("gesso_complexo", "Gesso Complexo / Sancas", "#bae6fd", 0.48, "#0284c7", 1.5, True),
         ("led_indireto", "Fitas / Perfis LED", "#facc15", 0.92, "#eab308", 2.4, True),
-        ("iluminacao", "Luminárias (Spots / Plafons)", "#fef08a", 0.88, "#ca8a04", 1.6, True),
+        ("iluminacao", "Luminárias Acesas (ON)", "#fef08a", 0.88, "#ca8a04", 1.6, True),
+        ("iluminacao_desligada", "Luminárias Desligadas (OFF)", "#475569", 0.78, "#1e293b", 1.5, True),
         ("trilhos_magneticos", "Trilhos Magnéticos 48V (Sem Emissão)", "#1e293b", 0.96, "#94a3b8", 1.8, True),
         ("hvac", "Ar-Condicionado (Evap. / Cond.)", "#22d3ee", 0.82, "#0891b2", 1.8, True),
         ("quadros_eletricos", "Quadros de Luz (Entrada / QDG / QDS)", "#2563eb", 0.90, "#1e3a8a", 2.2, True),
@@ -1237,7 +1292,7 @@ def criar_figura_3d_plotly(
                     y=[p["y"] for p in pts_ilum],
                     z=[p["z"] for p in pts_ilum],
                     mode="markers",
-                    marker=dict(size=6.5, color="#facc15", symbol="circle", line=dict(color="#a16207", width=1.6)),
+                    marker=dict(size=6.5, color=["#facc15" if p.get("ligada", True) else "#64748b" for p in pts_ilum], symbol="circle", line=dict(color="#a16207", width=1.6)),
                     customdata=[f"ILU:{p['id']}" for p in pts_ilum],
                     hovertext=[f"{p['info']}<br><i>Clique no ponto para editar iluminação</i>" for p in pts_ilum],
                     hoverinfo="text",
@@ -1642,6 +1697,7 @@ def exportar_maquete_3d_dxf(modelo_3d: dict) -> bytes:
         "gesso_complexo": ("3D_GESSO_COMPLEXO", 140),
         "led_indireto": ("3D_LED_INDIRETO", 2),
         "iluminacao": ("3D_ILUMINACAO", 50),
+        "iluminacao_desligada": ("3D_ILUMINACAO_OFF", 8),
         "trilhos_magneticos": ("3D_TRILHOS_MAGNETICOS", 8),
         "hvac": ("3D_HVAC", 4),
         "quadros_eletricos": ("3D_QUADROS_ELETRICOS", 5),

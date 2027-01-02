@@ -38,6 +38,7 @@ from motores import motor_eletrica_cargas_circuitos as mcirc
 from motores import motor_orientacao_eletrica as morient
 from motores import motor_gesso_iluminacao as mgl
 from motores import motor_planta_refletida_teto as mrcp
+from motores import motor_cenas_luz_3d as mcena3d
 from motores import motor_caderno_rcp_pdf as mrcp_pdf
 from motores import motor_diagramacao_2d as mdiag
 from motores import motor_integracao_ambientes as mint
@@ -3358,9 +3359,15 @@ elif macro_sel == MACRO_MODULOS[3]:
         "🌡️💡 Mapa de Calor (Luz & Clima)",
     ])
     with t_pas:
-        pschema.executar_aba_segura(st, "Passeio 3D (1ª Pessoa)", ui_passeio.renderizar_aba_passeio_3d, dados, cfg, modelo_3d, m3d, ui_3d)
+        pschema.executar_aba_segura(
+            st, "Passeio 3D (1ª Pessoa)", mcena3d.renderizar_aba_passeio_3d_com_interruptores,
+            st, ui_passeio, dados, cfg, modelo_3d, m3d, ui_3d, _limpar_cache_lotes,
+        )
     with t_ren:
-        pschema.executar_aba_segura(st, "Render Blender (Enscape)", ui_render_blender.renderizar_aba_render_blender, dados, cfg, modelo_3d, m3d, ui_3d)
+        pschema.executar_aba_segura(
+            st, "Render Blender (Enscape)", mcena3d.renderizar_aba_render_blender_com_interruptores,
+            st, ui_render_blender, dados, cfg, modelo_3d, m3d, ui_3d, _limpar_cache_lotes,
+        )
     with t_cal:
         pschema.executar_aba_segura(st, "Mapa de Calor (Luz & Clima)", ui_calor.renderizar_aba_mapa_calor, dados, cfg, _limpar_cache_lotes)
 
