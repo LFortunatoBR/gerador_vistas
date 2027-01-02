@@ -507,6 +507,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
         "gesso_complexo": [],
         "led_indireto": [],
         "iluminacao": [],
+        "trilhos_magneticos": [],
         "hvac": [],
         "quadros_eletricos": [],
         "marmoraria": [],
@@ -858,6 +859,7 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
             ilum_para_mgl = [
                 x for x in (dados.get("iluminacao") or [])
                 if not (x.get("linear") and x.get("pontos_path") and len(x.get("pontos_path") or []) >= 2)
+                and str(x.get("subtipo") or "") != "trilho_magnetico"
             ]
             dados_mgl = {**dados, "iluminacao": ilum_para_mgl} if len(ilum_para_mgl) != len(dados.get("iluminacao") or []) else dados
             gl_3d = mgl.gerar_malhas_3d_gesso_luz(dados_mgl, cfg_global)
@@ -875,6 +877,8 @@ def construir_modelo_3d(dados: dict, cfg_global: dict) -> dict:
     if mrcp is not None and dados.get("iluminacao"):
         try:
             malhas["iluminacao"].extend(mrcp.gerar_malhas_3d_iluminacao_extra(dados))
+            if hasattr(mrcp, "gerar_malhas_3d_trilhos_magneticos"):
+                malhas["trilhos_magneticos"].extend(mrcp.gerar_malhas_3d_trilhos_magneticos(dados))
         except Exception:
             pass
 
@@ -1153,6 +1157,7 @@ def criar_figura_3d_plotly(
         ("gesso_complexo", "Gesso Complexo / Sancas", "#bae6fd", 0.48, "#0284c7", 1.5, True),
         ("led_indireto", "Fitas / Perfis LED", "#facc15", 0.92, "#eab308", 2.4, True),
         ("iluminacao", "Luminárias (Spots / Plafons)", "#fef08a", 0.88, "#ca8a04", 1.6, True),
+        ("trilhos_magneticos", "Trilhos Magnéticos 48V (Sem Emissão)", "#1e293b", 0.96, "#94a3b8", 1.8, True),
         ("hvac", "Ar-Condicionado (Evap. / Cond.)", "#22d3ee", 0.82, "#0891b2", 1.8, True),
         ("quadros_eletricos", "Quadros de Luz (Entrada / QDG / QDS)", "#2563eb", 0.90, "#1e3a8a", 2.2, True),
         ("marmoraria", "Marmoraria / Pedras (Bancadas, Ilhargas, Soleiras)", "#334155", 0.88, "#0f172a", 2.0, True),
@@ -1637,6 +1642,7 @@ def exportar_maquete_3d_dxf(modelo_3d: dict) -> bytes:
         "gesso_complexo": ("3D_GESSO_COMPLEXO", 140),
         "led_indireto": ("3D_LED_INDIRETO", 2),
         "iluminacao": ("3D_ILUMINACAO", 50),
+        "trilhos_magneticos": ("3D_TRILHOS_MAGNETICOS", 8),
         "hvac": ("3D_HVAC", 4),
         "quadros_eletricos": ("3D_QUADROS_ELETRICOS", 5),
         "marmoraria": ("3D_MARMORARIA", 250),

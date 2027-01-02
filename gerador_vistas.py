@@ -25,6 +25,7 @@ import motor_vistas_cortes as mvc
 from core import projeto_schema as pschema
 from core import escritorio_config as ecfg
 from core import persistencia_projeto as pproj
+from core import white_label_persistencia as wlp
 try:
     from motores import motor_dxf_otimizador as mdxf_opt
 except Exception:
@@ -1333,7 +1334,8 @@ def _defaults_layer_com_memoria(chave: str, layers_disp: list[str], sugestoes: d
 # ==============================================================================
 with st.sidebar:
     st.title("🏛️ Gerador BIM & Vistas")
-    ecfg.renderizar_sidebar_white_label(st, st.session_state.cfg_global)
+    wlp.carregar_perfil_global_neon_uma_vez(st.session_state, st.session_state.cfg_global, db, ecfg)
+    wlp.renderizar_sidebar_white_label_persistente(st, st.session_state.cfg_global, db, ecfg, pproj)
 
     placeholder_autosave_st = None
     placeholder_dl_json = None
@@ -1377,7 +1379,7 @@ with st.sidebar:
                     st.toast(msg, icon="🔴")
                     st.error(msg)
 
-            projs = db.listar_projetos_neon()
+            projs = [p for p in (db.listar_projetos_neon() or []) if str(p.get('nome', '')) != wlp.CHAVE_PERFIL_NEON]
             if projs:
                 nomes_p = [p["nome"] for p in projs]
                 idx_p = nomes_p.index(st.session_state["nome_projeto_neon"]) if st.session_state["nome_projeto_neon"] in nomes_p else 0
@@ -1392,6 +1394,8 @@ with st.sidebar:
                             _limpar_cache_lotes,
                             nome_projeto_neon=escolhido,
                         )
+                        wlp.sincronizar_escritorio_para_carimbo(st.session_state.cfg_global, ecfg_mod=ecfg)
+                        st.session_state["wl_widget_ver"] = int(st.session_state.get("wl_widget_ver", 0)) + 1
                         st.rerun()
         else:
             st.info("Configure `DATABASE_URL` nos Secrets para ativar o Neon PostgreSQL.")
@@ -1423,6 +1427,8 @@ with st.sidebar:
                 _garantir_estrutura_cfg,
                 _limpar_cache_lotes,
             )
+            wlp.sincronizar_escritorio_para_carimbo(st.session_state.cfg_global, ecfg_mod=ecfg)
+            st.session_state["wl_widget_ver"] = int(st.session_state.get("wl_widget_ver", 0)) + 1
             st.rerun()
 
     st.divider()
