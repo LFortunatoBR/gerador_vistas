@@ -506,6 +506,12 @@ def _fluxo_e_potencia_realistas(il: dict) -> tuple[float, float, str]:
     pot_u = max(0.0, float(il.get("potencia_w", 9.0) or 0.0))
     flx_raw = max(0.0, float(il.get("fluxo_lm", 0.0) or 0.0))
 
+    if str(il.get("subtipo") or "") == "trilho_magnetico" or (
+        "TRILHO" in mod_u
+        and any(k in mod_u for k in ("MAGN", "ELETR", "SEM EMISS", "48V"))
+        and not any(k in mod_u for k in ("SPOT", "PENDENT", "MODULO", "P/ TRILHO", "PARA TRILHO"))
+    ):
+        return 0.0, 0.0, "trilho_magnetico"
     if "EXAUST" in mod_u:
         return float(flx_raw), float(pot_u), "exaustor"
     if "VENTIL" in mod_u:
@@ -641,6 +647,8 @@ def calcular_mapa_iluminacao(
             eh_lin = bool(il.get("linear", False))
             comp = max(0.3, float(il.get("comprimento_m", 1.5) or 1.5)) if eh_lin else 0.0
             flx_unit, pot_unit, tipo_fot = _fluxo_e_potencia_realistas(il)
+            if tipo_fot == "trilho_magnetico":
+                continue  # Trilho magnético eletrificado não emite luz nem consome potência própria
             exp_n = _expoente_feixe_luminaria(il.get("modelo", ""))
             a_idx = _achar_amb_idx(ix, iy, il.get("ambiente", ""))
 
@@ -1576,6 +1584,28 @@ def criar_figura_mapa_calor_lux(dados: dict, malha: dict, bio: dict, res_lux: di
     ))
 
     _adicionar_camada_arquitetura_e_bussola(fig, dados, malha, bio, res_lux["sol"], mostrar_vento=False)
+
+    # Traçado discreto dos Trilhos Magnéticos (sem emissão própria)
+    tx_tr, ty_tr = [], []
+    for _il_tr in (dados.get("iluminacao") or []):
+        if not _il_tr.get("ativo", True):
+            continue
+        _flx_t, _pot_t, _tp_t = _fluxo_e_potencia_realistas(_il_tr)
+        if _tp_t != "trilho_magnetico":
+            continue
+        _pts_t = _il_tr.get("pontos_path") or []
+        if len(_pts_t) >= 2:
+            for _pt in _pts_t:
+                tx_tr.append(float(_pt[0])); ty_tr.append(float(_pt[1]))
+            if _il_tr.get("fechado") and len(_pts_t) >= 3:
+                tx_tr.append(float(_pts_t[0][0])); ty_tr.append(float(_pts_t[0][1]))
+            tx_tr.append(None); ty_tr.append(None)
+    if tx_tr:
+        fig.add_trace(go.Scatter(
+            x=tx_tr, y=ty_tr, mode="lines",
+            line=dict(color="#94a3b8", width=3.5),
+            name="Trilhos Magnéticos (s/ emissão)", hoverinfo="skip",
+        ))
 
     # Marcadores das luminárias
     fps = res_lux.get("fontes_plot") or []

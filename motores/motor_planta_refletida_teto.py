@@ -119,6 +119,64 @@ NOVOS_MODELOS_ILUMINACAO = {
         "categoria": "Exaustor de Banheiro",
         "subtipo": "exaustor_banheiro",
     },
+    "Trilho Magnético Eletrificado 48V (Embutir — Sem Emissão)": {
+        "potencia_w": 0.0,
+        "fluxo_lm": 0.0,
+        "temp_cor": "N/A (Trilho Eletrificado)",
+        "tensao": "48V",
+        "linear": True,
+        "emite_luz": False,
+        "montagem_trilho": "Embutir",
+        "categoria": "Trilho Magnético",
+        "subtipo": "trilho_magnetico",
+    },
+    "Trilho Magnético Eletrificado 48V (Sobrepor — Sem Emissão)": {
+        "potencia_w": 0.0,
+        "fluxo_lm": 0.0,
+        "temp_cor": "N/A (Trilho Eletrificado)",
+        "tensao": "48V",
+        "linear": True,
+        "emite_luz": False,
+        "montagem_trilho": "Sobrepor",
+        "categoria": "Trilho Magnético",
+        "subtipo": "trilho_magnetico",
+    },
+    "Spot Magnético p/ Trilho 48V 7W": {
+        "potencia_w": 7.0,
+        "fluxo_lm": 560.0,
+        "temp_cor": "3000K (Branco Quente)",
+        "tensao": "48V",
+        "linear": False,
+        "categoria": "Módulo Trilho Magnético",
+        "subtipo": "spot",
+    },
+    "Spot Magnético Duplo p/ Trilho 48V 12W": {
+        "potencia_w": 12.0,
+        "fluxo_lm": 960.0,
+        "temp_cor": "3000K (Branco Quente)",
+        "tensao": "48V",
+        "linear": False,
+        "categoria": "Módulo Trilho Magnético",
+        "subtipo": "spot",
+    },
+    "Módulo Linear Difuso p/ Trilho Magnético 48V 12W": {
+        "potencia_w": 12.0,
+        "fluxo_lm": 960.0,
+        "temp_cor": "3000K (Branco Quente)",
+        "tensao": "48V",
+        "linear": False,
+        "categoria": "Módulo Trilho Magnético",
+        "subtipo": "plafon",
+    },
+    "Pendente Magnético p/ Trilho 48V 8W": {
+        "potencia_w": 8.0,
+        "fluxo_lm": 640.0,
+        "temp_cor": "3000K (Branco Quente)",
+        "tensao": "48V",
+        "linear": False,
+        "categoria": "Módulo Trilho Magnético",
+        "subtipo": "pendente",
+    },
 }
 
 OPCOES_TIPO_LIGACAO_ILUM = [
@@ -177,6 +235,7 @@ OPCOES_TEMP_COR_RCP = [
     "5000K (Branco Neutro)",
     "6000K (Branco Frio)",
     "N/A (Exaustor)",
+    "N/A (Trilho Eletrificado)",
 ]
 
 CORES_TECLAS_RCP = [
@@ -232,18 +291,42 @@ def injetar_modelos_em_catalogo_infra() -> dict:
     return catalogo_merged
 
 
+def eh_modelo_trilho_magnetico(modelo: str) -> bool:
+    """Retorna True se o modelo representa o trilho magnético eletrificado (sem emissão própria de luz)."""
+    mu = _norm(modelo)
+    if "TRILHO" not in mu:
+        return False
+    if any(k in mu for k in ("P/ TRILHO", "PARA TRILHO", "SPOT", "PENDENT", "MODULO")):
+        return False
+    return any(k in mu for k in ("MAGN", "ELETR", "SEM EMISS", "48V", "EMBUTIR", "SOBREPOR"))
+
+
+def eh_trilho_magnetico(il: dict) -> bool:
+    if not isinstance(il, dict):
+        return False
+    if str(il.get("subtipo") or "") == "trilho_magnetico":
+        return True
+    return eh_modelo_trilho_magnetico(str(il.get("modelo") or ""))
+
+
 def classificar_subtipo_luminaria(modelo: str, linear: bool = False) -> str:
     mu = _norm(modelo)
+    if eh_modelo_trilho_magnetico(modelo):
+        return "trilho_magnetico"
     if "EXAUST" in mu:
         return "exaustor_banheiro"
     if "VENTIL" in mu:
         return "ventilador_teto"
     if "REFLET" in mu or "HOLOF" in mu or "QUINTAL" in mu:
         return "refletor_quintal"
-    if linear or "PERFIL" in mu or "FITA" in mu or "TRILHO" in mu:
-        return "linear"
     if "PENDENT" in mu or "LUSTRE" in mu:
         return "pendente"
+    if "MODULO" in mu and "TRILHO" in mu:
+        return "plafon"
+    if "SPOT" in mu and "TRILHO" in mu:
+        return "spot"
+    if linear or "PERFIL" in mu or "FITA" in mu or ("TRILHO" in mu and "P/ TRILHO" not in mu):
+        return "linear"
     if "ARAND" in mu or "BALIZ" in mu:
         return "arandela"
     if "PLAFON" in mu or "PAINEL" in mu or "TARTARUG" in mu:
@@ -470,7 +553,7 @@ def atualizar_vertices_perfil_led(
         return False, "O comprimento total entre as pontas deve ser de pelo menos 5 cm."
 
     alvo["linear"] = True
-    alvo["subtipo"] = "linear"
+    alvo["subtipo"] = "trilho_magnetico" if eh_trilho_magnetico(alvo) else "linear"
     alvo["pontos_path"] = pts_ok
     alvo["fechado"] = fech_ok
     alvo["cx"] = mx_p
@@ -484,6 +567,263 @@ def atualizar_vertices_perfil_led(
         l2 = math.hypot(pts_ok[2][0] - pts_ok[1][0], pts_ok[2][1] - pts_ok[1][1])
         alvo["lado_b_m"] = round(l2, 2)
     return True, f"📐 {il_id} atualizado com {len(pts_ok)} vértices exatos ({alvo['formato_perfil']} • {alvo['comprimento_m']:.2f} m)!"
+
+
+
+
+# ==============================================================================
+# MOTOR DE TRILHOS MAGNÉTICOS ELETRIFICADOS (EMBUTIR / SOBREPOR — SEM EMISSÃO)
+# ==============================================================================
+
+MODELO_TRILHO_EMBUTIR = "Trilho Magnético Eletrificado 48V (Embutir — Sem Emissão)"
+MODELO_TRILHO_SOBREPOR = "Trilho Magnético Eletrificado 48V (Sobrepor — Sem Emissão)"
+
+
+def listar_trilhos_magneticos(dados: dict) -> list[dict]:
+    """Retorna todos os trilhos magnéticos eletrificados ativos com seus comprimentos e luminárias encaixadas."""
+    out = []
+    ilums = [x for x in (dados.get("iluminacao") or []) if isinstance(x, dict) and x.get("ativo", True)]
+    for tr in ilums:
+        if not eh_trilho_magnetico(tr):
+            continue
+        segs = obter_segmentos_perfil_led(tr)
+        comp_tot = round(sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in segs), 3)
+        lums_no_trilho = [x["id"] for x in ilums if not eh_trilho_magnetico(x) and str(x.get("trilho_id") or "") == str(tr["id"])]
+        out.append({
+            "id": str(tr["id"]),
+            "modelo": str(tr.get("modelo") or MODELO_TRILHO_EMBUTIR),
+            "montagem": "Sobrepor" if "SOBREPOR" in _norm(tr.get("modelo", "")) else "Embutir",
+            "ambiente": str(tr.get("ambiente") or ""),
+            "comprimento_m": comp_tot if comp_tot > 0.05 else round(float(tr.get("comprimento_m", 1.5)), 2),
+            "altura_z": float(tr.get("altura_z", 2.70)),
+            "quadro_id": str(tr.get("quadro_id") or "QDG"),
+            "circuito": str(tr.get("circuito") or "IL01"),
+            "luminarias_ids": lums_no_trilho,
+        })
+    return out
+
+
+def obter_ponto_e_angulo_no_trilho(trilho: dict, dist_m: float) -> tuple[float, float, float, float]:
+    """
+    Caminha exatamente `dist_m` metros ao longo da polilinha do trilho magnético (`pontos_path`).
+    Retorna `(x, y, rotacao_graus, comprimento_total_m)`.
+    """
+    segs = obter_segmentos_perfil_led(trilho)
+    if not segs:
+        return round(float(trilho.get("cx", 0.0)), 4), round(float(trilho.get("cy", 0.0)), 4), round(float(trilho.get("rotacao_graus", 0.0)), 1), 0.0
+
+    lens = [math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in segs]
+    tot = sum(lens)
+    if tot <= 1e-5:
+        a = segs[0][0]
+        return round(a[0], 4), round(a[1], 4), 0.0, 0.0
+
+    alvo = max(0.0, min(tot, float(dist_m)))
+    acum = 0.0
+    for (p1, p2), L in zip(segs, lens):
+        if acum + L >= alvo - 1e-6 or L <= 1e-6:
+            t = max(0.0, min(1.0, (alvo - acum) / max(1e-6, L)))
+            x = p1[0] + (p2[0] - p1[0]) * t
+            y = p1[1] + (p2[1] - p1[1]) * t
+            ang = math.degrees(math.atan2(p2[1] - p1[1], p2[0] - p1[0])) % 360.0
+            return round(x, 4), round(y, 4), round(ang, 1), round(tot, 3)
+        acum += L
+
+    p1, p2 = segs[-1]
+    ang = math.degrees(math.atan2(p2[1] - p1[1], p2[0] - p1[0])) % 360.0
+    return round(p2[0], 4), round(p2[1], 4), round(ang, 1), round(tot, 3)
+
+
+def projetar_ponto_no_trilho(trilho: dict, x: float, y: float) -> dict:
+    """Projeta ortogonalmente `(x, y)` sobre o segmento mais próximo do trilho magnético."""
+    segs = obter_segmentos_perfil_led(trilho)
+    if not segs:
+        return {"x": round(x, 4), "y": round(y, 4), "rot_deg": 0.0, "dist_ao_trilho_m": 999.0, "s_ao_longo_m": 0.0, "comp_total_m": 0.0, "trilho_id": str(trilho.get("id") or "")}
+
+    best = None
+    acum = 0.0
+    tot = sum(math.hypot(b[0] - a[0], b[1] - a[1]) for a, b in segs)
+    for p1, p2 in segs:
+        dx, dy = p2[0] - p1[0], p2[1] - p1[1]
+        L2 = dx * dx + dy * dy
+        L = math.sqrt(L2)
+        if L < 1e-5:
+            continue
+        t = max(0.0, min(1.0, ((x - p1[0]) * dx + (y - p1[1]) * dy) / L2))
+        px = p1[0] + t * dx
+        py = p1[1] + t * dy
+        d = math.hypot(x - px, y - py)
+        if best is None or d < best["dist_ao_trilho_m"]:
+            ang = math.degrees(math.atan2(dy, dx)) % 360.0
+            best = {
+                "x": round(px, 4),
+                "y": round(py, 4),
+                "rot_deg": round(ang, 1),
+                "dist_ao_trilho_m": round(d, 4),
+                "s_ao_longo_m": round(acum + t * L, 3),
+                "comp_total_m": round(tot, 3),
+                "trilho_id": str(trilho.get("id") or ""),
+            }
+        acum += L
+    return best or {"x": round(x, 4), "y": round(y, 4), "rot_deg": 0.0, "dist_ao_trilho_m": 999.0, "s_ao_longo_m": 0.0, "comp_total_m": round(tot, 3), "trilho_id": str(trilho.get("id") or "")}
+
+
+def converter_para_trilho_magnetico(dados: dict, il_id: str, montagem: str = "Embutir") -> tuple[bool, str]:
+    """Transforma um Perfil/Fita LED linear existente em Trilho Magnético Eletrificado (Embutir ou Sobrepor, 0W, 0lm)."""
+    normalizar_campos_rcp_iluminacao(dados)
+    alvo = next((x for x in dados.get("iluminacao", []) if x["id"] == il_id), None)
+    if not alvo:
+        return False, f"Elemento {il_id} não encontrado."
+
+    eh_sobr = "SOBREPOR" in _norm(montagem)
+    mod_tr = MODELO_TRILHO_SOBREPOR if eh_sobr else MODELO_TRILHO_EMBUTIR
+    if not (isinstance(alvo.get("pontos_path"), list) and len(alvo.get("pontos_path") or []) >= 2):
+        alvo["pontos_path"] = obter_vertices_perfil_led(alvo)
+    alvo["modelo"] = mod_tr
+    alvo["subtipo"] = "trilho_magnetico"
+    alvo["linear"] = True
+    alvo["emite_luz"] = False
+    alvo["montagem_trilho"] = "Sobrepor" if eh_sobr else "Embutir"
+    alvo["potencia_w"] = 0.0
+    alvo["fluxo_lm"] = 0.0
+    alvo["temp_cor"] = "N/A (Trilho Eletrificado)"
+    alvo["tensao"] = "48V"
+    sincronizar_comandos_nos_interruptores(dados)
+    return True, f"🧲 {il_id} transformado em Trilho Magnético Eletrificado ({alvo['montagem_trilho']} • 0W / 0 lm — sem emissão própria)!"
+
+
+def encaixar_luminaria_em_trilho(
+    dados: dict,
+    il_id: str,
+    trilho_id: str,
+    dist_m: float | None = None,
+) -> tuple[bool, str]:
+    """Posiciona/encaixa uma luminária existente sobre um Trilho Magnético, alinhando posição, altura Z e ângulo."""
+    normalizar_campos_rcp_iluminacao(dados)
+    il = next((x for x in dados.get("iluminacao", []) if x["id"] == il_id), None)
+    tr = next((x for x in dados.get("iluminacao", []) if x["id"] == trilho_id and eh_trilho_magnetico(x)), None)
+    if not il or not tr:
+        return False, "Luminária ou trilho magnético não encontrado."
+    if eh_trilho_magnetico(il):
+        return False, "Não é possível encaixar um trilho dentro de outro trilho."
+
+    if dist_m is None:
+        proj = projetar_ponto_no_trilho(tr, float(il.get("cx", 0.0)), float(il.get("cy", 0.0)))
+        nx, ny, nrot, s_pos = proj["x"], proj["y"], proj["rot_deg"], proj["s_ao_longo_m"]
+    else:
+        nx, ny, nrot, tot_c = obter_ponto_e_angulo_no_trilho(tr, float(dist_m))
+        s_pos = round(max(0.0, min(tot_c, float(dist_m))), 3)
+
+    eh_sobr = "SOBREPOR" in _norm(tr.get("modelo", ""))
+    z_tr = float(tr.get("altura_z", 2.70))
+    il["cx"] = nx
+    il["cy"] = ny
+    il["rotacao_graus"] = nrot
+    il["altura_z"] = round(z_tr - 0.03, 2) if eh_sobr else round(z_tr, 2)
+    il["trilho_id"] = str(tr["id"])
+    il["trilho_dist_m"] = s_pos
+    if tr.get("ambiente") and not il.get("ambiente"):
+        il["ambiente"] = tr["ambiente"]
+    return True, f"🧲 {il_id} encaixada no trilho {trilho_id} em s={s_pos:.2f}m ({nx:.2f}, {ny:.2f})!"
+
+
+def inserir_luminarias_no_trilho(
+    dados: dict,
+    trilho_id: str,
+    modelo: str = "Spot Magnético p/ Trilho 48V 7W",
+    qtd: int = 3,
+    margem_m: float = 0.25,
+    dist_unica_m: float | None = None,
+    quadro_id: str | None = None,
+    circuito: str | None = None,
+) -> tuple[bool, str]:
+    """Insere 1 ou N luminárias distribuídas exatamente ao longo do caminho de um Trilho Magnético Eletrificado."""
+    normalizar_campos_rcp_iluminacao(dados)
+    tr = next((x for x in dados.get("iluminacao", []) if x["id"] == trilho_id and eh_trilho_magnetico(x)), None)
+    if not tr:
+        return False, f"Trilho magnético {trilho_id} não encontrado."
+
+    cat = injetar_modelos_em_catalogo_infra()
+    mod_ok = str(modelo or "Spot Magnético p/ Trilho 48V 7W").strip()
+    if eh_modelo_trilho_magnetico(mod_ok):
+        mod_ok = "Spot Magnético p/ Trilho 48V 7W"
+    spec = cat.get(mod_ok, {"potencia_w": 7.0, "fluxo_lm": 560.0, "temp_cor": "3000K (Branco Quente)", "tensao": "48V", "linear": False})
+    sub = classificar_subtipo_luminaria(mod_ok, False)
+
+    _, _, _, comp_tot = obter_ponto_e_angulo_no_trilho(tr, 0.0)
+    if comp_tot < 0.10:
+        return False, f"Trilho {trilho_id} possui comprimento inválido."
+
+    if dist_unica_m is not None:
+        dists = [max(0.0, min(comp_tot, float(dist_unica_m)))]
+    else:
+        n_q = max(1, min(24, int(qtd or 1)))
+        marg = max(0.0, min(comp_tot * 0.40, float(margem_m or 0.0)))
+        if n_q == 1:
+            dists = [comp_tot * 0.5]
+        elif bool(tr.get("fechado", False)):
+            passo = comp_tot / float(n_q)
+            dists = [round((k + 0.5) * passo, 3) for k in range(n_q)]
+        else:
+            span = max(0.05, comp_tot - 2.0 * marg)
+            dists = [round(marg + span * (k / float(n_q - 1)), 3) for k in range(n_q)]
+
+    eh_sobr = "SOBREPOR" in _norm(tr.get("modelo", ""))
+    z_tr = float(tr.get("altura_z", 2.70))
+    z_lum = round(z_tr - 0.03, 2) if eh_sobr else round(z_tr, 2)
+    q_use = str(quadro_id or tr.get("quadro_id") or "QDG").strip() or "QDG"
+    c_use = str(circuito or tr.get("circuito") or "IL01").strip().upper() or "IL01"
+    amb_use = str(tr.get("ambiente") or "")
+    tecla_tr = str(tr.get("tecla_comando") or "").strip()
+    ints_tr = list(tr.get("interruptores_ids") or [])
+
+    nums = []
+    for x in dados.get("iluminacao", []):
+        m = re.match(r"^IL(\d+)$", str(x.get("id", "")), flags=re.I)
+        if m:
+            nums.append(int(m.group(1)))
+    next_n = max(nums + [0]) + 1
+
+    criadas = []
+    for s_pos in dists:
+        lx, ly, rot_d, _ = obter_ponto_e_angulo_no_trilho(tr, s_pos)
+        novo_id = f"IL{next_n:02d}"
+        next_n += 1
+        dados["iluminacao"].append({
+            "id": novo_id,
+            "ativo": True,
+            "modelo": mod_ok,
+            "subtipo": sub,
+            "emite_luz": True,
+            "ambiente": amb_use,
+            "quadro_id": q_use,
+            "circuito": c_use,
+            "cx": lx,
+            "cy": ly,
+            "altura_z": z_lum,
+            "rotacao_graus": rot_d,
+            "linear": False,
+            "comprimento_m": 0.30,
+            "pontos_path": [],
+            "fechado": False,
+            "formato_perfil": "",
+            "qtd_no_ponto": 1,
+            "potencia_w": float(spec.get("potencia_w", 7.0)),
+            "fluxo_lm": float(spec.get("fluxo_lm", 560.0)),
+            "tensao": str(spec.get("tensao", "48V")),
+            "temp_cor": str(spec.get("temp_cor", "3000K (Branco Quente)")),
+            "tecla_comando": tecla_tr,
+            "tipo_ligacao": str(tr.get("tipo_ligacao") or OPCOES_TIPO_LIGACAO_ILUM[0]),
+            "interruptores_ids": list(ints_tr),
+            "serie_anterior_id": "",
+            "trilho_id": str(tr["id"]),
+            "trilho_dist_m": round(float(s_pos), 3),
+            "obs": f"No trilho {tr['id']} ({tr.get('montagem_trilho', 'Embutir')})",
+        })
+        criadas.append(novo_id)
+
+    sincronizar_comandos_nos_interruptores(dados)
+    return True, f"🧲 {len(criadas)} luminária(s) ({', '.join(criadas)}) posicionada(s) seguindo o trilho {trilho_id}!"
 
 
 def _extrair_centerline_fita_fina(pts_ring: list[list[float]]) -> tuple[list[list[float]], bool] | None:
@@ -696,7 +1036,20 @@ def normalizar_campos_rcp_iluminacao(dados: dict) -> None:
         il["interruptores_ids"] = [str(x).strip() for x in ints if str(x).strip()]
         il["serie_anterior_id"] = str(il.get("serie_anterior_id") or "").strip()
         il["subtipo"] = classificar_subtipo_luminaria(il["modelo"], bool(il.get("linear", False)))
-        if il["subtipo"] == "linear":
+        if il["subtipo"] == "trilho_magnetico":
+            il["linear"] = True
+            il["emite_luz"] = False
+            il["potencia_w"] = 0.0
+            il["fluxo_lm"] = 0.0
+            il["temp_cor"] = "N/A (Trilho Eletrificado)"
+            il["montagem_trilho"] = "Sobrepor" if "SOBREPOR" in _norm(il["modelo"]) else "Embutir"
+            il["trilho_id"] = ""
+            il["trilho_dist_m"] = None
+        else:
+            il["emite_luz"] = True
+            il.setdefault("trilho_id", "")
+            il.setdefault("trilho_dist_m", None)
+        if il["subtipo"] in ("linear", "trilho_magnetico"):
             pts_ex = il.get("pontos_path")
             if isinstance(pts_ex, list) and len(pts_ex) >= 2:
                 pts_ok, fech_auto = _limpar_pontos_path(pts_ex)
@@ -1438,6 +1791,8 @@ def sincronizar_comandos_nos_interruptores(dados: dict) -> None:
     for il in dados.get("iluminacao", []):
         if not il.get("ativo", True):
             continue
+        if eh_trilho_magnetico(il) and not (il.get("interruptores_ids") or []) and not str(il.get("tecla_comando") or "").strip():
+            continue
         tecla = str(il.get("tecla_comando") or "").strip()
         tipo_l = str(il.get("tipo_ligacao") or OPCOES_TIPO_LIGACAO_ILUM[0])
         q_c = f"{il.get('quadro_id', 'QDG')}/{il.get('circuito', 'IL01')}"
@@ -1560,15 +1915,27 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
         cat = injetar_modelos_em_catalogo_infra()
         mod_n = str(cmd.get("modelo") or alvo["modelo"])
         spec_n = cat.get(mod_n, {})
-        eh_lin = bool(cmd.get("linear", spec_n.get("linear", alvo.get("linear", False))))
+        eh_trilho = eh_modelo_trilho_magnetico(mod_n)
+        eh_lin = True if eh_trilho else bool(cmd.get("linear", spec_n.get("linear", alvo.get("linear", False))))
         alvo["modelo"] = mod_n
         alvo["subtipo"] = classificar_subtipo_luminaria(mod_n, eh_lin)
         alvo["quadro_id"] = str(cmd.get("quadro_id") or alvo.get("quadro_id", "QDG")).strip() or "QDG"
         alvo["circuito"] = str(cmd.get("circuito") or alvo.get("circuito", "IL01")).strip().upper() or "IL01"
-        alvo["potencia_w"] = round(max(0.0, float(cmd.get("potencia_w", alvo.get("potencia_w", 7.0)))), 1)
-        alvo["fluxo_lm"] = round(max(0.0, float(cmd.get("fluxo_lm", alvo.get("fluxo_lm", 560.0)))), 0)
-        alvo["temp_cor"] = str(cmd.get("temp_cor") or alvo.get("temp_cor", "3000K (Branco Quente)"))
-        alvo["tensao"] = str(cmd.get("tensao") or alvo.get("tensao", "Bivolt"))
+        if eh_trilho:
+            alvo["emite_luz"] = False
+            alvo["montagem_trilho"] = "Sobrepor" if "SOBREPOR" in _norm(mod_n) else "Embutir"
+            alvo["potencia_w"] = 0.0
+            alvo["fluxo_lm"] = 0.0
+            alvo["temp_cor"] = "N/A (Trilho Eletrificado)"
+            alvo["tensao"] = "48V"
+            alvo["trilho_id"] = ""
+            alvo["trilho_dist_m"] = None
+        else:
+            alvo["emite_luz"] = True
+            alvo["potencia_w"] = round(max(0.0, float(cmd.get("potencia_w", alvo.get("potencia_w", 7.0)))), 1)
+            alvo["fluxo_lm"] = round(max(0.0, float(cmd.get("fluxo_lm", alvo.get("fluxo_lm", 560.0)))), 0)
+            alvo["temp_cor"] = str(cmd.get("temp_cor") or alvo.get("temp_cor", "3000K (Branco Quente)"))
+            alvo["tensao"] = str(cmd.get("tensao") or alvo.get("tensao", "Bivolt"))
         alvo["linear"] = eh_lin
         cx_ant = float(alvo.get("cx", 2.0))
         cy_ant = float(alvo.get("cy", 2.0))
@@ -1650,8 +2017,22 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
                     outro["interruptores_ids"] = list(alvo["interruptores_ids"])
                     outro["serie_anterior_id"] = ant_c if eh_serie_c else ""
                     ant_c = outro["id"]
+        if not eh_trilho and "trilho_id" in cmd:
+            tr_id_cmd = str(cmd.get("trilho_id") or "").strip()
+            if tr_id_cmd:
+                dist_tr_raw = cmd.get("trilho_dist_m")
+                dist_tr_v = None
+                if dist_tr_raw is not None and str(dist_tr_raw).strip() != "":
+                    try:
+                        dist_tr_v = float(dist_tr_raw)
+                    except Exception:
+                        dist_tr_v = None
+                encaixar_luminaria_em_trilho(dados, iid, tr_id_cmd, dist_m=dist_tr_v)
+            else:
+                alvo["trilho_id"] = ""
+                alvo["trilho_dist_m"] = None
         sincronizar_comandos_nos_interruptores(dados)
-        return True, f"💡 {iid} ({alvo['modelo']}) atualizado na Planta Refletida de Teto!", raw_json
+        return True, f"{'🧲' if eh_trilho else '💡'} {iid} ({alvo['modelo']}) atualizado na Planta Refletida de Teto!", raw_json
 
     if acao == "ADD_ILU_RCP":
         cat = injetar_modelos_em_catalogo_infra()
@@ -1679,34 +2060,70 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
         except Exception:
             pass
 
-        eh_lin = bool(spec_n.get("linear", False))
+        eh_tr_n = eh_modelo_trilho_magnetico(mod_n)
+        eh_lin = True if eh_tr_n else bool(spec_n.get("linear", False))
         sub = classificar_subtipo_luminaria(mod_n, eh_lin)
+        rot_ins = 0.0
+        trilho_snap_id = ""
+        trilho_snap_s = None
+        qdr_ins = "QDG"
+        circ_ins = "IL01"
+        obs_ins = ""
+
+        # Se estiver inserindo uma luminária normal perto de um Trilho Magnético (<= 0,28m), encaixa automaticamente seguindo o trilho!
+        if not eh_tr_n and not eh_lin:
+            melhor_pr = None
+            melhor_tr = None
+            for tr_c in dados.get("iluminacao", []):
+                if tr_c.get("ativo", True) and eh_trilho_magnetico(tr_c):
+                    pr = projetar_ponto_no_trilho(tr_c, cx, cy)
+                    if pr["dist_ao_trilho_m"] <= 0.28 and (melhor_pr is None or pr["dist_ao_trilho_m"] < melhor_pr["dist_ao_trilho_m"]):
+                        melhor_pr = pr
+                        melhor_tr = tr_c
+            if melhor_pr is not None and melhor_tr is not None:
+                cx, cy = melhor_pr["x"], melhor_pr["y"]
+                rot_ins = melhor_pr["rot_deg"]
+                trilho_snap_id = str(melhor_tr["id"])
+                trilho_snap_s = melhor_pr["s_ao_longo_m"]
+                eh_sobr_t = "SOBREPOR" in _norm(melhor_tr.get("modelo", ""))
+                alt_z = round(float(melhor_tr.get("altura_z", alt_z)) - (0.03 if eh_sobr_t else 0.0), 2)
+                if melhor_tr.get("ambiente"):
+                    amb_nome = melhor_tr["ambiente"]
+                qdr_ins = str(melhor_tr.get("quadro_id") or "QDG")
+                circ_ins = str(melhor_tr.get("circuito") or "IL01")
+                obs_ins = f"No trilho {trilho_snap_id}"
+
         dados["iluminacao"].append({
             "id": novo_id,
             "ativo": True,
             "modelo": mod_n,
             "subtipo": sub,
+            "emite_luz": not eh_tr_n,
+            "montagem_trilho": ("Sobrepor" if "SOBREPOR" in _norm(mod_n) else "Embutir") if eh_tr_n else "",
             "ambiente": amb_nome,
-            "quadro_id": "QDG",
-            "circuito": "IL01",
+            "quadro_id": qdr_ins,
+            "circuito": circ_ins,
             "cx": cx,
             "cy": cy,
             "altura_z": alt_z,
-            "rotacao_graus": 0.0,
+            "rotacao_graus": rot_ins,
             "linear": eh_lin,
             "comprimento_m": 1.50,
             "qtd_no_ponto": 1,
-            "potencia_w": float(spec_n.get("potencia_w", 10.0)),
-            "fluxo_lm": float(spec_n.get("fluxo_lm", 800.0)),
-            "tensao": str(spec_n.get("tensao", "Bivolt")),
-            "temp_cor": str(spec_n.get("temp_cor", "3000K (Branco Quente)")),
+            "potencia_w": 0.0 if eh_tr_n else float(spec_n.get("potencia_w", 10.0)),
+            "fluxo_lm": 0.0 if eh_tr_n else float(spec_n.get("fluxo_lm", 800.0)),
+            "tensao": "48V" if eh_tr_n else str(spec_n.get("tensao", "Bivolt")),
+            "temp_cor": "N/A (Trilho Eletrificado)" if eh_tr_n else str(spec_n.get("temp_cor", "3000K (Branco Quente)")),
             "tecla_comando": "",
             "tipo_ligacao": OPCOES_TIPO_LIGACAO_ILUM[0],
             "interruptores_ids": [],
             "serie_anterior_id": "",
-            "obs": "",
+            "trilho_id": trilho_snap_id,
+            "trilho_dist_m": trilho_snap_s,
+            "obs": obs_ins,
         })
-        return True, f"💡 {novo_id} ({mod_n}) inserida em ({cx:.2f}, {cy:.2f})!", raw_json
+        suf_tr = f" (encaixada no trilho {trilho_snap_id} em s={trilho_snap_s:.2f}m)" if trilho_snap_id else ""
+        return True, f"{'🧲' if (eh_tr_n or trilho_snap_id) else '💡'} {novo_id} ({mod_n}) inserida em ({cx:.2f}, {cy:.2f}){suf_tr}!", raw_json
 
     if acao == "ADD_LED_PATH_RCP":
         pts_ok = _normalizar_vertices_exatos_usuario(cmd.get("pontos_path") or [])
@@ -1743,11 +2160,14 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
         fmt_p = _classificar_formato_path(pts_ok, fech_ok)
         l1 = round(math.hypot(pts_ok[1][0] - pts_ok[0][0], pts_ok[1][1] - pts_ok[0][1]), 2)
         l2 = round(math.hypot(pts_ok[2][0] - pts_ok[1][0], pts_ok[2][1] - pts_ok[1][1]), 2) if len(pts_ok) >= 3 else 1.0
+        eh_tr_p = eh_modelo_trilho_magnetico(mod_n)
         dados["iluminacao"].append({
             "id": novo_id,
             "ativo": True,
             "modelo": mod_n,
-            "subtipo": "linear",
+            "subtipo": "trilho_magnetico" if eh_tr_p else "linear",
+            "emite_luz": not eh_tr_p,
+            "montagem_trilho": ("Sobrepor" if "SOBREPOR" in _norm(mod_n) else "Embutir") if eh_tr_p else "",
             "ambiente": amb_nome,
             "quadro_id": str(cmd.get("quadro_id") or "QDG").strip() or "QDG",
             "circuito": str(cmd.get("circuito") or "IL01").strip().upper() or "IL01",
@@ -1764,17 +2184,50 @@ def processar_comando_rcp_2d(dados: dict, raw_json: str, ultimo_proc: str, cfg_g
             "lado_b_m": l2,
             "espelhar_perfil": False,
             "qtd_no_ponto": 1,
-            "potencia_w": float(spec_n.get("potencia_w", 18.0)),
-            "fluxo_lm": float(spec_n.get("fluxo_lm", 1600.0)),
-            "tensao": str(spec_n.get("tensao", "24V")),
-            "temp_cor": str(spec_n.get("temp_cor", "3000K (Branco Quente)")),
+            "potencia_w": 0.0 if eh_tr_p else float(spec_n.get("potencia_w", 18.0)),
+            "fluxo_lm": 0.0 if eh_tr_p else float(spec_n.get("fluxo_lm", 1600.0)),
+            "tensao": "48V" if eh_tr_p else str(spec_n.get("tensao", "24V")),
+            "temp_cor": "N/A (Trilho Eletrificado)" if eh_tr_p else str(spec_n.get("temp_cor", "3000K (Branco Quente)")),
             "tecla_comando": "",
             "tipo_ligacao": OPCOES_TIPO_LIGACAO_ILUM[0],
             "interruptores_ids": [],
             "serie_anterior_id": "",
+            "trilho_id": "",
+            "trilho_dist_m": None,
             "obs": "",
         })
+        if eh_tr_p:
+            return True, f"🧲 Trilho Magnético {novo_id} ({fmt_p} • {comp_p:.2f} m • sem emissão) criado na RCP!", raw_json
         return True, f"📐 Perfil LED {novo_id} ({fmt_p} • {comp_p:.2f} m • {len(pts_ok)} pontas) criado na RCP!", raw_json
+
+    if acao == "CONVERT_TO_RAIL_RCP":
+        ok_cr, msg_cr = converter_para_trilho_magnetico(
+            dados, str(cmd.get("id") or ""), montagem=str(cmd.get("montagem") or "Embutir")
+        )
+        return ok_cr, msg_cr, raw_json
+
+    if acao == "ADD_LUMS_ON_RAIL_RCP":
+        dist_u = cmd.get("dist_unica_m")
+        dist_u_f = float(dist_u) if (dist_u is not None and str(dist_u).strip() != "") else None
+        ok_ar, msg_ar = inserir_luminarias_no_trilho(
+            dados,
+            trilho_id=str(cmd.get("trilho_id") or ""),
+            modelo=str(cmd.get("modelo") or "Spot Magnético p/ Trilho 48V 7W"),
+            qtd=int(cmd.get("qtd", 3) or 3),
+            margem_m=float(cmd.get("margem_m", 0.25) or 0.25),
+            dist_unica_m=dist_u_f,
+            quadro_id=str(cmd.get("quadro_id") or "").strip() or None,
+            circuito=str(cmd.get("circuito") or "").strip().upper() or None,
+        )
+        return ok_ar, msg_ar, raw_json
+
+    if acao == "SNAP_LUM_TO_RAIL_RCP":
+        dist_s = cmd.get("dist_m")
+        dist_s_f = float(dist_s) if (dist_s is not None and str(dist_s).strip() != "") else None
+        ok_sr, msg_sr = encaixar_luminaria_em_trilho(
+            dados, str(cmd.get("id") or ""), str(cmd.get("trilho_id") or ""), dist_m=dist_s_f
+        )
+        return ok_sr, msg_sr, raw_json
 
     if acao == "BATCH_EDIT_ILU_RCP":
         ids_lote = list(dict.fromkeys(str(x).strip() for x in (cmd.get("ids") or []) if str(x).strip()))
@@ -2000,6 +2453,27 @@ def gerar_malhas_3d_iluminacao_extra(dados: dict) -> list:
                 if v:
                     malhas_extra.append((v, q))
     return malhas_extra
+
+
+def gerar_malhas_3d_trilhos_magneticos(dados: dict) -> list:
+    """Gera malhas 3D dos trilhos magnéticos eletrificados (canaleta escura Embutir ou Sobrepor, sem emissão)."""
+    malhas_tr = []
+    for il in dados.get("iluminacao", []):
+        if not il.get("ativo", True) or not eh_trilho_magnetico(il):
+            continue
+        z = float(il.get("altura_z", 2.70))
+        eh_sobr = "SOBREPOR" in _norm(il.get("modelo", ""))
+        z0, z1 = (z - 0.045, z) if eh_sobr else (z - 0.012, z + 0.038)
+        larg_tr = 0.042 if eh_sobr else 0.036
+        for (x1, y1), (x2, y2) in obter_segmentos_perfil_led(il):
+            L_seg = math.hypot(x2 - x1, y2 - y1)
+            if L_seg < 0.04:
+                continue
+            ang_s = math.degrees(math.atan2(y2 - y1, x2 - x1))
+            v, q = _prisma_rot_z(0.5 * (x1 + x2), 0.5 * (y1 + y2), L_seg, larg_tr, z0, z1, ang_s)
+            if v:
+                malhas_tr.append((v, q))
+    return malhas_tr
 
 
 # ==============================================================================
@@ -2247,6 +2721,7 @@ def exportar_planta_refletida_teto_dxf(dados: dict, cfg_global: dict | None = No
         ("ARQ_RCP_GESSO_ALTO", 8, 15),        # Linha cheia fina (0,15 mm) — Teto / Laje / Forro mais alto
         ("ARQ_RCP_GESSO_PROJECAO", 1, 9),     # Linha tracejada fina (0,09 mm) — Gesso oculto / detalhes e vigas acima do forro
         ("ARQ_RCP_LUMINARIAS", 2, 25),
+        ("ARQ_RCP_TRILHOS_MAGNETICOS", 8, 30),
         ("ARQ_RCP_INTERRUPTORES", 1, 25),
         ("ARQ_RCP_COMANDOS", 6, 18),
         ("ARQ_RCP_TEXTOS", 7, 15),
@@ -2345,6 +2820,15 @@ def exportar_planta_refletida_teto_dxf(dados: dict, cfg_global: dict | None = No
             for a_d in (45, 135, 225, 315):
                 ar = rot + math.radians(a_d)
                 msp.add_line((x, y), (x + 0.075 * math.cos(ar), y + 0.075 * math.sin(ar)), dxfattribs={"layer": "ARQ_RCP_LUMINARIAS"})
+        elif sub == "trilho_magnetico":
+            segs_tr = obter_segmentos_perfil_led(il)
+            for (ax_t, ay_t), (bx_t, by_t) in segs_tr:
+                Lt = math.hypot(bx_t - ax_t, by_t - ay_t)
+                if Lt < 1e-4:
+                    continue
+                nx_t, ny_t = -(by_t - ay_t) / Lt * 0.018, (bx_t - ax_t) / Lt * 0.018
+                msp.add_line((ax_t + nx_t, ay_t + ny_t), (bx_t + nx_t, by_t + ny_t), dxfattribs={"layer": "ARQ_RCP_TRILHOS_MAGNETICOS"})
+                msp.add_line((ax_t - nx_t, ay_t - ny_t), (bx_t - nx_t, by_t - ny_t), dxfattribs={"layer": "ARQ_RCP_TRILHOS_MAGNETICOS"})
         elif sub == "linear":
             pts_p = il.get("pontos_path") or []
             if len(pts_p) >= 2:
@@ -2362,7 +2846,11 @@ def exportar_planta_refletida_teto_dxf(dados: dict, cfg_global: dict | None = No
             msp.add_line((x, y - r_l), (x, y + r_l), dxfattribs={"layer": "ARQ_RCP_LUMINARIAS"})
 
         tecla = str(il.get("tecla_comando") or "").strip()
-        rotulo = f"{il['id']}{(' [' + tecla + ']') if tecla else ''} ({il.get('circuito', 'IL01')})"
+        if sub == "trilho_magnetico":
+            m_tag = "SOBR." if "SOBREPOR" in _norm(il.get("modelo", "")) else "EMB."
+            rotulo = f"{il['id']} [TRILHO {m_tag}] ({float(il.get('comprimento_m', 0)):.2f}m)"
+        else:
+            rotulo = f"{il['id']}{(' [' + tecla + ']') if tecla else ''} ({il.get('circuito', 'IL01')})"
         msp.add_text(rotulo, dxfattribs={"layer": "ARQ_RCP_TEXTOS", "height": 0.08, "insert": (x + 0.14, y - 0.06)})
 
         att_cmd = {"layer": "ARQ_RCP_COMANDOS"}
@@ -2429,10 +2917,20 @@ def _aplicar_modelo_em_luminaria(il: dict, modelo_novo: str, cat: dict) -> None:
     if not mod_s:
         return
     spec = cat.get(mod_s) or {}
-    eh_lin = bool(spec.get("linear", False)) or classificar_subtipo_luminaria(mod_s, False) == "linear"
+    eh_tr = eh_modelo_trilho_magnetico(mod_s)
+    eh_lin = True if eh_tr else (bool(spec.get("linear", False)) or classificar_subtipo_luminaria(mod_s, False) == "linear")
     il["modelo"] = mod_s
     il["linear"] = eh_lin
     il["subtipo"] = classificar_subtipo_luminaria(mod_s, eh_lin)
+    if eh_tr:
+        il["emite_luz"] = False
+        il["montagem_trilho"] = "Sobrepor" if "SOBREPOR" in _norm(mod_s) else "Embutir"
+        il["potencia_w"] = 0.0
+        il["fluxo_lm"] = 0.0
+        il["temp_cor"] = "N/A (Trilho Eletrificado)"
+        il["tensao"] = "48V"
+    else:
+        il["emite_luz"] = True
     if spec:
         il["potencia_w"] = round(float(spec.get("potencia_w", il.get("potencia_w", 10.0))), 1)
         il["fluxo_lm"] = round(float(spec.get("fluxo_lm", il.get("fluxo_lm", 800.0))), 0)

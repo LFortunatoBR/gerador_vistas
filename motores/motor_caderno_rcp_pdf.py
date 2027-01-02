@@ -336,6 +336,16 @@ def _desenhar_simbolo_luminaria_pdf(c, sub: str, x: float, y: float, rot_deg: fl
         c.setStrokeColor(colors.HexColor("#78350f"))
         c.setLineWidth(0.9)
         c.rect(-3.8, -2.8, 7.6, 5.6, fill=1, stroke=1)
+    elif sub == "trilho_magnetico":
+        hl = max(6.0, comp_pt * 0.5)
+        c.setStrokeColor(colors.HexColor("#1e293b"))
+        c.setLineWidth(3.0)
+        c.line(-hl, 0, hl, 0)
+        c.setStrokeColor(colors.HexColor("#94a3b8"))
+        c.setLineWidth(0.9)
+        c.setDash(2.2, 1.4)
+        c.line(-hl, 0, hl, 0)
+        c.setDash()
     elif sub == "linear":
         hl = max(6.0, comp_pt * 0.5)
         c.setStrokeColor(colors.HexColor("#d97706"))
@@ -1032,7 +1042,22 @@ def desenhar_prancha_rcp_no_canvas(
     for il in ilum_ativas:
         x_p, y_p = tx(il["cx"]), ty(il["cy"])
         sub = il.get("subtipo") or mrcp.classificar_subtipo_luminaria(il.get("modelo", ""), bool(il.get("linear", False)))
-        if sub == "linear" and il.get("pontos_path") and len(il["pontos_path"]) >= 2:
+        if sub == "trilho_magnetico":
+            segs_tr = mrcp.obter_segmentos_perfil_led(il)
+            c.saveState()
+            c.setLineCap(0)
+            c.setLineJoin(0)
+            for (sx1, sy1), (sx2, sy2) in segs_tr:
+                c.setStrokeColor(colors.HexColor("#1e293b"))
+                c.setLineWidth(3.0)
+                c.line(tx(sx1), ty(sy1), tx(sx2), ty(sy2))
+                c.setStrokeColor(colors.HexColor("#cbd5e1"))
+                c.setLineWidth(0.9)
+                c.setDash(2.4, 1.6)
+                c.line(tx(sx1), ty(sy1), tx(sx2), ty(sy2))
+                c.setDash()
+            c.restoreState()
+        elif sub == "linear" and il.get("pontos_path") and len(il["pontos_path"]) >= 2:
             segs_l = mrcp.obter_segmentos_perfil_led(il)
             c.saveState()
             c.setLineCap(1)
@@ -1177,6 +1202,7 @@ def desenhar_prancha_rcp_no_canvas(
         ("spot", "Spot Embutido / Dicroica"),
         ("plafon", "Plafon / Painel LED Sobrepor ou Embutir"),
         ("linear", "Perfil / Fita LED Linear"),
+        ("trilho_magnetico", "Trilho Magnético Eletrificado (sem emissão)"),
         ("ventilador_teto", "Ventilador de Teto c/ Luminária LED"),
         ("exaustor_banheiro", "Exaustor de Banheiro (Forro / Parede)"),
         ("refletor_quintal", "Refletor LED Externo / Quintal IP66"),
@@ -3254,7 +3280,24 @@ def desenhar_pranchas_iluminacao_ambientes_no_canvas(
             sub = il.get("subtipo") or mrcp.classificar_subtipo_luminaria(il.get("modelo", ""), bool(il.get("linear", False)))
             lx_i, ly_i = float(il.get("cx", 0.0)), float(il.get("cy", 0.0))
             pts_p = il.get("pontos_path") or []
-            if sub == "linear" and len(pts_p) >= 2:
+            if sub == "trilho_magnetico" and len(pts_p) >= 2:
+                c.saveState()
+                c.setStrokeColor(colors.HexColor("#1e293b"))
+                c.setLineWidth(3.0)
+                pl_t = c.beginPath()
+                pl_t.moveTo(px(pts_p[0][0]), py(pts_p[0][1]))
+                for pt in pts_p[1:]:
+                    pl_t.lineTo(px(pt[0]), py(pt[1]))
+                if il.get("fechado") and len(pts_p) >= 3:
+                    pl_t.close()
+                c.drawPath(pl_t, stroke=1, fill=0)
+                c.setStrokeColor(colors.HexColor("#cbd5e1"))
+                c.setLineWidth(0.9)
+                c.setDash(2.4, 1.6)
+                c.drawPath(pl_t, stroke=1, fill=0)
+                c.setDash()
+                c.restoreState()
+            elif sub == "linear" and len(pts_p) >= 2:
                 c.saveState()
                 c.setStrokeColor(colors.HexColor("#d97706"))
                 c.setLineWidth(2.4)

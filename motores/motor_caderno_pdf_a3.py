@@ -1637,10 +1637,14 @@ def _desenhar_planta_vetorial(
             ix, iy = to_mm(float(il["cx"]), float(il["cy"]))
             ctx.set_fill(0.98, 0.91, 0.22)
             pts_path = il.get("pontos_path") or []
+            eh_tr_a3 = str(il.get("subtipo") or "") == "trilho_magnetico" or ("TRILHO" in str(il.get("modelo") or "").upper() and "SEM EMISS" in str(il.get("modelo") or "").upper())
             if il.get("linear") and len(pts_path) >= 2:
                 c.saveState()
-                c.setLineWidth(0.55 * mm)
-                c.setStrokeColorRGB(0.85, 0.47, 0.02)
+                c.setLineWidth((0.68 if eh_tr_a3 else 0.55) * mm)
+                if eh_tr_a3:
+                    c.setStrokeColorRGB(0.18, 0.22, 0.28)
+                else:
+                    c.setStrokeColorRGB(0.85, 0.47, 0.02)
                 pl_i = c.beginPath()
                 p0i = to_mm(float(pts_path[0][0]), float(pts_path[0][1]))
                 pl_i.moveTo(p0i[0] * mm, p0i[1] * mm)
