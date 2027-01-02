@@ -11,6 +11,10 @@ import streamlit as st
 
 from catalogos import catalogo_bioclimatico as cbio
 from motores import motor_mapa_calor as mcalor
+try:
+    from motores import motor_integracao_ambientes as mint
+except Exception:
+    mint = None
 
 
 def renderizar_aba_mapa_calor(dados: dict, cfg: dict, limpar_cache_fn=None) -> None:
@@ -127,11 +131,18 @@ def renderizar_aba_mapa_calor(dados: dict, cfg: dict, limpar_cache_fn=None) -> N
         bio["refl_parede"] = cr2.slider("Refletância Paredes (ρ)", 0.15, 0.85, float(bio.get("refl_parede", 0.60)), 0.05, key="mc_rw")
         bio["refl_piso"] = cr3.slider("Refletância Piso (ρ)", 0.05, 0.65, float(bio.get("refl_piso", 0.25)), 0.05, key="mc_rp")
 
+    # Painel direto para Unir / Integrar Ambientes Fisicamente (sem perder nomes individuais!)
+    if mint is not None:
+        n_int_cal = len(mint.garantir_integracoes_fisicas(dados))
+        with st.expander(f"🔗 Ambientes Fisicamente Integrados — Conceito Aberto ({n_int_cal} manual(is) + Detecção Automática)", expanded=False):
+            mint.renderizar_ui_integracao_ambientes(st, dados, cfg, prefixo_key="mc_int", limpar_cache_fn=limpar_cache_fn)
+
     # Malha 2D com cache por assinatura (0 ms em reruns sem mudança geométrica)
     cache = st.session_state.setdefault("_mc_cache", {})
-    chave_malha = mcalor.assinatura_mapa_calor(dados, {"res": bio["resolucao_m"]}, "malha")
+    usar_auto_int = bool(bio.get("integrar_abertos_auto", True))
+    chave_malha = mcalor.assinatura_mapa_calor(dados, {"res": bio["resolucao_m"], "auto_int": usar_auto_int}, "malha")
     if cache.get("k_malha") != chave_malha:
-        cache["malha"] = mcalor.preparar_malha_ambientes(dados, resolucao_m=float(bio["resolucao_m"]))
+        cache["malha"] = mcalor.preparar_malha_ambientes(dados, resolucao_m=float(bio["resolucao_m"]), usar_deteccao_auto=usar_auto_int)
         cache["k_malha"] = chave_malha
     malha = cache["malha"]
 
@@ -237,6 +248,9 @@ def renderizar_aba_mapa_calor(dados: dict, cfg: dict, limpar_cache_fn=None) -> N
             f"Irradiância Direta `{sol_t['i_dn']:.0f} W/m²` • Global Horizontal `{sol_t['i_glob_h']:.0f} W/m²` • "
             f"Vento `{bio['vento_dir']}` ({bio['vento_vel_ms']:.1f} m/s)."
         )
+        if res_tbl.get("resumo_zonas"):
+            st.subheader("🔗 Balanço Consolidado por Zona Fisicamente Integrada (Ambientes Conectados sem Parede)")
+            st.dataframe(pd.DataFrame(res_tbl["resumo_zonas"]), use_container_width=True, hide_index=True)
         st.subheader("📋 Balanço Térmico, Ventilação & Climatização por Ambiente")
         st.dataframe(pd.DataFrame(res_tbl["tabela"]), use_container_width=True, hide_index=True)
 

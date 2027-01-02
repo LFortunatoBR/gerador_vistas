@@ -538,14 +538,21 @@ _TEMPLATE_HTML_RCP = r"""
           p.push(`<polygon points="${ptsL}" fill="none" stroke="${corAlto}" stroke-width="${(1.15 * u).toFixed(4)}" stroke-linejoin="round" opacity="0.78" style="pointer-events:none;" />`);
         }
 
-        // 2B. Todos os tetos / forros / lajes de ambientes (ordenados do mais alto para o mais baixo — SEMPRE LINHA CHEIA!)
+        // 2B. Todos os tetos / forros / lajes (unidos fisicamente quando mesma altura/tipo — SEMPRE LINHA CHEIA!)
         for (const tp of (cam.tetos_poligonos || [])) {
           const ptsT = Array.isArray(tp.poligono) ? tp.poligono : [];
+          const furosT = Array.isArray(tp.furos) ? tp.furos : [];
           const stT = estTier[tp.tier] || estTier.medio;
           if (ptsT.length >= 3) {
-            const ptsStr = ptsT.map(pt => `${sx(pt[0]).toFixed(3)},${sy(pt[1]).toFixed(3)}`).join(' ');
             const fillT = tp.tipo_teto === 'forro' ? stT.fillForro : stT.fillLaje;
-            p.push(`<polygon points="${ptsStr}" fill="${fillT}" stroke="${stT.stroke}" stroke-opacity="${stT.op}" stroke-width="${(stT.lw * u).toFixed(4)}" stroke-linejoin="round" style="pointer-events:none;" />`);
+            if (furosT.length > 0) {
+              const anelToD = ring => 'M ' + ring.map(pt => `${sx(pt[0]).toFixed(3)} ${sy(pt[1]).toFixed(3)}`).join(' L ') + ' Z';
+              const dFull = [anelToD(ptsT)].concat(furosT.filter(r => Array.isArray(r) && r.length >= 3).map(anelToD)).join(' ');
+              p.push(`<path d="${dFull}" fill="${fillT}" fill-rule="evenodd" stroke="${stT.stroke}" stroke-opacity="${stT.op}" stroke-width="${(stT.lw * u).toFixed(4)}" stroke-linejoin="round" style="pointer-events:none;" />`);
+            } else {
+              const ptsStr = ptsT.map(pt => `${sx(pt[0]).toFixed(3)},${sy(pt[1]).toFixed(3)}`).join(' ');
+              p.push(`<polygon points="${ptsStr}" fill="${fillT}" stroke="${stT.stroke}" stroke-opacity="${stT.op}" stroke-width="${(stT.lw * u).toFixed(4)}" stroke-linejoin="round" style="pointer-events:none;" />`);
+            }
           }
         }
 
@@ -570,11 +577,12 @@ _TEMPLATE_HTML_RCP = r"""
           p.push(`<line x1="${sx(seg[0][0]).toFixed(3)}" y1="${sy(seg[0][1]).toFixed(3)}" x2="${sx(seg[1][0]).toFixed(3)}" y2="${sy(seg[1][1]).toFixed(3)}" stroke="${corBaixo}" stroke-width="${(2.90 * u).toFixed(4)}" stroke-linecap="round" style="pointer-events:none;" />`);
         }
 
-        // 2E. Rótulos de ambiente + cota real de teto/forro/laje (sempre legíveis acima dos preenchimentos)
-        for (const tp of (cam.tetos_poligonos || [])) {
-          const stT = estTier[tp.tier] || estTier.medio;
-          p.push(`<text x="${sx(tp.cx)}" y="${sy(tp.cy)}" fill="${corTxtAmb}" font-size="${(10.0 * u).toFixed(4)}" text-anchor="middle" font-weight="600" style="pointer-events:none;">${esc(tp.nome)}</text>`);
-          p.push(`<text x="${sx(tp.cx)}" y="${sy(tp.cy) + 12 * u}" fill="${stT.stroke}" font-size="${(8.2 * u).toFixed(4)}" text-anchor="middle" font-weight="600" style="pointer-events:none;">${esc(tp.rotulo_z)}</text>`);
+        // 2E. Rótulos individuais de cada ambiente + cota real de teto/forro/laje (preservados mesmo em tetos unidos!)
+        const rotsAmb = Array.isArray(cam.rotulos_ambientes) && cam.rotulos_ambientes.length > 0 ? cam.rotulos_ambientes : (cam.tetos_poligonos || []);
+        for (const ra of rotsAmb) {
+          const stT = estTier[ra.tier] || estTier.medio;
+          p.push(`<text x="${sx(ra.cx)}" y="${sy(ra.cy)}" fill="${corTxtAmb}" font-size="${(10.0 * u).toFixed(4)}" text-anchor="middle" font-weight="600" style="pointer-events:none;">${esc(ra.nome)}</text>`);
+          p.push(`<text x="${sx(ra.cx)}" y="${sy(ra.cy) + 12 * u}" fill="${stT.stroke}" font-size="${(8.2 * u).toFixed(4)}" text-anchor="middle" font-weight="600" style="pointer-events:none;">${esc(ra.rotulo_z)}</text>`);
         }
       } else {
         // Fallback seguro caso a cena seja legada (também em linha cheia contínua!)
@@ -1663,6 +1671,7 @@ def _serializar_camadas_tetos_rcp_para_svg(dados: dict, cfg: dict | None = None)
         "z_min": round(float(cam.get("z_min", 2.4)), 3),
         "z_max": round(float(cam.get("z_max", 2.9)), 3),
         "tetos_poligonos": cam.get("tetos_poligonos") or [],
+        "rotulos_ambientes": cam.get("rotulos_ambientes") or cam.get("tetos_poligonos") or [],
         "lajes_contorno": cam.get("lajes_contorno") or [],
         "poligonos_baixo": pols_baixo,
         "linhas_baixo": _conv_segs(cam.get("linhas_baixo")),
@@ -1862,6 +1871,14 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
         .replace("__JSON_RCP__", _safe_json(payload_rcp))
     )
     components.html(html_rcp, height=730)
+
+    try:
+        from motores import motor_integracao_ambientes as _mint_rcp_ui
+        n_int_rcp = len(_mint_rcp_ui.garantir_integracoes_fisicas(dados))
+        with st.expander(f"🔗 Unir / Integrar Ambientes Fisicamente — Mesmo Teto Contínuo ({n_int_rcp} manual(is))", expanded=False):
+            _mint_rcp_ui.renderizar_ui_integracao_ambientes(st, dados, cfg, prefixo_key="rcp_int", limpar_cache_fn=limpar_cache_fn)
+    except Exception:
+        pass
 
     # ==========================================================================
     # AJUSTE EXATO DE EIXOS (X, Y) DAS PONTAS DOS PERFIS & FITAS LED (INICIAL -> FINAL)
