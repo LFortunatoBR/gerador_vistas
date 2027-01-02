@@ -127,7 +127,7 @@ _TEMPLATE_HTML_RCP = r"""
   </div>
   <div id="rcp-status">
     <span id="rcp-st-txt">🌟 Clique em qualquer LUMINÁRIA (amarelo) ou INTERRUPTOR (vermelho) para editar e vincular circuitos (Simples, Série, 3-Way, 4-Way).</span>
-    <span>Scroll = Zoom • Arraste = Mover • Cheia (Grossa→Fina) = Tetos/Forros/Lajes | Tracej. Vermelho = Oculto Acima do Forro | Amarelo = Luz | Vermelho = Interruptores</span>
+    <span>Scroll = Zoom • Arraste = Mover • Cheia = Tetos/Forros | Cinza Metálico = Trilho Magnético (s/ emissão) | Amarelo = Luz | Vermelho = Interruptores</span>
   </div>
 </div>
 
@@ -625,8 +625,13 @@ _TEMPLATE_HTML_RCP = r"""
       }
     }
 
-    // 4. Pontos de Iluminação (desenhados ANTES dos interruptores para nunca bloquear o clique no interruptor!)
-    for (const il of (DATA.iluminacao || [])) {
+    // 4. Trilhos Magnéticos (primeiro, por baixo das luminárias) + Pontos de Iluminação (antes dos interruptores!)
+    const ilumsOrdenadas = (DATA.iluminacao || []).slice().sort((a, b) => {
+      const ta = (a.subtipo === 'trilho_magnetico') ? 0 : 1;
+      const tb = (b.subtipo === 'trilho_magnetico') ? 0 : 1;
+      return ta - tb;
+    });
+    for (const il of ilumsOrdenadas) {
       const selLink = linkLums.includes(il.id);
       const selBatch = batchLums.includes(il.id);
       const sel = selLink || selBatch;
@@ -656,6 +661,28 @@ _TEMPLATE_HTML_RCP = r"""
         p.push(`<polygon points="0,0 ${(24*u).toFixed(3)},${(-11*u).toFixed(3)} ${(24*u).toFixed(3)},${(11*u).toFixed(3)}" fill="rgba(250,204,21,0.22)" stroke="${corB}" stroke-width="${(1.1*u).toFixed(4)}" stroke-dasharray="${(3*u).toFixed(4)} ${(2*u).toFixed(4)}" />`);
         p.push(`<rect x="${(-6*u).toFixed(3)}" y="${(-4.5*u).toFixed(3)}" width="${(12*u).toFixed(3)}" height="${(9*u).toFixed(3)}" fill="#f59e0b" stroke="${corB}" stroke-width="${(1.8*u).toFixed(4)}" />`);
         p.push(`</g>`);
+      } else if (sub === 'trilho_magnetico') {
+        const ptsP = Array.isArray(il.pontos_path) ? il.pontos_path : [];
+        const ehSobr = String(il.montagem_trilho || il.modelo || '').toUpperCase().includes('SOBREPOR');
+        const corCanal = sel ? corB : (temaEscuro ? (ehSobr ? '#1e293b' : '#334155') : '#334155');
+        const corBorda = sel ? corB : (temaEscuro ? (ehSobr ? '#e2e8f0' : '#94a3b8') : '#0f172a');
+        const corCond  = temaEscuro ? '#cbd5e1' : '#64748b';
+        if (ptsP.length >= 2) {
+          const ptsLoc = ptsP.map(pt => `${(sx(pt[0]) - x).toFixed(3)},${(sy(pt[1]) - y).toFixed(3)}`).join(' ');
+          const tagSvg = il.fechado && ptsP.length >= 3 ? 'polygon' : 'polyline';
+          // Canaleta metálica eletrificada (SEM emissão de luz amarela!)
+          p.push(`<${tagSvg} points="${ptsLoc}" fill="none" stroke="${corBorda}" stroke-width="${((ehSobr ? 7.6 : 6.4)*u).toFixed(4)}" stroke-linecap="butt" stroke-linejoin="miter" />`);
+          p.push(`<${tagSvg} points="${ptsLoc}" fill="none" stroke="${corCanal}" stroke-width="${((ehSobr ? 4.8 : 4.0)*u).toFixed(4)}" stroke-linecap="butt" stroke-linejoin="miter" />`);
+          p.push(`<${tagSvg} points="${ptsLoc}" fill="none" stroke="${corCond}" stroke-width="${(1.1*u).toFixed(4)}" stroke-dasharray="${(4.0*u).toFixed(4)} ${(3.0*u).toFixed(4)}" stroke-linecap="butt" />`);
+          ptsP.forEach((pt, idxPt) => {
+            const lx = sx(pt[0]) - x, ly = sy(pt[1]) - y;
+            p.push(`<rect x="${(lx - 2.3*u).toFixed(3)}" y="${(ly - 2.3*u).toFixed(3)}" width="${(4.6*u).toFixed(3)}" height="${(4.6*u).toFixed(3)}" fill="${corBorda}" stroke="#0f172a" stroke-width="${(0.8*u).toFixed(4)}" />`);
+          });
+        } else {
+          const hl = Math.max(0.25, Number(il.comprimento_m || 1.5) * 0.5);
+          p.push(`<line x1="${(-hl).toFixed(3)}" y1="0" x2="${hl.toFixed(3)}" y2="0" stroke="${corBorda}" stroke-width="${(6.6*u).toFixed(4)}" transform="rotate(${rot})" />`);
+          p.push(`<line x1="${(-hl).toFixed(3)}" y1="0" x2="${hl.toFixed(3)}" y2="0" stroke="${corCanal}" stroke-width="${(4.0*u).toFixed(4)}" transform="rotate(${rot})" />`);
+        }
       } else if (sub === 'linear') {
         const ptsP = Array.isArray(il.pontos_path) ? il.pontos_path : [];
         if (ptsP.length >= 2) {
@@ -685,7 +712,9 @@ _TEMPLATE_HTML_RCP = r"""
       }
 
       const teclaTxt = il.tecla_comando ? ` [${il.tecla_comando}]` : '';
-      p.push(`<text x="${(10*u).toFixed(3)}" y="${(3.5*u).toFixed(3)}" fill="${corTxtDest}" font-size="${(8.8*u).toFixed(4)}" font-weight="bold">${esc(il.id + teclaTxt)}</text>`);
+      const ehTrLbl = (sub === 'trilho_magnetico');
+      const trTag = ehTrLbl ? ` [TRILHO ${String(il.montagem_trilho || il.modelo || '').toUpperCase().includes('SOBREPOR') ? 'SOBR.' : 'EMB.'}]` : teclaTxt;
+      p.push(`<text x="${(10*u).toFixed(3)}" y="${(3.5*u).toFixed(3)}" fill="${ehTrLbl ? (temaEscuro ? '#cbd5e1' : '#334155') : corTxtDest}" font-size="${((ehTrLbl ? 8.0 : 8.8)*u).toFixed(4)}" font-weight="bold">${esc(il.id + trTag)}</text>`);
       p.push(`</g>`);
     }
 
@@ -760,6 +789,25 @@ _TEMPLATE_HTML_RCP = r"""
     if (sT && sp.tensao) sT.value = sp.tensao;
   };
 
+  pWin.__rcpConverterParaTrilho = function(iid, montagem) {
+    enviarBridge({ action: 'CONVERT_TO_RAIL_RCP', id: iid, montagem: montagem });
+    pWin.__rcpFecharModal();
+  };
+
+  pWin.__rcpInserirLumsNoTrilho = function(trId) {
+    const selM = pDoc.getElementById('rcp-tr-mod');
+    const inpQ = pDoc.getElementById('rcp-tr-qtd');
+    const inpMg = pDoc.getElementById('rcp-tr-marg');
+    enviarBridge({
+      action: 'ADD_LUMS_ON_RAIL_RCP',
+      trilho_id: trId,
+      modelo: selM ? selM.value : 'Spot Magnético p/ Trilho 48V 7W',
+      qtd: parseInt(inpQ ? inpQ.value : '3', 10) || 3,
+      margem_m: parseFloat(inpMg ? inpMg.value : '0.25') || 0.25,
+    });
+    pWin.__rcpFecharModal();
+  };
+
   pWin.__rcpSalvarIluModal = function(iid) {
     const chks = Array.from(pDoc.querySelectorAll('input[name="rcp-int-chk"]:checked')).map(c => c.value);
     const selMod = pDoc.getElementById('rcp-m-mod');
@@ -794,6 +842,8 @@ _TEMPLATE_HTML_RCP = r"""
       interruptores_ids: chks,
       serie_anterior_id: pDoc.getElementById('rcp-m-serie').value,
       aplicar_mesmo_circuito: Boolean(chkAllCirc && chkAllCirc.checked),
+      trilho_id: (pDoc.getElementById('rcp-m-trilho') && pDoc.getElementById('rcp-m-trilho').value) || '',
+      trilho_dist_m: (pDoc.getElementById('rcp-m-trdist') && pDoc.getElementById('rcp-m-trdist').value !== '') ? parseFloat(pDoc.getElementById('rcp-m-trdist').value) : null,
       obs: pDoc.getElementById('rcp-m-obs').value,
       ativo: pDoc.getElementById('rcp-m-ativo').checked,
     });
@@ -1230,7 +1280,44 @@ _TEMPLATE_HTML_RCP = r"""
         <div><label style="display:block;font-size:10.5px;color:#cbd5e1;">Comp(m):</label><input id="rcp-m-comp" type="number" step="0.1" value="${Number(il.comprimento_m || 1.5).toFixed(2)}" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #475569;border-radius:5px;padding:5px;text-align:center;" /></div>
       </div>
 
-      <div style="background:#172554;padding:8px 10px;border-radius:8px;margin-bottom:8px;border:1px solid #38bdf8;display:${(il.subtipo === 'linear' || il.linear) ? 'block' : 'none'};">
+      ${(il.subtipo === 'linear' && !String(il.modelo || '').toUpperCase().includes('TRILHO')) ? `
+      <div style="background:#1e293b;padding:7px 9px;border-radius:8px;margin-bottom:8px;border:1px solid #94a3b8;">
+        <div style="font-size:11px;color:#e2e8f0;font-weight:bold;margin-bottom:5px;">🧲 Transformar esta linha em Trilho Magnético Eletrificado (sem emissão própria de luz):</div>
+        <div style="display:flex;gap:6px;">
+          <button type="button" onclick="window.__rcpConverterParaTrilho('${esc(il.id)}', 'Embutir')" style="flex:1;background:#334155;color:#f8fafc;border:1px solid #94a3b8;border-radius:6px;padding:5px 7px;font-size:11px;font-weight:bold;cursor:pointer;">🧲 Trilho Magnético EMBUTIR</button>
+          <button type="button" onclick="window.__rcpConverterParaTrilho('${esc(il.id)}', 'Sobrepor')" style="flex:1;background:#1e293b;color:#f8fafc;border:1px solid #cbd5e1;border-radius:6px;padding:5px 7px;font-size:11px;font-weight:bold;cursor:pointer;">🧲 Trilho Magnético SOBREPOR</button>
+        </div>
+      </div>` : ''}
+
+      ${(il.subtipo === 'trilho_magnetico') ? `
+      <div style="background:#1e293b;padding:8px 10px;border-radius:8px;margin-bottom:8px;border:1px solid #94a3b8;">
+        <div style="font-size:11.5px;color:#e2e8f0;font-weight:bold;margin-bottom:4px;">🧲 Trilho Magnético Eletrificado (${esc(il.montagem_trilho || 'Embutir')} • 0W / 0 lm — Sem Emissão de Luz)</div>
+        <div style="font-size:10.5px;color:#94a3b8;margin-bottom:6px;">Somente as luminárias encaixadas neste trilho emitem luz. Posicione luminárias seguindo o traçado exato (${Number(il.comprimento_m || 1.5).toFixed(2)} m):</div>
+        <div style="display:grid;grid-template-columns:1.6fr 0.45fr 0.55fr;gap:5px;margin-bottom:6px;">
+          <div><label style="display:block;font-size:9.5px;color:#cbd5e1;">Luminária p/ encaixar no trilho:</label><select id="rcp-tr-mod" style="width:100%;background:#0f172a;color:#fde047;border:1px solid #64748b;border-radius:4px;padding:4px;font-size:10.5px;">${optsHtml((DATA.modelos || []).filter(nm => !String(nm).toUpperCase().includes('SEM EMISS')), 'Spot Magnético p/ Trilho 48V 7W')}</select></div>
+          <div><label style="display:block;font-size:9.5px;color:#cbd5e1;">Qtd:</label><input id="rcp-tr-qtd" type="number" min="1" max="20" value="3" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #64748b;border-radius:4px;padding:4px;text-align:center;font-size:10.5px;" /></div>
+          <div><label style="display:block;font-size:9.5px;color:#cbd5e1;">Marg.(m):</label><input id="rcp-tr-marg" type="number" min="0" max="2" step="0.05" value="0.25" style="width:100%;box-sizing:border-box;background:#020617;color:#fff;border:1px solid #64748b;border-radius:4px;padding:4px;text-align:center;font-size:10.5px;" /></div>
+        </div>
+        <button type="button" onclick="window.__rcpInserirLumsNoTrilho('${esc(il.id)}')" style="width:100%;background:#0284c7;color:#fff;border:none;border-radius:6px;padding:6px;font-size:11px;font-weight:bold;cursor:pointer;">🧲 Inserir e Distribuir Luminárias Seguindo Este Trilho</button>
+      </div>` : ''}
+
+      ${(il.subtipo !== 'trilho_magnetico' && !il.linear && (DATA.trilhos_magneticos || []).length > 0) ? `
+      <div style="background:#0f172a;padding:7px 9px;border-radius:7px;margin-bottom:8px;border:1px solid #64748b;">
+        <div style="font-size:10.5px;color:#cbd5e1;font-weight:bold;margin-bottom:4px;">🧲 Encaixar / Seguir Trilho Magnético (opcional):</div>
+        <div style="display:grid;grid-template-columns:1.5fr 0.9fr;gap:6px;">
+          <div>
+            <select id="rcp-m-trilho" style="width:100%;background:#1e293b;color:#f8fafc;border:1px solid #64748b;border-radius:4px;padding:4px;font-size:10.5px;">
+              <option value="">(Livre no teto — fora de trilho)</option>
+              ${(DATA.trilhos_magneticos || []).map(tr => `<option value="${esc(tr.id)}"${tr.id === (il.trilho_id || '') ? ' selected' : ''}>${esc(tr.id)} — ${esc(tr.montagem)} (${Number(tr.comprimento_m).toFixed(2)}m • ${esc(tr.ambiente || 'Geral')})</option>`).join('')}
+            </select>
+          </div>
+          <div>
+            <input id="rcp-m-trdist" type="number" step="0.05" min="0" value="${il.trilho_dist_m !== null && il.trilho_dist_m !== undefined ? Number(il.trilho_dist_m).toFixed(2) : ''}" placeholder="Pos. s(m) ou auto" title="Distância ao longo do trilho em metros (vazio = projeta no ponto mais próximo)" style="width:100%;box-sizing:border-box;background:#020617;color:#38bdf8;border:1px solid #64748b;border-radius:4px;padding:4px;text-align:center;font-size:10.5px;" />
+          </div>
+        </div>
+      </div>` : ''}
+
+      <div style="background:#172554;padding:8px 10px;border-radius:8px;margin-bottom:8px;border:1px solid #38bdf8;display:${(il.subtipo === 'linear' || il.subtipo === 'trilho_magnetico' || il.linear) ? 'block' : 'none'};">
         <div style="display:flex;justify-content:space-between;align-items:center;margin-bottom:5px;">
           <span style="font-size:11px;color:#fde047;font-weight:bold;">📐 Eixos Exatos (X, Y) de Cada Ponta do Perfil LED:</span>
           <span id="rcp-v-tot" style="font-size:10.5px;color:#38bdf8;font-weight:bold;">--</span>
@@ -1276,7 +1363,7 @@ _TEMPLATE_HTML_RCP = r"""
         <button onclick="window.__rcpFecharModal()" style="flex:0.7;background:#475569;color:#fff;border:none;border-radius:7px;padding:9px;cursor:pointer;">Fechar</button>
       </div>
     `;
-    if (il.subtipo === 'linear' || il.linear) {
+    if (il.subtipo === 'linear' || il.subtipo === 'trilho_magnetico' || il.linear) {
       let ptsIni = Array.isArray(il.pontos_path) && il.pontos_path.length >= 2
         ? il.pontos_path.map(pt => [Number(pt[0]), Number(pt[1])])
         : null;
@@ -1825,6 +1912,7 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
         "interruptores": interruptores_disp,
         "iluminacao": [il for il in dados.get("iluminacao", []) if il.get("ativo", True)],
         "circuitos": circuitos_disp,
+        "trilhos_magneticos": mrcp.listar_trilhos_magneticos(dados),
         "modelos": modelos_disp,
         "catalogo_specs": {k: {"potencia_w": float(v.get("potencia_w", 10)), "fluxo_lm": float(v.get("fluxo_lm", 800)), "temp_cor": str(v.get("temp_cor", "3000K (Branco Quente)")), "tensao": str(v.get("tensao", "Bivolt")), "linear": bool(v.get("linear", False))} for k, v in cat_specs.items()},
         "tipos_ligacao": mrcp.OPCOES_TIPO_LIGACAO_ILUM,
@@ -1846,7 +1934,7 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
     opts_cor_link = '<option value="">🌡️ Cor K (manter)</option>' + "".join(
         f'<option value="{c}">🌡️ {c}</option>' for c in mrcp.OPCOES_TEMP_COR_RCP
     )
-    mods_led = [m for m in modelos_disp if bool(cat_specs[m].get("linear", False)) or any(k in m.upper() for k in ("PERFIL", "FITA", "LED"))] or modelos_disp
+    mods_led = [m for m in modelos_disp if bool(cat_specs[m].get("linear", False)) or any(k in m.upper() for k in ("PERFIL", "FITA", "TRILHO MAGN"))] or modelos_disp
     opts_mods_led = "".join(f'<option value="{m}">{m}</option>' for m in mods_led)
     opts_circs = '<option value="">+ Selecionar Circuito inteiro...</option>' + "".join(
         f'<option value="{c["circuito_chave"]}">{c["circuito_chave"]} ({len(c["luminarias"])} lum.)</option>'
@@ -1879,6 +1967,76 @@ def renderizar_aba_planta_refletida_teto(dados: dict, cfg: dict, mdxf_mod=None, 
             _mint_rcp_ui.renderizar_ui_integracao_ambientes(st, dados, cfg, prefixo_key="rcp_int", limpar_cache_fn=limpar_cache_fn)
     except Exception:
         pass
+
+    # ==========================================================================
+    # TRILHOS MAGNÉTICOS ELETRIFICADOS (EMBUTIR / SOBREPOR — SEM EMISSÃO DE LUZ)
+    # ==========================================================================
+    trilhos_mag_at = mrcp.listar_trilhos_magneticos(dados)
+    perfis_conv_disp = [
+        il for il in dados.get("iluminacao", [])
+        if il.get("ativo", True) and il.get("subtipo") == "linear" and not mrcp.eh_trilho_magnetico(il)
+    ]
+    with st.expander(
+        f"🧲 Trilhos Magnéticos Eletrificados (Sobrepor / Embutir — Sem Emissão) & Luminárias no Trilho ({len(trilhos_mag_at)} trilho(s))",
+        expanded=False,
+    ):
+        st.caption(
+            "Transforme linhas interpretadas como **Perfil LED** em **Trilho Magnético Eletrificado (Embutir ou Sobrepor)**. "
+            "O trilho **não emite luz (0 W / 0 lm)** na simulação de Lux nem na carga elétrica — apenas as luminárias posicionadas seguindo o trilho emitem luz. "
+            "Você também pode clicar em **➕ Inserir Luminária** no mapa acima perto de qualquer trilho para encaixe magnético automático."
+        )
+        if perfis_conv_disp:
+            st.markdown("**1. Transformar Perfil LED existente em Trilho Magnético (Embutir / Sobrepor):**")
+            ct1, ct2, ct3 = st.columns([1.8, 0.9, 1.0])
+            ops_conv = [f"{p['id']} — {p.get('ambiente') or 'Geral'} ({p.get('formato_perfil') or 'Reto'} • {float(p.get('comprimento_m', 1.5)):.2f}m)" for p in perfis_conv_disp]
+            idx_conv = ct1.selectbox("Perfil LED a transformar:", range(len(perfis_conv_disp)), format_func=lambda k: ops_conv[k], key="rcp_sel_conv_trilho")
+            mont_conv = ct2.selectbox("Instalação:", ["Embutir", "Sobrepor"], key="rcp_sel_mont_trilho")
+            if ct3.button("🧲 Transformar em Trilho", type="primary", use_container_width=True, key="btn_conv_trilho_mag"):
+                ok_c, msg_c = mrcp.converter_para_trilho_magnetico(dados, perfis_conv_disp[idx_conv]["id"], montagem=mont_conv)
+                if ok_c:
+                    st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
+                    if callable(limpar_cache_fn):
+                        limpar_cache_fn()
+                    st.toast(msg_c, icon="🧲")
+                    st.rerun()
+
+        if trilhos_mag_at:
+            st.markdown("**2. Posicionar ou Encaixar Luminárias Seguindo o Trilho Magnético:**")
+            ops_tr = [f"{t['id']} — {t['montagem']} ({t['comprimento_m']:.2f}m • {t['ambiente'] or 'Geral'} • {len(t['luminarias_ids'])} lum.)" for t in trilhos_mag_at]
+            idx_tr_s = st.selectbox("Trilho Magnético alvo:", range(len(trilhos_mag_at)), format_func=lambda k: ops_tr[k], key="rcp_sel_trilho_alvo")
+            tr_sel = trilhos_mag_at[idx_tr_s]
+            mods_lum_tr = [m for m in modelos_disp if not mrcp.eh_modelo_trilho_magnetico(m)]
+            idx_def_spot = mods_lum_tr.index("Spot Magnético p/ Trilho 48V 7W") if "Spot Magnético p/ Trilho 48V 7W" in mods_lum_tr else 0
+
+            ca1, ca2, ca3, ca4 = st.columns([1.8, 0.7, 0.8, 1.1])
+            mod_ins_tr = ca1.selectbox("Luminária a inserir no trilho:", mods_lum_tr, index=idx_def_spot, key="rcp_sel_mod_no_trilho")
+            qtd_ins_tr = ca2.number_input("Qtd.:", min_value=1, max_value=24, value=3, step=1, key="rcp_num_qtd_no_trilho")
+            marg_ins_tr = ca3.number_input("Margem (m):", min_value=0.0, max_value=2.0, value=0.25, step=0.05, format="%.2f", key="rcp_num_marg_no_trilho")
+            if ca4.button("🧲 Distribuir no Trilho", type="primary", use_container_width=True, key="btn_dist_lums_trilho"):
+                ok_d, msg_d = mrcp.inserir_luminarias_no_trilho(dados, tr_sel["id"], modelo=mod_ins_tr, qtd=int(qtd_ins_tr), margem_m=float(marg_ins_tr))
+                if ok_d:
+                    st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
+                    if callable(limpar_cache_fn):
+                        limpar_cache_fn()
+                    st.toast(msg_d, icon="🧲")
+                    st.rerun()
+
+            lums_encaixaveis = [x for x in dados.get("iluminacao", []) if x.get("ativo", True) and not mrcp.eh_trilho_magnetico(x) and not x.get("linear")]
+            if lums_encaixaveis:
+                ce1, ce2, ce3 = st.columns([1.6, 1.1, 1.0])
+                ops_le = [f"{x['id']} — {x.get('modelo', '')[:26]} ({x.get('ambiente') or 'Geral'})" for x in lums_encaixaveis]
+                idx_le = ce1.selectbox("Mover / Deslizar luminária existente no trilho:", range(len(lums_encaixaveis)), format_func=lambda k: ops_le[k], key="rcp_sel_lum_slide")
+                lum_e = lums_encaixaveis[idx_le]
+                dist_pad = float(lum_e.get("trilho_dist_m") or (tr_sel["comprimento_m"] * 0.5))
+                dist_sl = ce2.slider("Posição ao longo do trilho s (m):", 0.0, max(0.2, float(tr_sel["comprimento_m"])), min(max(0.0, dist_pad), max(0.2, float(tr_sel["comprimento_m"]))), 0.05, key=f"rcp_sld_tr_{tr_sel['id']}_{lum_e['id']}")
+                if ce3.button("📍 Posicionar em s (m)", use_container_width=True, key="btn_slide_lum_trilho"):
+                    ok_s, msg_s = mrcp.encaixar_luminaria_em_trilho(dados, lum_e["id"], tr_sel["id"], dist_m=float(dist_sl))
+                    if ok_s:
+                        st.session_state["versao_editor_ilum"] = st.session_state.get("versao_editor_ilum", 0) + 1
+                        if callable(limpar_cache_fn):
+                            limpar_cache_fn()
+                        st.toast(msg_s, icon="🧲")
+                        st.rerun()
 
     # ==========================================================================
     # AJUSTE EXATO DE EIXOS (X, Y) DAS PONTAS DOS PERFIS & FITAS LED (INICIAL -> FINAL)
